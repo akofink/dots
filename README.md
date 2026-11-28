@@ -497,6 +497,8 @@ without the noisier informational suggestions.
 
 `templates/cloud/environment-setup.sh` is the canonical copy of the setup script pasted into the Claude Code cloud and OpenAI cloud environment settings. It delegates to `bin/cloud-session-setup.sh`; edit the file here and paste it into each provider's settings.
 
+`templates/cloud/start-skill.md` is the canonical text of the `cloud-start` skill pasted into the OpenAI cloud environment's start skill field. Because it lives in the environment settings, it runs even when the attached checkouts are stale; it updates them, runs the cloud setup and points the agent at the global instructions.
+
 #### pre-commit hooks
 
 Tracked hooks in `.githooks` (enabled by `bin/install-git-hooks.sh`, which `setup/git.sh` and the cloud session setup run) run ShellCheck on commit and `make check` before every push, so a push to `main` cannot reach CI with a ShellCheck failure. They defer to the pre-commit framework below when it is installed and configured.
