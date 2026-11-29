@@ -4,7 +4,8 @@ set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 codex_bin=${CODEX_BIN:-codex}
-tmpdir=$(mktemp -d)
+# Codex rejects helper binaries under the system temporary directory.
+tmpdir=$(mktemp -d "$repo_root/test/.codex-rules.XXXXXXXX")
 trap 'rm -rf "$tmpdir"' EXIT
 cp "$repo_root/templates/dot_codex/config.toml" "$tmpdir/config.toml"
 rules=(--rules "$repo_root/templates/dot_codex/rules/dots.rules" --rules "$repo_root/templates/dot_codex/rules/work.rules")
