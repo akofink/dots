@@ -7,22 +7,9 @@
       "Bash(gh run rerun *)",
       "Bash(git -C * log *)",
       "Bash(git -C * status *)",
-      "Bash(tmux capture-pane *)",
-      "Bash(tmux display-message *)",
-      "Bash(tmux list-panes *)",
-      "Bash(tmux list-windows *)",
       "Bash(wake-orchestrator *)",
       "Bash(~/.claude/skills/agent-orchestrator/scripts/checkin *)",
       "Bash(~/.claude/skills/agent-orchestrator/scripts/wake-orchestrator *)"
-    ]
-  },
-  "sandbox": {
-    "excludedCommands": [
-      "~/.claude/skills/agent-orchestrator/scripts/checkin *",
-      "~/.claude/skills/agent-orchestrator/scripts/wake-orchestrator *",
-      "wake-orchestrator *",
-      "akagent *",
-      "~/.local/bin/akagent *"
     ]
   },
   "feedbackDrafts": "off",
