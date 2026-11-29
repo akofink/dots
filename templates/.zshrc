@@ -161,7 +161,6 @@ if [ -d "$HOME/.sdkman" ]; then
   [[ -s "$HOME/.sdkman/bin/sdkman-init.sh" ]] && source "$HOME/.sdkman/bin/sdkman-init.sh"
 fi
 
-
 # grok
 if [ -d "$HOME/.grok/bin" ]; then
   export PATH="$HOME/.grok/bin:$PATH"
