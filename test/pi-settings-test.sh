@@ -11,8 +11,8 @@ with open(sys.argv[1], encoding="utf-8") as settings_file:
     settings = json.load(settings_file)
 
 assert settings["defaultProvider"] == "openai-codex"
-assert settings["defaultModel"] == "gpt-5.6-luna"
-assert settings["defaultThinkingLevel"] == "high"
+assert settings["defaultModel"] == "gpt-6.2-sol"
+assert settings["defaultThinkingLevel"] == "low"
 # Preserve terminal scrollback and keep Pi's built-in MCP enabled.
 assert settings["tuiMode"] == "regular"
 assert "-builtin:mcp" not in settings.get("extensions", [])
