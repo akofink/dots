@@ -4,13 +4,7 @@ model_reasoning_effort = "high"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
 
-[projects."$DEV_REPOS/image-metadata-extractor"]
-trust_level = "trusted"
-
 [projects."$DOTS_REPO"]
-trust_level = "trusted"
-
-[projects."$DEV_REPOS/greenfield"]
 trust_level = "trusted"
 
 [projects."$HOME/dev/sandbox"]
