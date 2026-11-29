@@ -687,6 +687,14 @@ sync_claude_work_settings() {
     "$DOTS_REPO/templates/dot_claude/work-settings.json" "$HOME/.claude/settings.json"
 }
 
+# Personal-machine Claude preferences and allow rules (additive: arrays are unioned, scalars set).
+# Work hosts are governed by managed policy, so they get only the work fragment.
+sync_claude_personal_settings() {
+  [[ "${MACHINE_CLASS:-personal}" == "work" ]] && return 0
+  python3 "$DOTS_REPO/bin/claude-work-settings.py" apply \
+    "$DOTS_REPO/templates/dot_claude/personal-settings.json" "$HOME/.claude/settings.json"
+}
+
 # Use the proxy on work hosts with the API-key helper provisioned.
 sync_work_ai_proxy_settings() {
   local action=remove fragment status=0
@@ -847,6 +855,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       link_development_guidance
       set_claude_base_settings
       sync_claude_work_settings
+      sync_claude_personal_settings
       sync_work_ai_proxy_settings || status=$?
       sync_claude_agent_inbox
       sync_codex_agent_inbox
@@ -933,6 +942,7 @@ remove_symlink_if_points_to "$HOME/.claude/AGENTS.md" "$notes_repo"
 
 set_claude_base_settings
 sync_claude_work_settings
+sync_claude_personal_settings
 sync_work_ai_proxy_settings || fatal "Failed to synchronize work AI proxy settings"
 sync_claude_agent_inbox
 
