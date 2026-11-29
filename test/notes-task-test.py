@@ -51,7 +51,7 @@ elif args[:3] == ["task", "resource", "create"]:
     open({str(self.root / "registered")!r}, "a").write(" ".join(args) + "\\n")
 """)
         self.fake(bin_dir / "tmux", f"print(open({str(self.panes)!r}).read(), end='')")
-        # Stand-in for syncdots: integrate the selected checkout by merge, then push.
+        # Stand-in for syncdots: integrate the selected checkout by rebase, then push.
         self.fake(bin_dir / "syncdots", f"""
 import json, os, subprocess, sys
 if sys.argv[1:] == ["--help"]:
@@ -64,7 +64,7 @@ fail_once = os.environ.get("FAKE_SYNCDOTS_FAIL_ONCE")
 if fail_once and not os.path.exists(fail_once):
     open(fail_once, "w").close()
     sys.exit(1)
-subprocess.check_call(["git", "-C", repo, "pull", "--quiet", "--no-rebase", "--no-edit"])
+subprocess.check_call(["git", "-C", repo, "pull", "--quiet", "--rebase"])
 subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
 """)
         self.env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -160,9 +160,11 @@ else:
         self.assertFalse(value["complete"])
         self.assertTrue(value["errors"])
 
-    def open_and_commit(self, task_id, text="report\n"):
+    def open_and_commit(self, task_id, text="report\n", name=None):
         path = Path(self.tool("open", task_id).stdout.strip())
-        (path / f"{task_id}.md").write_text(text)
+        target = path / (name or f"{task_id}.md")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
         self.git(path, "add", "--all")
         self.git(path, "commit", "--quiet", "-m", f"docs: {task_id}")
         return path
@@ -321,6 +323,62 @@ else:
             self.assertEqual(self.branches(), before_branches)
             self.assertFalse(self.sync_calls.exists())
 
+    def commits_on_main(self, repo, base):
+        return self.git(repo, "rev-list", "--min-parents=2", f"{base}..main").splitlines()
+
+    def test_publish_fast_forwards_without_merge_commit(self):
+        path = self.open_and_commit("ff")
+        tip = self.git(path, "rev-parse", "HEAD")
+        initial = self.git(self.notes, "rev-parse", "main")
+        result = self.tool("publish", "ff")
+        self.assertIn("published docs/ff", result.stdout)
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), tip)
+        self.assertEqual(self.commits_on_main(self.notes, initial), [])
+        self.assertEqual(self.git(self.remote, "rev-parse", "main"), tip)
+
+    def test_publish_rebases_diverged_branch_then_fast_forwards(self):
+        path = self.open_and_commit("div")
+        original = self.git(path, "rev-parse", "HEAD")
+        initial = self.git(self.notes, "rev-parse", "main")
+        racer = self.root / "racer-div"
+        self.git(self.root, "clone", "--quiet", str(self.remote), str(racer))
+        self.configure(racer)
+        (racer / "other.md").write_text("other\n")
+        self.git(racer, "add", "other.md")
+        self.git(racer, "commit", "--quiet", "-m", "other")
+        self.git(racer, "push", "--quiet")
+        other = self.git(racer, "rev-parse", "HEAD")
+        self.tool("publish", "div")
+        remote_head = self.git(self.remote, "rev-parse", "main")
+        self.assertEqual(self.git(self.remote, "rev-list", "--min-parents=2", f"{initial}..{remote_head}"), "")
+        self.assertEqual(self.git(self.remote, "rev-parse", f"{remote_head}~1"), other)
+        self.assertNotEqual(self.git(path, "rev-parse", "HEAD"), original)
+        self.assertEqual(self.git(path, "rev-parse", "HEAD"), remote_head)
+        self.assertEqual((self.notes / "div.md").exists(), True)
+        self.assertEqual((self.notes / "other.md").read_text(), "other\n")
+
+    def test_publish_guidance_conflict_aborts_and_preserves_both_sides(self):
+        self.git(self.notes, "pull", "--quiet")
+        path = self.open_and_commit("guide", "task side\n", name="agents/x.md")
+        task_tip = self.git(path, "rev-parse", "HEAD")
+        racer = self.root / "racer-guide"
+        self.git(self.root, "clone", "--quiet", str(self.remote), str(racer))
+        self.configure(racer)
+        (racer / "agents").mkdir()
+        (racer / "agents/x.md").write_text("main side\n")
+        self.git(racer, "add", "agents/x.md")
+        self.git(racer, "commit", "--quiet", "-m", "main guidance")
+        self.git(racer, "push", "--quiet")
+        main_before = self.git(self.notes, "rev-parse", "main")
+        result = self.tool("publish", "guide", ok=False)
+        self.assertIn("shared agent guidance", result.stderr)
+        self.assertEqual(self.git(path, "rev-parse", "HEAD"), task_tip)
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), main_before)
+        self.assertEqual(self.git(path, "status", "--porcelain"), "")
+        self.assertEqual(self.git(path, "show", "HEAD:agents/x.md"), "task side")
+        self.assertEqual(self.git(self.remote, "show", "main:agents/x.md"), "main side")
+        self.assertFalse(self.sync_calls.exists())
+
     def test_publish_merges_and_keeps_branch_an_ancestor(self):
         path = self.open_and_commit("t1")
         self.tool("publish", "t1")
@@ -401,7 +459,7 @@ else:
         self.assertEqual(self.operator_snapshot(), before)
         remote_head = self.git(self.remote, "rev-parse", "refs/heads/main")
         self.git(self.remote, "merge-base", "--is-ancestor", task_commit, remote_head)
-        self.assertEqual(self.git(self.remote, "rev-list", "--count", f"{initial}..{remote_head}"), "2")
+        self.assertEqual(self.git(self.remote, "rev-list", "--count", f"{initial}..{remote_head}"), "1")
         self.assertNotIn("operator-untracked.md", self.git(self.remote, "ls-tree", "-r", "--name-only", remote_head))
         calls = self.sync_calls.read_text().splitlines()
         self.assertEqual(calls, [f"{self.notes.resolve()}\t1"])
@@ -426,7 +484,7 @@ else:
         fail_once = self.root / "sync-fail-once"
         self.env["FAKE_SYNCDOTS_FAIL_ONCE"] = str(fail_once)
         first = self.tool("publish", "retry", ok=False)
-        self.assertIn("keeps the local merge for retry", first.stderr)
+        self.assertIn("keeps the local fast-forward for retry", first.stderr)
         local_merge = self.git(self.notes, "rev-parse", "main")
         self.assertNotEqual(local_merge, initial)
         self.assertEqual(self.git(self.remote, "rev-parse", "refs/heads/main"), initial)
@@ -441,7 +499,10 @@ else:
 
         self.tool("publish", "retry")
         remote_head = self.git(self.remote, "rev-parse", "refs/heads/main")
-        self.git(self.remote, "merge-base", "--is-ancestor", self.git(path, "rev-parse", "HEAD"), remote_head)
+        self.git(self.notes, "fetch", "--quiet")
+        # The sync rebases the unpushed local fast-forward, so the commit is patch-equivalent, not an ancestor.
+        self.assertNotIn("+", self.git(self.notes, "cherry", "origin/main", "docs/retry"))
+        self.assertEqual(self.git(self.remote, "rev-list", "--min-parents=2", "--count", remote_head), "0")
         self.assertEqual(self.git(self.remote, "show", f"{remote_head}:concurrent.md"), "concurrent remote change")
 
     def test_publish_conflict_restores_canonical_main(self):
@@ -452,9 +513,12 @@ else:
         result = self.tool("publish", "t1", ok=False)
         self.assertIn("conflicts with main", result.stderr)
         self.assertEqual(self.git(self.notes, "status", "--porcelain"), "")
+        self.assertEqual(self.git(path, "status", "--porcelain"), "")
+        self.assertEqual(self.git(path, "branch", "--show-current"), "docs/t1")
+        self.assertFalse(Path(self.git(path, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")).exists())
         self.assertTrue(path.exists())
 
-    def test_publish_reports_nonconflict_merge_failure(self):
+    def test_publish_reports_nonconflict_rebase_failure(self):
         self.open_and_commit("signing")
         bin_dir = Path(self.env["AKAGENT_BIN"]).parent
         wrapper = bin_dir / "git"
@@ -462,9 +526,7 @@ else:
         self.fake(wrapper, f"""
 import os, subprocess, sys
 args = sys.argv[1:]
-if args[:2] == ["-C", {str(self.notes.resolve())!r}] and "merge" in args and "--abort" not in args:
-    args.insert(args.index("merge") + 1, "--no-commit")
-    subprocess.run([{real_git!r}, *args], check=True)
+if "rebase" in args and "--abort" not in args:
     print("configured signer failed", file=sys.stderr)
     sys.exit(1)
 os.execv({real_git!r}, [{real_git!r}, *args])
@@ -473,7 +535,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
 
         result = self.tool("publish", "signing", ok=False)
 
-        self.assertIn("merge failed without content conflicts", result.stderr)
+        self.assertIn("rebase failed without content conflicts", result.stderr)
         self.assertIn("configured signer failed", result.stderr)
         self.assertEqual(self.git(self.notes, "status", "--porcelain"), "")
         self.assertFalse(self.sync_calls.exists())

@@ -71,8 +71,9 @@ wait "$lock_holder"
 [[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]]
 [[ -f "$notes_repo/.sync-linked" ]]
 [[ ! -e "$state_home/dots-sync/warmup.log" ]]
-# Notes integrates upstream by merge so published task branches stay ancestors.
-rg -q -- '/notes .*pull --no-rebase --no-edit' "$git_log"
+# Notes integrates upstream by rebase so main stays linear.
+rg -q -- '/notes .*pull --rebase' "$git_log"
+! rg -q -- '/notes .*pull --no-rebase' "$git_log"
 
 # Notes-only publication does not push dots, refresh operator skill links, or start warmup.
 printf 'local-only dots\n' >> "$dots_repo/README"
@@ -276,7 +277,7 @@ for _ in {1..50}; do
 done
 [[ ! -e "$advance_state/dots-sync/lock" ]]
 
-# A conflicting upstream notes merge is aborted cleanly so publication can be retried.
+# A conflicting upstream notes rebase is aborted cleanly so publication can be retried.
 conflict_notes=$(setup_repo conflict-notes)
 conflict_remote="$tmpdir/conflict-notes.git"
 conflict_external="$tmpdir/conflict-external"
@@ -297,7 +298,8 @@ set -e
 [[ $conflict_status -ne 0 ]]
 [[ "$conflict_output" == *'Failed to sync'* ]]
 [[ $(git -C "$conflict_notes" rev-parse HEAD) == "$local_conflict_head" ]]
-[[ ! -e "$(git -C "$conflict_notes" rev-parse --path-format=absolute --git-path MERGE_HEAD)" ]]
+[[ ! -e "$(git -C "$conflict_notes" rev-parse --path-format=absolute --git-path rebase-merge)" ]]
+[[ ! -e "$(git -C "$conflict_notes" rev-parse --path-format=absolute --git-path rebase-apply)" ]]
 [[ -z $(git -C "$conflict_notes" status --porcelain) ]]
 [[ $(git -C "$conflict_remote" show main:README) == *'remote conflicting content'* ]]
 

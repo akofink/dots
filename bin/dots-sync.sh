@@ -9,7 +9,7 @@ case "$arg" in
   cat <<'EOF'
 Usage: syncdots [--quiet] [--no-prune] [--warmup-child] [-h | --help]
 
-Syncs the dots and notes repositories: pulls with rebase (notes merges), then
+Syncs the dots and notes repositories: pulls both with rebase, then
 pushes. Running it is a side-effecting sync; --help only prints this text.
 
   --quiet         Run the sync with minimal output.
@@ -209,11 +209,13 @@ if [[ $quiet -eq 1 ]]; then
   fi
 fi
 
-# Notes publishes task branches through local merges; integrating upstream with
-# a merge keeps those branches ancestors of main so cleanup can prove them merged.
+# Notes publishes task branches by rebase and fast-forward, so main stays linear
+# and task branches stay ancestors of main. Notes pulls with rebase too; an
+# in-progress notes rebase is aborted on failure so publication can be retried.
 sync_repo() {
   local repo=$1
   local mode=${2:-rebase}
+  local abort_rebase=${3:-0}
   local status
   local dirty_paths
   local pull_args=(pull --rebase)
@@ -248,6 +250,17 @@ sync_repo() {
   fi
   status=$?
   if (( status != 0 )); then
+    if [[ "$abort_rebase" == 1 ]]; then
+      local rebase_dir
+      for rebase_dir in rebase-merge rebase-apply; do
+        if [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$rebase_dir") ]]; then
+          if ! git -C "$repo" rebase --abort; then
+            printf 'Unable to abort notes rebase in %s; inspect and preserve the integration checkout\n' "$repo" >&2
+          fi
+          break
+        fi
+      done
+    fi
     if [[ "$mode" == merge ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
       if ! git -C "$repo" merge --abort; then
         printf 'Unable to abort notes merge in %s; inspect and preserve the integration checkout\n' "$repo" >&2
@@ -296,7 +309,7 @@ if [[ "$notes_only" != 1 ]]; then
   sync_repo "$dots_repo" || sync_status=$?
 fi
 notes_status=0
-sync_repo "$notes_repo" merge || notes_status=$?
+sync_repo "$notes_repo" rebase 1 || notes_status=$?
 (( notes_status == 0 )) || sync_status=$notes_status
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.

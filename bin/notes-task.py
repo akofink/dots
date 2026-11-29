@@ -4,7 +4,7 @@
 Agents call this instead of running git worktree or git branch in the notes repo:
 
   notes-task open <task-id>      create or reuse ~/dev/worktrees/notes/<task-id> on docs/<task-id>
-  notes-task publish <task-id>   merge the committed task branch into its owning main and sync
+  notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync
   notes-task prune [--dry-run]   remove published, idle task worktrees and branches (syncdots runs this)
   notes-task park <name> --reason <text>
                                  retire an idle, unowned, unpublished worktree; keep its branch and pin
@@ -376,6 +376,57 @@ def cmd_open(args):
     print(path)
 
 
+def is_ancestor(older, newer, cwd=None):
+    cwd = NOTES if cwd is None else cwd
+    return subprocess.run(["git", "-C", str(cwd), "merge-base", "--is-ancestor", older, newer],
+                          capture_output=True).returncode == 0
+
+
+def rebase_in_progress(path):
+    return [m for m in ("rebase-merge", "rebase-apply")
+            if Path(git("rev-parse", "--path-format=absolute", "--git-path", m, cwd=path)).exists()]
+
+
+def integrate_linear(branch, path, attempts=3):
+    """Rebase the local, unpushed task branch onto main, then fast-forward main; never a merge commit."""
+    if ref_exists(f"refs/remotes/origin/{branch}"):
+        raise SystemExit(f"notes-task: {branch} exists on origin; refusing to rebase a pushed branch. "
+                         "Report to the operator.")
+    for _ in range(attempts):
+        git("fetch", "--quiet", "origin")
+        if is_ancestor(branch, "main"):
+            return  # already integrated locally (a retry after a failed sync)
+        # Behind origin: rebase onto it. Otherwise (up to date, ahead, or diverged) onto local
+        # main so unsynced local commits stay ancestors; syncdots then reconciles with origin.
+        base = "origin/main" if is_ancestor("main", "origin/main") else "main"
+        rebased = subprocess.run(["git", "-C", str(path), "rebase", base], text=True, capture_output=True)
+        if rebased.returncode != 0:
+            conflicts = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False).splitlines()
+            aborted = subprocess.run(["git", "-C", str(path), "rebase", "--abort"], text=True, capture_output=True)
+            leftover = rebase_in_progress(path)
+            if leftover:
+                raise SystemExit(f"notes-task: {branch} rebase failed and the abort did not complete "
+                                 f"({aborted.stderr.strip() or ', '.join(leftover)}); preserve and inspect {path} "
+                                 "before retrying")
+            if any(c in {"AGENTS.md", "agents"} or c.startswith("agents/") for c in conflicts):
+                raise SystemExit(f"notes-task: {branch} conflicts in shared agent guidance; the rebase was aborted. "
+                                 "Preserve both sides and report the conflict to the primary; "
+                                 "do not resolve by preference.")
+            if not conflicts:
+                detail = rebased.stderr.strip() or f"git rebase exited {rebased.returncode} without conflicted paths"
+                raise SystemExit(f"notes-task: {branch} rebase failed without content conflicts; it was aborted: "
+                                 f"{detail}")
+            raise SystemExit(f"notes-task: {branch} conflicts with main; the rebase was aborted. In the task "
+                             f"worktree run `git rebase origin/main`, resolve, `git rebase --continue`, "
+                             "and publish again.")
+        merged = subprocess.run(["git", "-C", str(NOTES), "merge", "--ff-only", "--quiet", branch],
+                                text=True, capture_output=True)
+        if merged.returncode == 0:
+            return
+    raise SystemExit(f"notes-task: {branch} could not be fast-forwarded after {attempts} attempts because main "
+                     f"kept moving; retry publish: {merged.stderr.strip()}")
+
+
 def cmd_publish_locked(branch, path, no_prune=False):
     if not ref_exists(f"refs/heads/{branch}"):
         raise SystemExit(f"notes-task: expected task branch {branch} does not exist; refusing to publish")
@@ -394,23 +445,7 @@ def cmd_publish_locked(branch, path, no_prune=False):
     if published(branch):
         print(f"notes-task: {branch} is already published")
     else:
-        merged = subprocess.run(["git", "-C", str(NOTES), "merge", "--no-ff", "--no-edit",
-                                 "-m", f"Merge {branch}", branch], text=True, capture_output=True)
-        if merged.returncode != 0:
-            conflicts = git("diff", "--name-only", "--diff-filter=U", check=False).splitlines()
-            aborted = subprocess.run(["git", "-C", str(NOTES), "merge", "--abort"], text=True, capture_output=True)
-            if aborted.returncode != 0:
-                raise SystemExit(f"notes-task: {branch} conflicts and integration abort failed; preserve and inspect "
-                                 f"the checkout before retrying: {aborted.stderr.strip()}")
-            if any(path in {"AGENTS.md", "agents"} or path.startswith("agents/") for path in conflicts):
-                raise SystemExit(f"notes-task: {branch} conflicts in shared agent guidance; integration was aborted. "
-                                 "Preserve both sides and report the conflict to the primary; do not resolve by preference.")
-            if not conflicts:
-                detail = merged.stderr.strip() or f"git merge exited {merged.returncode} without conflicted paths"
-                raise SystemExit(f"notes-task: {branch} merge failed without content conflicts; integration was aborted: "
-                                 f"{detail}")
-            raise SystemExit(f"notes-task: {branch} conflicts with main; integration was aborted. "
-                             f"In the task worktree run `git merge origin/main`, resolve, and publish again.")
+        integrate_linear(branch, path)
 
     sync_env = None
     if NOTES == AGENT_NOTES:
@@ -420,7 +455,7 @@ def cmd_publish_locked(branch, path, no_prune=False):
         sync_command.append("--no-prune")
     result = subprocess.run(sync_command, env=sync_env)
     if result.returncode != 0:
-        raise SystemExit("notes-task: syncdots failed; integration checkout keeps the local merge for retry")
+        raise SystemExit("notes-task: syncdots failed; integration checkout keeps the local fast-forward for retry")
     if not published(branch):
         raise SystemExit(f"notes-task: {branch} is still not on origin/main after sync")
     print(f"notes-task: published {branch} at {git('rev-parse', '--short', 'origin/main')}")
