@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 from pathlib import Path
 import sys
 
@@ -64,7 +65,9 @@ def fingerprint(module: str, dots: Path, notes: Path) -> str:
         digest.update(b"\0")
     digest.update(os.environ.get("MACHINE_CLASS", "personal").encode())
     digest.update(b"\0")
-    digest.update(os.environ.get("PLATFORM", "").encode())
+    # setup/env.sh exports PLATFORM only inside a setup run; fall back to uname so
+    # warmup checks in a login shell compute the same value.
+    digest.update((os.environ.get("PLATFORM") or platform.system()).encode())
     return digest.hexdigest()
 
 
