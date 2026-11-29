@@ -42,6 +42,15 @@ check_decision prompt go install example.invalid/tool
 check_decision prompt bash -lc 'git status'
 check_decision prompt python3 -c 'print(1)'
 
+rules=(--rules "$repo_root/templates/dot_codex/rules/dots.rules")
+check_decision allow git push origin main
+check_decision allow git reset --hard HEAD
+check_decision allow git clean -fd
+check_decision allow git -C /path/to/repo diff
+check_decision allow akagent task list
+check_decision allow aka task list
+check_decision allow syncdots --help
+
 CODEX_HOME="$tmpdir" "$codex_bin" debug models >/dev/null
 printf 'approval_policy = [\n' > "$tmpdir/config.toml"
 if CODEX_HOME="$tmpdir" "$codex_bin" debug models >/dev/null 2>&1; then
