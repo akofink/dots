@@ -5,11 +5,18 @@
       "Bash(~/.local/bin/akagent *)",
       "Bash(gh pr merge *)",
       "Bash(gh run rerun *)",
-      "Bash(git -C * log *)",
-      "Bash(git -C * status *)",
+      "Bash(git *)",
       "Bash(wake-orchestrator *)",
       "Bash(~/.claude/skills/agent-orchestrator/scripts/checkin *)",
       "Bash(~/.claude/skills/agent-orchestrator/scripts/wake-orchestrator *)"
+    ],
+    "deny": [
+      "Bash(git -c *)",
+      "Bash(git -C * -c *)",
+      "Bash(git --exec-path*)",
+      "Bash(git -C * --exec-path*)",
+      "Bash(git --config-env*)",
+      "Bash(git -C * --config-env*)"
     ]
   },
   "feedbackDrafts": "off",
