@@ -18,5 +18,10 @@
   "editorMode": "vim",
   "agentPushNotifEnabled": true,
   "skipDangerousModePermissionPrompt": true,
-  "enableWorkflows": true
+  "enableWorkflows": true,
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  }
 }
