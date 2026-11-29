@@ -734,9 +734,11 @@ set_claude_base_settings() {
   mv -f "$claude_settings_tmp" "$claude_settings"
 }
 
-# Direct-CLI inbox for operator-launched Claude Code and Codex sessions (attended mode). It is a
-# host-local, reviewed opt-in: only a private ~/.config/agent-workflow/direct-cli.json with
-# {"schema":1,"attended_default":true} enables it. Absent or off converges these entries away.
+# Direct-CLI inbox for operator-launched Claude Code and Codex sessions (attended mode). It is on by
+# default. The explicit host-local opt-out is a private ~/.config/agent-workflow/direct-cli.json with
+# {"schema":1,"attended_default":false}; that file (or an unreadable, symlinked or unrecognized one)
+# converges these entries away. An absent file means enabled. Pi loads its native inbox extension
+# (link_pi_extensions) and needs no entry here; PI_AGENT_INBOX=0 opts a Pi process out.
 # The switch is resolved from HOME, like the files it governs, never from XDG_CONFIG_HOME: a shell
 # with an isolated XDG directory (a probe) that triggers a sync must not converge the entries away.
 # Dispatched children stay unattended: dispatch-agent marks them AGENT_INBOX_MODE=unattended and
@@ -747,8 +749,10 @@ agent_inbox_adapter() {
 
 agent_inbox_attended_enabled() {
   local switch="$HOME/.config/agent-workflow/direct-cli.json"
-  [[ -x "$(agent_inbox_adapter)" && -f "$switch" && ! -L "$switch" ]] || return 1
-  jq -e '.schema == 1 and .attended_default == true' "$switch" > /dev/null 2>&1
+  [[ -x "$(agent_inbox_adapter)" ]] || return 1
+  [[ -e "$switch" || -L "$switch" ]] || return 0
+  [[ -f "$switch" && ! -L "$switch" ]] || return 1
+  jq -e '.schema == 1 and (.attended_default == null or .attended_default == true)' "$switch" > /dev/null 2>&1
 }
 
 # Claude user settings: exactly the adapter's four hook handlers and six scoped tool allows.
