@@ -13,7 +13,6 @@ prefix_rule(pattern=["node"], decision="prompt", justification="Review interpret
 prefix_rule(pattern=["perl"], decision="prompt", justification="Review interpreter invocations because they can execute arbitrary code.")
 
 # Routine repository work.
-prefix_rule(pattern=["git", ["status", "diff", "log", "show", "branch", "worktree", "checkout", "switch", "add", "commit", "merge", "rebase", "restore", "stash", "fetch", "pull", "tag"]], decision="allow")
 prefix_rule(pattern=["rg"], decision="allow")
 prefix_rule(pattern=["fd"], decision="allow")
 prefix_rule(pattern=["find"], decision="allow")
@@ -58,9 +57,8 @@ prefix_rule(pattern=["sfx-token"], decision="allow")
 prefix_rule(pattern=["tmux-agent-state"], decision="allow")
 prefix_rule(pattern=["wake-orchestrator"], decision="allow")
 
-# Preserve explicit review for publication, destructive history operations,
-# external control planes, and commands that reach outside the local toolchain.
-prefix_rule(pattern=["git", ["push", "reset", "clean"]], decision="prompt", justification="Review remote publication and destructive Git operations.")
+# Review publication, external control planes, and commands that reach outside
+# the local toolchain.
 prefix_rule(pattern=["gh", ["pr", "issue", "release", "repo"], ["create", "edit", "close", "merge", "delete", "publish", "transfer"]], decision="prompt", justification="Review GitHub mutations before they reach a shared service.")
 prefix_rule(pattern=["curl"], decision="prompt", justification="Review direct network requests.")
 prefix_rule(pattern=["wget"], decision="prompt", justification="Review direct network requests.")

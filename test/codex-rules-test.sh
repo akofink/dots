@@ -31,8 +31,9 @@ check_decision allow syncdots --help
 check_decision allow sfx-token --help
 check_decision allow tmux-agent-state --help
 check_decision allow wake-orchestrator --help
-check_decision prompt git push origin main
-check_decision prompt git reset --hard HEAD
+check_decision allow git push origin main
+check_decision allow git reset --hard HEAD
+check_decision allow git clean -fd
 check_decision prompt gh pr create --title change
 check_decision prompt aws s3 rm s3://example.invalid
 check_decision prompt curl https://example.invalid
