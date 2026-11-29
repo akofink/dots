@@ -49,6 +49,7 @@ check_decision allow git clean -fd
 check_decision allow git -C /path/to/repo diff
 check_decision allow akagent task list
 check_decision allow aka task list
+check_decision allow notes-task publish example-task
 check_decision allow syncdots --help
 
 CODEX_HOME="$tmpdir" "$codex_bin" debug models >/dev/null
