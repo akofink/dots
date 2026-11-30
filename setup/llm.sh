@@ -757,6 +757,8 @@ agent_inbox_adapter() {
 
 agent_inbox_attended_enabled() {
   local switch="$HOME/.config/agent-workflow/direct-cli.json"
+  # Work hosts are hookless (direct-cli-inbox.md): disabled here, the sync functions converge any managed entries away.
+  [[ "${MACHINE_CLASS:-personal}" != "work" ]] || return 1
   [[ -x "$(agent_inbox_adapter)" ]] || return 1
   [[ -e "$switch" || -L "$switch" ]] || return 0
   [[ -f "$switch" && ! -L "$switch" ]] || return 1
