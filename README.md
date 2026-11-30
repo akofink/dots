@@ -138,6 +138,10 @@ if you want to proceed on another route. Unsaved sessions cannot be resumed.
 Use `pi --direct` (first argument) or `PI_DIRECT=1 pi` to opt out when starting Pi. To undo the
 proxy default, run `bin/pi-work-proxy-link off`.
 
+#### Pi session retention
+
+[The session retention guide](pi/session-retention.md) covers opt-in seven-day archival, restore, and a coordinated maintenance procedure for existing histories. Ordinary Pi routing and existing session pickers are unchanged.
+
 #### Repository sync
 
 `syncdots` pulls with rebase and pushes the dots and notes repositories.
