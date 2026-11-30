@@ -130,9 +130,13 @@ through `~/.local/bin/pi` to GPT-6.2 Sol via OpenAI Responses. The managed Pi bi
 and running sessions are not changed. An explicit Sol selection from an existing Codex-based
 launch template is also routed to the proxy.
 
-Use `pi --direct` (first argument) or `PI_DIRECT=1 pi` to use the original Pi launch behavior,
-including other models or direct session history. Proxy sessions have their own history and fail
-rather than retrying against a direct provider. To undo the default, run `bin/pi-work-proxy-link off`.
+Proxy sessions have their own history and never retry against a direct provider. If you select an
+unsupported model in the interactive picker, Pi closes the session and prints a `pi --direct`
+command for reopening the exact saved session. Use that command, not Pi's generic resume line,
+if you want to proceed on another route. Unsaved sessions cannot be resumed.
+
+Use `pi --direct` (first argument) or `PI_DIRECT=1 pi` to opt out when starting Pi. To undo the
+proxy default, run `bin/pi-work-proxy-link off`.
 
 #### Repository sync
 

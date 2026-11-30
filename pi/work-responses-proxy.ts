@@ -1,4 +1,5 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, writeSync } from "node:fs";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const provider = "work-responses-proxy";
 const id = "gpt-6.2-sol";
@@ -27,14 +28,54 @@ export default function (pi: ExtensionAPI) {
     }],
   });
 
-  // These events cannot veto a selection by throwing; Pi logs extension errors
-  // and continues. Exit only if the session would otherwise use a different route.
-  const requireProxy = (model?: { provider: string; id: string; api: string; baseUrl: string }) => {
-    if (model?.provider === provider && model.id === id && model.api === api && model.baseUrl === baseUrl) return;
-    process.stderr.write("pi: work proxy route is unavailable or was changed; restart with pi --direct to use another route.\n");
-    process.exit(2);
-  };
-  pi.on("session_start", (_event, ctx) => requireProxy(ctx.model));
-  pi.on("model_select", (event) => requireProxy(event.model));
-  pi.on("before_provider_request", (_event, ctx) => requireProxy(ctx.model));
+  const isProxy = (model: ExtensionContext["model"]) =>
+    model?.provider === provider && model.id === id && model.api === api && model.baseUrl === baseUrl;
+  let stopping = false;
+  const routeIsValid = (ctx: ExtensionContext) =>
+    !stopping && isProxy(ctx.model) && isProxy(ctx.modelRegistry.find(provider, id));
+
+  function explainStop(ctx: ExtensionContext) {
+    const file = ctx.sessionManager.getSessionFile();
+    const message = "pi: work proxy route is unavailable or was changed. No direct fallback was attempted.\n";
+    const resume = file && existsSync(file)
+      ? `To resume session ${ctx.sessionManager.getSessionId()} with another route, use this explicit opt-out:\n` +
+        `pi --direct --agent-dir ${quote(getAgentDir())} --session ${quote(file)}\n`
+      : "No saved session to resume. To start on another route, use pi --direct.\n";
+    writeSync(2, message + resume);
+  }
+
+  function stop(ctx: ExtensionContext) {
+    if (ctx.mode !== "tui") hardStop(ctx);
+    if (stopping) return;
+    // Pi emits model_select after applying the selection. Throwing does not
+    // veto it, and an asynchronous rollback could race a provider request.
+    stopping = true;
+    if (!ctx.isIdle()) ctx.abort();
+    ctx.shutdown();
+  }
+
+  function hardStop(ctx: ExtensionContext): never {
+    // Request hooks transform/observe; they cannot veto, and shutdown may be
+    // deferred. Keep the synchronous backstop if a request reaches this point.
+    try {
+      explainStop(ctx);
+    } finally {
+      process.exit(2);
+    }
+  }
+
+  pi.on("session_start", (_event, ctx) => { if (!routeIsValid(ctx)) stop(ctx); });
+  pi.on("model_select", (event, ctx) => { if (!isProxy(event.model) || !routeIsValid(ctx)) stop(ctx); });
+  pi.on("input", (_event, ctx) => {
+    if (routeIsValid(ctx)) return;
+    stop(ctx);
+    return { action: "handled" };
+  });
+  pi.on("context", (_event, ctx) => { if (!routeIsValid(ctx)) stop(ctx); });
+  pi.on("session_shutdown", (event, ctx) => {
+    if (stopping && event.reason === "quit") explainStop(ctx);
+  });
+  const guardRequest = (_event: unknown, ctx: ExtensionContext) => { if (!routeIsValid(ctx)) hardStop(ctx); };
+  pi.on("before_provider_headers", guardRequest);
+  pi.on("before_provider_request", guardRequest);
 }

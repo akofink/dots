@@ -4,17 +4,27 @@
 Run: python3 test/pi-work-proxy-test.py /absolute/path/to/managed/pi
 """
 
+import errno
+import fcntl
 import json
 import os
+import pty
+import select
+import shlex
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "gpt-6.2-sol"
+DIRECT_MODEL = "gpt-6.2-astra"
+ROUTE_ERROR = "work proxy route is unavailable or was changed"
 
 
 class Responses(BaseHTTPRequestHandler):
@@ -50,8 +60,60 @@ def script(path, content):
     path.chmod(0o700)
 
 
+class Terminal:
+    def __init__(self, argv, cwd, env):
+        self.master, self.slave = pty.openpty()
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
+        self.original_mode = termios.tcgetattr(self.slave)
+        self.process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=self.slave,
+                                        stdout=self.slave, stderr=self.slave)
+        self.output = bytearray()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=5)
+        os.close(self.master)
+        os.close(self.slave)
+
+    def read(self, timeout):
+        if select.select([self.master], [], [], timeout)[0]:
+            try:
+                self.output.extend(os.read(self.master, 65536))
+            except OSError as err:
+                if err.errno != errno.EIO:
+                    raise
+
+    def expect(self, text):
+        deadline = time.monotonic() + 15
+        while text.encode() not in self.output:
+            assert self.process.poll() is None and time.monotonic() < deadline, self.transcript()
+            self.read(0.1)
+
+    def send(self, text):
+        os.write(self.master, text.encode())
+
+    def finish(self):
+        deadline = time.monotonic() + 15
+        while self.process.poll() is None:
+            assert time.monotonic() < deadline, self.transcript()
+            self.read(0.1)
+        while select.select([self.master], [], [], 0)[0]:
+            self.read(0)
+        assert self.process.returncode == 0, self.transcript()
+        assert termios.tcgetattr(self.slave) == self.original_mode, "Pi did not restore terminal mode"
+        return self.transcript()
+
+    def transcript(self):
+        return self.output.decode(errors="replace").replace("\r", "")
+
+
 def main(real_pi):
-    with tempfile.TemporaryDirectory(prefix="pi-work-proxy.") as tmp, HTTPServer(
+    # Exercise shell quoting in the direct resume command as well as startup.
+    with tempfile.TemporaryDirectory(prefix="pi work's proxy.") as tmp, HTTPServer(
         ("127.0.0.1", 0), Responses
     ) as server:
         server.requests, server.reject = [], False
@@ -66,10 +128,11 @@ def main(real_pi):
         shim.parent.mkdir(parents=True)
         shim.symlink_to(managed)
         env = {
-            "PATH": os.environ["PATH"],
+            "PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}",
             "HOME": tmp,
             "MACHINE_CLASS": "work",
             "PI_OFFLINE": "1",
+            "TERM": "xterm-256color",
         }
 
         def invoke(executable, *args, **overrides):
@@ -115,12 +178,13 @@ printf 'fixture-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
                 "baseUrl": origin + "/unexpected-route",
                 "api": "openai-responses",
                 "apiKey": "synthetic-direct",
-                "models": [{"id": "direct-fixture"}],
+                "models": [{"id": DIRECT_MODEL, "name": "Astra Fixture"}],
             }},
         }))
-        flags = ("--no-extensions", "--no-context-files", "--no-skills", "--no-session",
-                 "--no-prompt-templates", "--no-themes", "--no-tools", "--no-approve",
-                 "--thinking", "off", "-p", "synthetic")
+        safe_flags = ("--no-extensions", "--no-context-files", "--no-skills", "--no-mcp",
+                      "--no-prompt-templates", "--no-themes", "--no-tools", "--no-approve",
+                      "--thinking", "off")
+        flags = (*safe_flags, "--no-session", "-p", "synthetic")
         assert invoke(link, "on").returncode == 0 and shim.readlink() == launcher
         assert invoke(link, "on").returncode == 0  # idempotent
         expect_success(invoke(shim, *flags), "fixture-ok")
@@ -132,13 +196,14 @@ printf 'fixture-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
         switch = home / "switch-model.ts"
         switch.write_text('''export default function (pi) {
   pi.on("session_start", async (_event, ctx) => {
-    const model = ctx.modelRegistry.find("direct-fixture", "direct-fixture");
+    const model = ctx.modelRegistry.find("direct-fixture", "gpt-6.2-astra");
     if (model) await pi.setModel(model);
   });
 }
 ''')
         result = invoke(shim, "-e", str(switch), *flags)
-        assert result.returncode and "route is unavailable or was changed" in result.stderr, result
+        assert result.returncode == 2 and ROUTE_ERROR in result.stderr, result
+        assert "No saved session to resume" in result.stderr and "pi --direct" in result.stderr
         assert server.requests == [expected(1), expected(2)], server.requests
 
         server.reject = True
@@ -150,7 +215,73 @@ printf 'fixture-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
         assert len(server.requests) == 3, server.requests
         auth = home / ".pi/agent/auth.json"
         assert not auth.exists() or "fixture-token" not in auth.read_text()
-        assert not (home / ".pi/agent/work-proxy-sessions").exists()
+        sessions = home / ".pi/agent/work-proxy-sessions"
+        assert not sessions.exists()
+        server.reject = False
+        script(helper, '#!/bin/sh\nprintf "fixture-interactive\\n"\n')
+        fixture = home / "observe.ts"
+        fixture.write_text('''import { appendFileSync } from "node:fs";
+export default function (pi) {
+  pi.on("resources_discover", (_event, ctx) => ctx.ui.setStatus("fixture", "fixture-ready"));
+  pi.on("agent_settled", (_event, ctx) => ctx.ui.setStatus("fixture", "fixture-settled"));
+  pi.on("session_shutdown", (event, ctx) => {
+    appendFileSync(process.env.HOME + "/shutdowns", `${event.reason} ${ctx.sessionManager.getSessionId()}\\n`);
+  });
+  pi.registerCommand("fixture-remove-route", { handler: async (_args, ctx) => {
+    pi.unregisterProvider("work-responses-proxy");
+    ctx.ui.notify("fixture-route-removed");
+  } });
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (event.prompt === "fixture late route change") {
+      await pi.setModel({ ...ctx.model, baseUrl: process.env.INTERNAL_AI_PROXY_URL + "/changed-route" });
+    }
+  });
+}
+''')
+        interactive = (shim, *safe_flags, "-e", str(fixture))
+        with Terminal([*interactive, "fixture proxy prompt"], home, env) as tty:
+            tty.expect("fixture-settled")
+            tty.expect("fixture-ok")
+            tty.send(f"/model direct-fixture/{DIRECT_MODEL}\r")
+            tty.expect("No matching models")  # The picker opens in scoped mode.
+            tty.send("\t")  # Show all authenticated models.
+            tty.expect("Astra Fixture")
+            tty.send("\r")
+            output = tty.finish()
+
+        (session,) = sessions.glob("*.jsonl")
+        header = json.loads(session.read_text().splitlines()[0])
+        session_id = header["id"]
+        assert (home / "shutdowns").read_text() == f"quit {session_id}\n"
+        assert ROUTE_ERROR in output and f"To resume session {session_id}" in output, output
+        (resume,) = [line for line in output.splitlines() if line.startswith("pi --direct ")]
+        assert shlex.split(resume)[-2:] == ["--session", str(session)], resume
+        assert server.requests[3:] == [("/v1/responses", MODEL, "Bearer fixture-interactive", "low")]
+
+        # Execute the printed command exactly as shell text. Append only fixture
+        # safety flags and a local direct prompt to verify which session opens.
+        direct_args = (*safe_flags, "--mode", "json", "fixture explicit direct resume")
+        result = invoke("/bin/bash", "-c", f"exec {resume} {shlex.join(direct_args)}")
+        expect_success(result, "fixture-ok")
+        assert json.loads(result.stdout.splitlines()[0])["id"] == session_id, result.stdout
+        assert "fixture proxy prompt" in session.read_text() and "fixture explicit direct resume" in session.read_text()
+        assert server.requests[-1][:3] == ("/unexpected-route/responses", DIRECT_MODEL, "Bearer synthetic-direct")
+
+        before = list(server.requests)
+        with Terminal([*interactive, "--no-session"], home, env) as tty:
+            tty.expect("fixture-ready")
+            tty.send("/fixture-remove-route\r")
+            tty.expect("fixture-route-removed")
+            tty.send("must not send\r")
+            output = tty.finish()
+        assert ROUTE_ERROR in output and "No saved session to resume" in output, output
+
+        with Terminal([*interactive, "--no-session", "fixture late route change"], home,
+                      env | {"INTERNAL_AI_PROXY_URL": origin}) as tty:
+            output = tty.finish()
+        assert ROUTE_ERROR in output and "No saved session to resume" in output, output
+        assert server.requests == before, server.requests
+
         assert invoke(link, "off").returncode == 0 and shim.readlink() == managed
         shim.unlink()
         script(shim, "#!/bin/sh\\nexit 99\\n")
