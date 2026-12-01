@@ -23,7 +23,8 @@ own <task-id> worktree and all its notes resources. A task still `created` with 
 execution (its worker never ran `akagent task begin`) is not a live owner; every
 other gate, including the idle window, still applies, and the task is not archived.
 Prune walks every configured notes clone (NOTES_REPO and NOTES_AGENT_REPO, as
-inventory does) and always prints a one-line summary, even when nothing changed.
+inventory does) unless NOTES_TASK_PRUNE_REPOS=agent limits it to the agent clone
+(orphan retirement is then skipped) and always prints a one-line summary, even when nothing changed.
 Ignored files (task tmp/
 evidence) are copied to the canonical checkout's tmp/<worktree-name>/<stamp>-<n>/ and verified first.
 The recovery checkout under .notes-task-retired retains the branch and Git index.
@@ -286,6 +287,17 @@ def configured_repos():
         if repo.is_dir() and repo not in repos:
             repos.append(repo)
     return repos
+
+
+def prune_repos():
+    """Clones prune may touch: all configured ones, or only the agent clone when
+    NOTES_TASK_PRUNE_REPOS=agent. Any other non-empty value is refused (None)."""
+    scope = os.environ.get("NOTES_TASK_PRUNE_REPOS", "")
+    if not scope:
+        return configured_repos()
+    if scope == "agent":
+        return [AGENT_NOTES] if AGENT_NOTES.is_dir() else []
+    return None
 
 
 def never_begun(task, detail):
@@ -1080,6 +1092,12 @@ def prune_run(args):
     if not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") != "1":
         print("notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)")
         return 0
+    repos = prune_repos()
+    if repos is None:
+        print("notes-task: unknown NOTES_TASK_PRUNE_REPOS value (only 'agent' is supported); pruning held",
+              file=sys.stderr)
+        return 1
+    scoped = bool(os.environ.get("NOTES_TASK_PRUNE_REPOS"))
     original = NOTES
     PRUNE_DEADLINE = time.monotonic() + PRUNE_BUDGET
 
@@ -1088,7 +1106,6 @@ def prune_run(args):
     verb = "would retire" if args.dry_run else "retired"
     stats = {"worktrees_seen": 0, "worktrees": 0, "orphans": 0, "failed": 0,
              "kept": collections.Counter()}
-    repos = configured_repos()
     failed = False
     try:
         for repo in repos:
@@ -1102,7 +1119,7 @@ def prune_run(args):
     finally:
         NOTES = original
     blobs = None
-    for path in orphans():
+    for path in ([] if scoped else orphans()):
         if over_budget():
             stats["budget"] = True
             stats["kept"]["prune time budget exhausted"] += 1

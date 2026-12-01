@@ -159,6 +159,8 @@ It skips only managed notes-task pruning for that invocation, including notes-on
 Git synchronization, locks, signing, conflict handling, skill links and warmup behavior stay unchanged.
 Managed pruning is held by default in `syncdots`, `notes-task publish`, and manual `notes-task prune`.
 Set `NOTES_TASK_ENABLE_PRUNE=1` for a single invocation to opt in. The `--no-prune` option takes precedence.
+Optionally set `NOTES_TASK_PRUNE_REPOS=agent` to limit an enabled prune to the agent clone (`NOTES_AGENT_REPO`);
+the operator clone is not scanned and orphan retirement is skipped. Unset keeps the existing both-clone walk; other values hold.
 `notes-task inventory` and `notes-task prune --dry-run` remain available during the hold.
 For task publication, use `notes-task publish <task-id> --no-prune`; it forwards the option
 and refuses before integration if the selected sync script does not advertise support.

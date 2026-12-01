@@ -460,6 +460,51 @@ else:
             self.assertEqual(self.git_metadata(), before)
             self.assertEqual(evidence.read_text(), "keep in place")
 
+    def prune_scoped(self, scope, *args):
+        env = dict(self.env, NOTES_TASK_ENABLE_PRUNE="1")
+        if scope is not None:
+            env["NOTES_TASK_PRUNE_REPOS"] = scope
+        return subprocess.run(["python3", str(TOOL), "prune", "--idle-hours", "0", *args],
+                              env=env, text=True, capture_output=True)
+
+    def operator_worktree(self, name):
+        path = self.wt_root / name
+        self.git(self.operator_notes, "worktree", "add", "--quiet", "-b", f"docs/{name}", str(path), "origin/main")
+        return path
+
+    def test_prune_scope_agent_leaves_operator_clone_untouched(self):
+        agent = self.open_and_commit("scope-agent")
+        self.tool("publish", "scope-agent")
+        operator = self.operator_worktree("scope-operator")
+        dry = self.prune_scoped("agent", "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("would retire worktree scope-agent", dry.stdout)
+        self.assertNotIn("scope-operator", dry.stdout)
+        self.assertIn("scanned 1 repository (agent-notes)", dry.stdout)
+        result = self.prune_scoped("agent")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(agent.exists())
+        self.assertTrue(operator.is_dir())
+        self.assertIn("docs/scope-operator", self.git(self.operator_notes, "branch", "--list", "docs/scope-operator"))
+
+    def test_prune_without_scope_still_walks_both_clones(self):
+        agent = self.open_and_commit("scope-both")
+        self.tool("publish", "scope-both")
+        operator = self.operator_worktree("scope-both-operator")
+        result = self.prune_scoped(None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("scanned 2 repositories", result.stdout)
+        self.assertFalse(agent.exists())
+        self.assertFalse(operator.exists())
+
+    def test_prune_unknown_scope_is_held(self):
+        agent = self.open_and_commit("scope-bad")
+        self.tool("publish", "scope-bad")
+        result = self.prune_scoped("operator")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("pruning held", result.stderr)
+        self.assertTrue(agent.is_dir())
+
     def test_publish_no_prune_still_refuses_dirty_task(self):
         path = self.open_and_commit("dirty-preserve")
         (path / "dirty-preserve.md").write_text("uncommitted\n")
