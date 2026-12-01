@@ -340,18 +340,66 @@ def worktrees():
     return entries
 
 
-def last_activity(worktree):
-    newest = 0.0
-    for path in (worktree, Path(git("rev-parse", "--git-dir", cwd=worktree)) / "HEAD"):
-        try:
-            newest = max(newest, path.stat().st_mtime)
-        except OSError:
-            pass
+SCAN_SECONDS = float(os.environ.get("NOTES_TASK_SCAN_SECONDS", "2"))
+SCAN_ENTRIES = int(os.environ.get("NOTES_TASK_SCAN_ENTRIES", "100000"))
+PRUNE_BUDGET = float(os.environ.get("NOTES_TASK_PRUNE_BUDGET", "300"))
+PRUNE_DEADLINE = None  # monotonic deadline for the whole prune run; set by cmd_prune
+
+
+def over_budget():
+    return PRUNE_DEADLINE is not None and time.monotonic() > PRUNE_DEADLINE
+
+
+def newer(mtime, cutoff):
+    """True for an mtime after the cutoff or in the future (clock skew counts as recent)."""
+    return mtime > cutoff or mtime > time.time() + 1
+
+
+def recently_active(worktree, cutoff):
+    """Fail-closed activity check: any unreadable signal or timeout counts as recent."""
     try:
-        newest = max(newest, float(git("log", "-1", "--format=%ct", cwd=worktree) or 0))
-    except SystemExit:
-        pass
-    return newest
+        for path in (worktree, Path(git("rev-parse", "--git-dir", cwd=worktree)) / "HEAD"):
+            if newer(path.stat().st_mtime, cutoff):
+                return True
+        log = subprocess.run(["git", "-C", str(worktree), "log", "-1", "--format=%ct"],
+                             text=True, capture_output=True, timeout=SCAN_SECONDS * 5)
+        if log.returncode != 0:
+            return True
+        return newer(float(log.stdout.strip() or 0), cutoff)
+    except (OSError, ValueError, subprocess.SubprocessError, SystemExit):
+        return True
+
+
+def scan_recent(path, cutoff, *, seconds=None, entries=None):
+    """Bounded tree walk: True when anything under `path` is recent or the scan cannot finish.
+
+    Deadline, entry cap, per-entry OSError, and future mtimes all mean recent (a hold);
+    symlinks are never followed; the walk stops at the first recent entry.
+    """
+    deadline = time.monotonic() + (SCAN_SECONDS if seconds is None else seconds)
+    remaining = SCAN_ENTRIES if entries is None else entries
+    try:
+        if newer(path.lstat().st_mtime, cutoff):
+            return True
+    except OSError:
+        return True
+    stack = [path]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as listing:
+                for entry in listing:
+                    remaining -= 1
+                    if remaining < 0 or time.monotonic() > deadline:
+                        return True
+                    if entry.name in OS_CRUFT:
+                        continue
+                    if newer(entry.stat(follow_symlinks=False).st_mtime, cutoff):
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+        except OSError:
+            return True
+    return False
 
 
 def register(task_id, branch, path):
@@ -677,10 +725,6 @@ def ref_exists_in(repo, ref):
                           capture_output=True).returncode == 0
 
 
-def newest_mtime(path):
-    return max([path.lstat().st_mtime] + [p.lstat().st_mtime for p in path.rglob("*") if p.name not in OS_CRUFT])
-
-
 def cmd_park(args):
     """Retire an idle, unowned worktree that prune keeps because it is unpublished or dirty.
 
@@ -716,7 +760,7 @@ def cmd_park(args):
             raise SystemExit(f"notes-task: {args.name} is owned by a live task; its owner must finish first")
         if any(p == path or path in p.parents for p in pane_paths()):
             raise SystemExit(f"notes-task: a tmux pane is inside {path}; refusing to park")
-        if last_activity(path) > time.time() - args.idle_hours * 3600:
+        if recently_active(path, time.time() - args.idle_hours * 3600):
             raise SystemExit(f"notes-task: {args.name} was recently active; refusing to park")
         dirty = not clean(path)
         if legacy and dirty:
@@ -776,6 +820,12 @@ def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
         branch = entry.get("branch", "").removeprefix("refs/heads/")
         if branch:
             checked_out.add(branch)
+        if over_budget():
+            stats["budget"] = True
+            if path.parent == ROOT and branch.startswith("docs/"):
+                stats["worktrees_seen"] += 1
+                stats["kept"]["prune time budget exhausted"] += 1
+            continue
         if path.parent != ROOT or not branch.startswith("docs/"):
             continue
         stats["worktrees_seen"] += 1
@@ -788,7 +838,7 @@ def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
             reason = "has uncommitted changes"
         elif not published(branch):
             reason = "has unpublished commits"
-        elif last_activity(path) > cutoff:
+        elif recently_active(path, cutoff):
             reason = "recently active"
         if reason:
             stats["kept"][reason] += 1
@@ -811,6 +861,9 @@ def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
         stats["worktrees"] += 1
         checked_out.discard(branch)
     for branch in git("for-each-ref", "--format=%(refname:short)", "refs/heads/docs/").splitlines():
+        if over_budget():
+            stats["budget"] = True
+            break
         if branch in checked_out or branch in claimed_branches or not published(branch):
             continue
         tip_time = float(git("log", "-1", "--format=%ct", branch) or 0)
@@ -825,8 +878,9 @@ def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
 
 
 def cmd_prune(args):
-    global NOTES
+    global NOTES, PRUNE_DEADLINE
     original = NOTES
+    PRUNE_DEADLINE = time.monotonic() + PRUNE_BUDGET
     owned = strict_ownership()
     claimed_paths, claimed_branches, panes = owned.paths, owned.branches, owned.panes
     cutoff = time.time() - args.idle_hours * 3600
@@ -848,8 +902,12 @@ def cmd_prune(args):
         NOTES = original
     blobs = None
     for path in orphans():
+        if over_budget():
+            stats["budget"] = True
+            stats["kept"]["prune time budget exhausted"] += 1
+            continue
         if str(path) in claimed_paths or any(p == path or path in p.parents for p in panes) or \
-                newest_mtime(path) > cutoff:
+                scan_recent(path, cutoff):
             continue
         blobs = published_blobs() if blobs is None else blobs
         rejected = leftovers(path, lambda rel, blob: blob in blobs)
@@ -879,8 +937,9 @@ def cmd_prune(args):
           f"{'branch' if stats['branches'] == 1 else 'branches'}, {stats['orphans']} "
           f"{'orphan' if stats['orphans'] == 1 else 'orphans'}; kept {kept}"
           f"{f' ({reasons})' if reasons else ''}; {stats['failed']} failed"
-          f"{' (dry run: nothing changed)' if args.dry_run else ''}")
-    return 1 if failed else 0
+          f"{' (dry run: nothing changed)' if args.dry_run else ''}"
+          f"{'; stopped early: prune time budget exhausted' if stats.get('budget') else ''}")
+    return 1 if failed or stats.get("budget") else 0
 
 
 def retention_inventory(task_ids=(), idle_hours=2.0):
@@ -917,7 +976,7 @@ def retention_inventory(task_ids=(), idle_hours=2.0):
                     holds.append("dirty")
                 if not published(branch):
                     holds.append("unpublished")
-                if last_activity(path) > time.time() - idle_hours * 3600:
+                if recently_active(path, time.time() - idle_hours * 3600):
                     holds.append("recent")
                 item = {"task_id": task_id, "path": str(path), "branch": branch,
                         "repository": str(repo), "holds": holds}
@@ -938,7 +997,7 @@ def retention_inventory(task_ids=(), idle_hours=2.0):
                 holds.append("pane")
             if leftovers(path, lambda rel, blob: blob in blobs):
                 holds.append("unpublished")
-            if newest_mtime(path) > time.time() - idle_hours * 3600:
+            if scan_recent(path, time.time() - idle_hours * 3600):
                 holds.append("recent")
             result["items"].append({"task_id": path.name, "path": str(path), "branch": "",
                                     "repository": "", "holds": holds})

@@ -1162,6 +1162,55 @@ os.execv({real!r}, [{real!r}, *args])
         self.assertEqual((dest / "tmp" / "b.txt").read_text(), "fine")
         self.assertTrue((dest / "tmp" / "link").is_symlink())
 
+    def test_bounded_scan_holds_on_deadline_error_future_cap_and_ignores_symlinks(self):
+        module = self.load_module()
+        tree = self.root / "scan"
+        (tree / "sub").mkdir(parents=True)
+        (tree / "sub" / "old.txt").write_text("x")
+        old = 1_000_000
+        for p in (tree / "sub" / "old.txt", tree / "sub", tree):
+            os.utime(p, (old, old))
+        cutoff = old + 100
+        self.assertFalse(module.scan_recent(tree, cutoff), "all-old tree is not recent")
+        # entry cap and deadline hold instead of finishing
+        self.assertTrue(module.scan_recent(tree, cutoff, entries=1))
+        self.assertTrue(module.scan_recent(tree, cutoff, seconds=-1))
+        # a future mtime is recent
+        os.utime(tree / "sub" / "old.txt", (4 * 10**9, 4 * 10**9))
+        self.assertTrue(module.scan_recent(tree, 5 * 10**9))
+        os.utime(tree / "sub" / "old.txt", (old, old))
+        # symlinks are never followed: a recent target outside the tree does not count
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "fresh.txt").write_text("new")
+        (tree / "sub" / "link").symlink_to(outside)
+        os.utime(tree / "sub" / "link", (old, old), follow_symlinks=False)
+        os.utime(tree / "sub", (old, old))
+        self.assertFalse(module.scan_recent(tree, cutoff))
+        # an unreadable directory is a hold
+        (tree / "sub").chmod(0)
+        try:
+            if os.access(tree / "sub", os.R_OK):
+                self.skipTest("permissions not enforced (running as root)")
+            self.assertTrue(module.scan_recent(tree, cutoff))
+        finally:
+            (tree / "sub").chmod(0o755)
+        self.assertTrue(module.scan_recent(self.root / "missing", cutoff), "a vanished path is a hold")
+
+    def test_recently_active_holds_when_git_cannot_answer(self):
+        module = self.load_module()
+        self.assertTrue(module.recently_active(self.root / "not-a-repo", 0))
+
+    def test_prune_budget_exhaustion_keeps_everything_and_exits_nonzero(self):
+        path = self.open_and_commit("slow")
+        self.tool("publish", "slow")
+        self.env["NOTES_TASK_PRUNE_BUDGET"] = "-1"
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("prune time budget exhausted", result.stdout)
+        self.assertTrue(path.exists())
+        self.assertIn("docs/slow", self.branches())
+
     def test_prune_refuses_without_akagent(self):
         self.env["AKAGENT_BIN"] = str(self.root / "missing")
         result = self.tool("prune", "--idle-hours", "0", ok=False)
