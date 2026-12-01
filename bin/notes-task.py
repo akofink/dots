@@ -231,34 +231,49 @@ def never_begun(task, detail):
     return task.get("status") == "created" and detail is not None and not detail.get("executions")
 
 
-def live_claims(*, strict=False, unbegun=None, all_notes_resources=False):
+class Ownership:
+    """Immutable-by-convention snapshot of what live tasks and panes own, taken at monotonic `taken`.
+
+    Built only by `strict_ownership`; any failure to read ownership raises, so a
+    deleter can never act on partial data.
+    """
+
+    def __init__(self, paths, branches, unbegun_paths, unbegun_branches, panes):
+        self.paths, self.branches, self.panes = paths, branches, panes
+        self.unbegun_paths, self.unbegun_branches = unbegun_paths, unbegun_branches
+        self.taken = time.monotonic()
+
+
+def live_claims(*, unbegun=None):
     """Worktree paths and branches owned by akagent tasks that are not terminal.
 
-    A never-begun `created` task owns nothing; the paths and branches it would
+    Always strict: an unavailable list or inspection, or a listing without a
+    `tasks` key, aborts. Every notes resource of a live task is owned. A
+    never-begun `created` task owns nothing; the paths and branches it would
     have claimed are added to `unbegun` (when given) so inventory can report them.
     """
     paths, branches = set(), set()
     listing = akagent_json("task", "list")
     if listing is None:
-        raise SystemExit("notes-task: akagent task list unavailable; refusing to prune without ownership data")
-    for task in listing.get("tasks", []):
+        raise SystemExit("notes-task: akagent task list unavailable; refusing to proceed without ownership data")
+    tasks = listing.get("tasks") if isinstance(listing, dict) else None
+    if not isinstance(tasks, list):
+        raise SystemExit("notes-task: akagent task list has no tasks array; refusing to proceed without ownership data")
+    for task in tasks:
         if task.get("status") not in LIVE_TASK:
             continue
         detail = akagent_json("task", "inspect", task["id"])
-        if detail is None and strict:
-            raise SystemExit("notes-task: task ownership inspection unavailable")
+        if detail is None:
+            raise SystemExit(f"notes-task: inspection of live task {task['id']} unavailable; refusing to proceed")
         if never_begun(task, detail):
             claim_paths = claim_branches = unbegun if unbegun is not None else set()
         else:
             claim_paths, claim_branches = paths, branches
         claim_paths.add(str(ROOT / task["id"]))
         claim_branches.add(f"docs/{task['id']}")
-        detail = detail or {}
-        # Long-lived tasks accumulate resources they cannot archive while live;
-        # protect only the newest (IDs sort by creation time). Older ones still
-        # need the clean, published, idle, and no-pane checks before removal.
-        notes = [r for r in detail.get("resources") or [] if r.get("repository") == "notes"]
-        for resource in notes if all_notes_resources else sorted(notes, key=lambda r: r.get("id", ""))[-1:]:
+        for resource in detail.get("resources") or []:
+            if resource.get("repository") != "notes":
+                continue
             if resource.get("worktree_path"):
                 claim_paths.add(str(Path(resource["worktree_path"]).resolve()))
             if resource.get("branch"):
@@ -266,11 +281,17 @@ def live_claims(*, strict=False, unbegun=None, all_notes_resources=False):
     return paths, branches
 
 
-def pane_paths(*, strict=False):
+def strict_ownership():
+    """Fresh strict ownership snapshot (task claims plus live pane working directories)."""
+    unbegun = set()
+    paths, branches = live_claims(unbegun=unbegun)
+    return Ownership(paths, branches, unbegun, unbegun, pane_paths())
+
+
+def pane_paths():
     """Working directories of live tmux panes and, under hc, live hc terminals.
 
-    With `strict`, at least one source must answer; otherwise unreadable sources are empty.
-    Unreadable data is never "no live agent": callers that delete must pass strict.
+    At least one source must answer; unreadable data is never "no live agent".
     """
     paths, answered = [], False
     try:
@@ -299,7 +320,7 @@ def pane_paths(*, strict=False):
                     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
                         pass
                 paths += [Path(c).resolve() for c in cwds if c]
-    if strict and not answered:
+    if not answered:
         raise SystemExit("notes-task: tmux pane inspection unavailable; refusing to proceed (no tmux or hc source answered)")
     return paths
 
@@ -625,10 +646,10 @@ def cmd_park(args):
                 raise SystemExit("notes-task: --legacy-branch requires a clean checkout; no checkpoint allowed")
         elif not branch.startswith("docs/"):
             raise SystemExit(f"notes-task: {path} is not on a docs/* branch; refusing to park")
-        claimed_paths, claimed_branches = live_claims(strict=True, all_notes_resources=legacy)
+        claimed_paths, claimed_branches = live_claims()
         if str(path) in claimed_paths or branch in claimed_branches:
             raise SystemExit(f"notes-task: {args.name} is owned by a live task; its owner must finish first")
-        if any(p == path or path in p.parents for p in pane_paths(strict=legacy)):
+        if any(p == path or path in p.parents for p in pane_paths()):
             raise SystemExit(f"notes-task: a tmux pane is inside {path}; refusing to park")
         if last_activity(path) > time.time() - args.idle_hours * 3600:
             raise SystemExit(f"notes-task: {args.name} was recently active; refusing to park")
@@ -741,8 +762,8 @@ def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
 def cmd_prune(args):
     global NOTES
     original = NOTES
-    claimed_paths, claimed_branches = live_claims()
-    panes = pane_paths(strict=True)
+    owned = strict_ownership()
+    claimed_paths, claimed_branches, panes = owned.paths, owned.branches, owned.panes
     cutoff = time.time() - args.idle_hours * 3600
     verb = "would remove" if args.dry_run else "removed"
     stats = {"worktrees_seen": 0, "worktrees": 0, "branches": 0, "orphans": 0, "failed": 0,
@@ -810,8 +831,8 @@ def retention_inventory(task_ids=(), idle_hours=2.0):
               "publication_basis": "local origin/main; no network refresh"}
     try:
         unbegun = set()
-        paths, branches = live_claims(strict=True, unbegun=unbegun)
-        panes = pane_paths(strict=True)
+        paths, branches = live_claims(unbegun=unbegun)
+        panes = pane_paths()
         for repo in configured_repos():
             NOTES = repo
             for entry in worktrees():

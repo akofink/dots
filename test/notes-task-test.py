@@ -1046,6 +1046,48 @@ os.execv({real!r}, [{real!r}, *args])
         self.park("nb6")
         self.assertFalse(path.exists())
 
+    def test_prune_aborts_without_deleting_when_ownership_data_is_incomplete(self):
+        path = self.open_and_commit("blind")
+        self.tool("publish", "blind")
+        akagent = Path(self.env["AKAGENT_BIN"])
+        original = akagent.read_text()
+        outages = {
+            "inspect outage": 'import json, sys\nif sys.argv[1:3] == ["task", "list"]:\n'
+                              '    print(json.dumps({"tasks": [{"id": "live", "status": "waiting"}]}))\nelse:\n    sys.exit(1)\n',
+            "missing tasks key": 'import json\nprint(json.dumps({}))\n',
+            "tasks not a list": 'import json\nprint(json.dumps({"tasks": None}))\n',
+        }
+        for name, body in outages.items():
+            self.fake(akagent, body)
+            result = self.tool("prune", "--idle-hours", "0", ok=False)
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertTrue(path.exists(), name)
+            self.assertIn("docs/blind", self.branches(), name)
+        akagent.write_text(original)
+
+    def test_prune_keeps_every_notes_resource_of_a_live_task(self):
+        old = self.open_and_commit("old-res")
+        self.tool("publish", "old-res")
+        self.open_and_commit("new-res")
+        self.tool("publish", "new-res")
+        self.tasks.write_text(json.dumps({"tasks": [{"id": "long-lived", "status": "waiting", "resources": [
+            {"id": "1", "repository": "notes", "branch": "docs/old-res", "worktree_path": str(old)},
+            {"id": "2", "repository": "notes", "branch": "docs/new-res"},
+        ]}]}))
+        self.tool("prune", "--idle-hours", "0")
+        self.assertTrue(old.exists(), "an older resource of a live task is still owned")
+        self.assertIn("docs/old-res", self.branches())
+        self.assertIn("docs/new-res", self.branches())
+
+    def test_ownership_functions_have_no_lenient_mode(self):
+        import importlib.machinery, importlib.util, inspect
+        loader = importlib.machinery.SourceFileLoader("notes_task_strict", str(TOOL))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        for fn in (module.live_claims, module.pane_paths):
+            self.assertNotIn("strict", inspect.signature(fn).parameters)
+        self.assertTrue(hasattr(module, "strict_ownership"))
+
     def test_prune_refuses_without_akagent(self):
         self.env["AKAGENT_BIN"] = str(self.root / "missing")
         result = self.tool("prune", "--idle-hours", "0", ok=False)
