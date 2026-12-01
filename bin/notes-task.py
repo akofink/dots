@@ -25,7 +25,7 @@ other gate, including the idle window, still applies, and the task is not archiv
 Prune walks every configured notes clone (NOTES_REPO and NOTES_AGENT_REPO, as
 inventory does) and always prints a one-line summary, even when nothing changed.
 Ignored files (task tmp/
-evidence) are moved to the canonical checkout's tmp/<worktree-name>/ first.
+evidence) are moved to the canonical checkout's tmp/<worktree-name>/<stamp>-<n>/ and verified first.
 Prune also removes orphans: unregistered directories under the worktree root
 (typically left when macOS recreated .DS_Store during an earlier removal) whose
 every file is OS cruft or a blob reachable from origin/main. One item's failure
@@ -502,18 +502,83 @@ def cmd_publish(args):
         release_publisher_lock(descriptor)
 
 
+ARCHIVE_MAX_BYTES = int(os.environ.get("NOTES_TASK_ARCHIVE_MAX_BYTES", str(1 << 30)))
+
+
+def archive_manifest(root, rel):
+    """{relative path: ("file", size, blob) | ("link", target) | ("dir",)} for one ignored entry, without following links."""
+    src = root / rel
+    if src.is_symlink():
+        return {rel: ("link", os.readlink(src))}
+    if not src.exists():
+        raise SystemExit(f"notes-task: ignored path {rel} vanished before archiving; keeping the checkout")
+    if not src.is_dir():
+        return {rel: ("file", src.stat().st_size, blob_id(src))}
+    found = {rel: ("dir",)}
+    for base, dirs, files in os.walk(src):
+        for name in dirs + files:
+            entry = Path(base) / name
+            key = entry.relative_to(root).as_posix()
+            if entry.is_symlink():
+                found[key] = ("link", os.readlink(entry))
+            elif entry.is_dir():
+                found[key] = ("dir",)
+            else:
+                found[key] = ("file", entry.stat().st_size, blob_id(entry))
+    return found
+
+
 def move_ignored(path):
-    """Move ignored task evidence to the clone's tmp/<worktree-name>/; return the destination or None."""
+    """Archive ignored task evidence to a fresh tmp/<worktree-name>/<UTC stamp>-<n>/; return it or None.
+
+    The destination is never an existing directory, so nothing is merged or skipped.
+    Every ignored path is hashed first, moved, and verified at the destination
+    (same kind, size, and blob). Any gap or an oversized archive raises SystemExit
+    so the caller keeps the checkout; nothing is truncated.
+    """
     ignored = git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", cwd=path)
     if not ignored:
         return None
-    dest = NOTES / "tmp" / path.name
+    expected = {}
     for rel in ignored.splitlines():
-        src = path / rel.rstrip("/")
-        target = dest / rel.rstrip("/")
+        expected.update(archive_manifest(path, rel.rstrip("/")))
+    total = sum(item[1] for item in expected.values() if item[0] == "file")
+    if total > ARCHIVE_MAX_BYTES:
+        raise SystemExit(f"notes-task: ignored files in {path.name} total {total} bytes, over the "
+                         f"{ARCHIVE_MAX_BYTES} byte archive cap; keeping the checkout")
+    parent = NOTES / "tmp" / path.name
+    parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for n in range(1000):
+        dest = parent / f"{stamp}-{n}"
+        try:
+            dest.mkdir()
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise SystemExit(f"notes-task: no unused archive directory under {parent}; keeping the checkout")
+    for rel in ignored.splitlines():
+        rel = rel.rstrip("/")
+        target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        if src.exists() and not target.exists():
-            shutil.move(str(src), str(target))
+        try:
+            shutil.move(str(path / rel), str(target))
+        except (OSError, shutil.Error) as error:
+            raise SystemExit(f"notes-task: could not archive {rel} to {dest}: {error}; keeping the checkout")
+    for rel in ignored.splitlines():
+        rel = rel.rstrip("/")
+        if (path / rel).exists() or (path / rel).is_symlink():
+            raise SystemExit(f"notes-task: {rel} still exists in {path.name} after archiving; keeping the checkout")
+    actual = {}
+    for rel in ignored.splitlines():
+        try:
+            actual.update(archive_manifest(dest, rel.rstrip("/")))
+        except (OSError, SystemExit):
+            pass
+    if actual != expected:
+        bad = sorted(set(expected) ^ set(actual) | {k for k in expected if k in actual and expected[k] != actual[k]})
+        raise SystemExit(f"notes-task: archive at {dest} does not match {path.name} ({bad[0]}); keeping the checkout")
     return dest
 
 

@@ -593,7 +593,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.tool("prune", "--idle-hours", "0")
         self.assertFalse(path.exists())
         self.assertNotIn("docs/t1", self.branches())
-        self.assertEqual((self.notes / "tmp" / "t1" / "tmp" / "shot.png").read_text(), "evidence")
+        self.assertEqual(next((self.notes / "tmp" / "t1").glob("*/tmp/shot.png")).read_text(), "evidence")
 
     def test_prune_keeps_unpublished_dirty_live_and_occupied_worktrees(self):
         self.open_and_commit("unpublished")
@@ -677,7 +677,7 @@ else:
         self.assertEqual(self.git(self.notes, "rev-parse", "docs/p1"), tip)
         self.assertEqual(self.git(self.notes, "rev-parse", "refs/notes-task/parked/p1"), tip)
         self.assertIn("legacy test retirement", self.git(self.notes, "reflog", "refs/notes-task/parked/p1"))
-        self.assertEqual((self.notes / "tmp" / "p1" / "tmp" / "log.txt").read_text(), "evidence")
+        self.assertEqual(next((self.notes / "tmp" / "p1").glob("*/tmp/log.txt")).read_text(), "evidence")
         # Prune never deletes the parked unpublished branch, and open resumes it.
         self.tool("prune", "--idle-hours", "0")
         self.assertIn("docs/p1", self.branches())
@@ -1087,6 +1087,80 @@ os.execv({real!r}, [{real!r}, *args])
         for fn in (module.live_claims, module.pane_paths):
             self.assertNotIn("strict", inspect.signature(fn).parameters)
         self.assertTrue(hasattr(module, "strict_ownership"))
+
+    def archived(self, name, rel):
+        return sorted((self.notes / "tmp" / name).glob(f"*/{rel}"))
+
+    def test_archive_never_merges_into_an_existing_directory(self):
+        path = self.open_and_commit("clash")
+        self.tool("publish", "clash")
+        (path / "tmp").mkdir()
+        (path / "tmp" / "unique.txt").write_text("unique evidence")
+        old = self.notes / "tmp" / "clash" / "tmp"
+        old.mkdir(parents=True)
+        (old / "unique.txt").write_text("older evidence")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertFalse(path.exists())
+        self.assertEqual((old / "unique.txt").read_text(), "older evidence")
+        self.assertEqual([p.read_text() for p in self.archived("clash", "tmp/unique.txt")], ["unique evidence"])
+
+    def test_archive_failure_holds_the_checkout_and_loses_nothing(self):
+        path = self.open_and_commit("stuck")
+        self.tool("publish", "stuck")
+        (path / "tmp").mkdir()
+        (path / "tmp" / "keep.txt").write_text("evidence")
+        (self.notes / "tmp").mkdir(exist_ok=True)
+        (self.notes / "tmp" / "stuck").write_text("a file where the archive directory must go")
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((path / "tmp" / "keep.txt").read_text(), "evidence")
+        self.assertIn("docs/stuck", self.branches())
+
+    def test_archive_size_cap_holds_instead_of_truncating(self):
+        path = self.open_and_commit("big")
+        self.tool("publish", "big")
+        (path / "tmp").mkdir()
+        (path / "tmp" / "blob.bin").write_text("x" * 100)
+        self.env["NOTES_TASK_ARCHIVE_MAX_BYTES"] = "10"
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertIn("archive cap", result.stderr)
+        self.assertEqual((path / "tmp" / "blob.bin").read_text(), "x" * 100)
+        self.assertIn("docs/big", self.branches())
+
+    def load_module(self):
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("notes_task_mod", str(TOOL))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        return module
+
+    def test_archive_verification_mismatch_holds_the_checkout(self):
+        import shutil as real_shutil
+        path = self.open_and_commit("liar")
+        (path / "tmp").mkdir()
+        (path / "tmp" / "a.txt").write_text("original")
+        (path / "tmp" / "link").symlink_to("a.txt")
+        module = self.load_module()
+        module.NOTES = self.notes
+        real_move = module.shutil.move
+
+        def corrupting_move(src, dst):
+            real_move(src, dst)
+            for f in Path(dst).rglob("a.txt"):
+                f.write_text("tampered!")
+
+        module.shutil.move = corrupting_move
+        with self.assertRaises(SystemExit) as raised:
+            module.move_ignored(path)
+        self.assertIn("does not match", str(raised.exception))
+        module.shutil.move = real_move
+        # a faithful move verifies, including symlinks, and returns a fresh directory
+        (path / "tmp").mkdir()
+        (path / "tmp" / "b.txt").write_text("fine")
+        (path / "tmp" / "link").symlink_to("b.txt")
+        dest = module.move_ignored(path)
+        self.assertEqual((dest / "tmp" / "b.txt").read_text(), "fine")
+        self.assertTrue((dest / "tmp" / "link").is_symlink())
 
     def test_prune_refuses_without_akagent(self):
         self.env["AKAGENT_BIN"] = str(self.root / "missing")
