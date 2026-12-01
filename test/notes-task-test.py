@@ -645,6 +645,34 @@ else:
         self.tool("prune", "--idle-hours", "0")
         self.assertFalse(path.exists())
 
+    def test_recent_hold_defaults_to_thirty_minutes_and_accepts_override(self):
+        import time
+        from unittest.mock import patch
+
+        now = time.time()
+        for name, minutes in (("newer", 15), ("older", 45)):
+            stamp = int(now - minutes * 60)
+            date = f"{stamp} +0000"
+            with patch.dict(self.env, {"GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date}):
+                path = self.open_and_commit(name)
+            self.tool("publish", name)
+            head = Path(self.git(path, "rev-parse", "--absolute-git-dir")) / "HEAD"
+            for signal in (path, head):
+                os.utime(signal, (stamp, stamp))
+
+        inventory = json.loads(self.tool("inventory").stdout)
+        holds = {item["task_id"]: item["holds"] for item in inventory["items"]}
+        self.assertIn("recent", holds["newer"])
+        self.assertNotIn("recent", holds["older"])
+        preview = self.tool("prune", "--dry-run").stdout
+        self.assertIn("would remove worktree older", preview)
+        self.assertNotIn("would remove worktree newer", preview)
+        override = self.tool("prune", "--dry-run", "--idle-hours", "2").stdout
+        self.assertNotIn("would remove worktree older", override)
+        self.tool("park", "older", "--reason", "test", "--dry-run")
+        held = self.tool("park", "older", "--reason", "test", "--dry-run", "--idle-hours", "2", ok=False)
+        self.assertIn("recently active", held.stderr)
+
     def test_prune_deletes_rebased_but_published_branch(self):
         path = self.open_and_commit("t1")
         # Simulate the old flow: the same patch lands upstream under a different commit.

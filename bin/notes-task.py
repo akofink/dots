@@ -18,7 +18,7 @@ The isolated lane publishes without refreshing links into the operator checkout.
 Prune removes a worktree or docs/* branch only when every commit is already on
 origin/main (by ancestry or patch equivalence), the worktree has no tracked or
 untracked changes, no akagent task in a non-terminal state owns it, no tmux pane
-is inside it, and it has been idle for --idle-hours (default 2). A live task protects its
+is inside it, and it has been idle for --idle-hours (default 30 minutes). A live task protects its
 own <task-id> worktree and its newest notes resource. A task still `created` with no
 execution (its worker never ran `akagent task begin`) is not a live owner; every
 other gate, including the idle window, still applies, and the task is not archived.
@@ -57,6 +57,7 @@ AKAGENT = os.environ.get("AKAGENT_BIN", "akagent")
 TMUX = os.environ.get("TMUX_BIN", "tmux")
 HC = os.environ.get("HC_BIN", "hc")
 SYNCDOTS = os.environ.get("SYNCDOTS_BIN", "syncdots")
+DEFAULT_IDLE_HOURS = 0.5
 LIVE_TASK = {"created", "active", "waiting", "blocked"}
 
 
@@ -1049,7 +1050,7 @@ def cmd_prune(args):
     return 1 if failed or stats.get("budget") else 0
 
 
-def retention_inventory(task_ids=(), idle_hours=2.0):
+def retention_inventory(task_ids=(), idle_hours=DEFAULT_IDLE_HOURS):
     """Read-only local retention view; no fetch, Git mutation, or deletion authority.
 
     `holds` lists exactly what keeps prune from removing an item. `markers` is an
@@ -1143,12 +1144,12 @@ def main():
     p = sub.add_parser("prune")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--verbose", action="store_true")
-    p.add_argument("--idle-hours", type=float, default=2.0,
-                   help="idle window in hours (default 2)")
+    p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
+                   help="idle window in hours (default %(default)s)")
     p = sub.add_parser("inventory", help="Read-only structured retention inventory using local refs")
     p.add_argument("--task-id", action="append", default=[])
-    p.add_argument("--idle-hours", type=float, default=2.0,
-                   help="idle window in hours (default 2)")
+    p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
+                   help="idle window in hours (default %(default)s)")
     p = sub.add_parser("park", help="Remove an idle unowned worktree, keeping its branch and a pinned parked ref")
     p.add_argument("name", help="worktree directory name under the notes worktree root")
     p.add_argument("--reason", required=True)
@@ -1157,7 +1158,8 @@ def main():
     p.add_argument("--checkpoint-dirty", action="store_true",
                    help="commit uncommitted changes to the branch before parking")
     p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--idle-hours", type=float, default=2.0)
+    p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
+                   help="idle window in hours (default %(default)s)")
     args = parser.parse_args()
     return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
             "inventory": cmd_inventory, "park": cmd_park}[args.command](args)
