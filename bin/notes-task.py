@@ -162,6 +162,10 @@ def published(branch):
 
 
 def published_tip(tip):
+    if is_ancestor(tip, "origin/main"):
+        return True
+    if git("rev-list", "--merges", "-1", f"origin/main..{tip}"):
+        return False
     cherry = git("cherry", "origin/main", tip)
     return not any(line.startswith("+") for line in cherry.splitlines())
 
@@ -488,6 +492,8 @@ def integrate_linear(branch, path, attempts=3):
                          "Report to the operator.")
     for _ in range(attempts):
         git("fetch", "--quiet", "origin")
+        if git("rev-list", "--merges", "-1", f"origin/main..{branch}"):
+            raise SystemExit(f"notes-task: {branch} contains an unpublished merge; preserving its resolution")
         if is_ancestor(branch, "main"):
             return  # already integrated locally (a retry after a failed sync)
         # Behind origin: rebase onto it. Otherwise (up to date, ahead, or diverged) onto local

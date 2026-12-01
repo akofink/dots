@@ -713,6 +713,27 @@ else:
         held = self.tool("park", "older", "--reason", "test", "--dry-run", "--idle-hours", "2", ok=False)
         self.assertIn("recently active", held.stderr)
 
+    def test_merge_only_resolution_stays_reachable(self):
+        path = Path(self.tool("open", "resolution").stdout.strip())
+        base = self.git(path, "rev-parse", "HEAD")
+        self.git(self.notes, "commit", "--allow-empty", "-m", "published parent")
+        self.git(self.notes, "push")
+        self.git(path, "merge", "--no-ff", "--no-commit", "main")
+        (path / "resolution").write_text("merge-only")
+        self.git(path, "add", "resolution")
+        self.git(path, "commit", "-m", "custom resolution")
+        merge = self.git(path, "rev-parse", "HEAD")
+        self.assertEqual(self.git(path, "rev-parse", "HEAD^1"), base)
+        self.assertEqual(self.git(path, "cherry", "origin/main", merge), "")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertEqual(self.git(path, "show", ":resolution"), "merge-only")
+        self.git(self.notes, "worktree", "remove", str(path))
+        self.tool("open", "resolution")
+        self.assertEqual(self.git(path, "rev-parse", "HEAD"), merge)
+        self.assertIn("unpublished merge", self.tool("publish", "resolution", ok=False).stderr)
+        self.assertEqual(self.git(path, "show", "HEAD:resolution"), "merge-only")
+        self.assertEqual(self.git(path, "rev-parse", "HEAD"), merge)
+
     def test_prune_deletes_rebased_but_published_branch(self):
         path = self.open_and_commit("t1")
         # Simulate the old flow: the same patch lands upstream under a different commit.
