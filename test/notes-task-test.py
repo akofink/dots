@@ -46,7 +46,7 @@ elif args[:2] == ["task", "inspect"]:
     print(json.dumps(detail))
 elif args[:2] == ["task", "create"]:
     tid = args[args.index("--task-id") + 1]
-    data["tasks"].append({{"id": tid, "resources": []}})
+    data["tasks"].append({{"id": tid, "status": "finished", "disposition": "terminal", "resources": []}})
     open({str(self.tasks)!r}, "w").write(json.dumps(data))
 elif args[:3] == ["task", "resource", "create"]:
     open({str(self.root / "registered")!r}, "a").write(" ".join(args) + "\\n")
@@ -1400,6 +1400,46 @@ else:
         self.assertIn("malformed record", result.stderr)
         self.assertTrue(path.exists())
         akagent.write_text(original)
+
+    def test_ownership_releases_only_for_known_terminal_status_and_terminal_disposition(self):
+        path = self.open_and_commit("releasing")
+        self.tool("publish", "releasing")
+        resources = [{"repository": "notes", "branch": "docs/releasing", "worktree_path": str(path)}]
+        cases = [("finished", "terminal", True), ("failed", "terminal", True), ("stopped", "terminal", True),
+                 ("finished", "deferred", False), ("finished", None, False), ("stopped", "", False),
+                 ("archived", "terminal", False), ("paused", None, False), (None, "terminal", False),
+                 ("active", "terminal", False)]
+        module = self.load_module()
+        module.NOTES, module.AGENT_NOTES, module.ROOT = self.notes, self.operator_notes, self.wt_root
+        from unittest.mock import patch
+        for status, disposition, released in cases:
+            # Real-shape record: the extra lifecycle fields the real akagent reports.
+            task = {"id": "t-real", "title": "x", "status": status, "disposition": disposition, "condition": "none",
+                    "committed": True, "archive_state": "complete", "cleanup_state": "complete"}
+
+            def fake_json(*args, deadline=None, task=task):
+                if args[:2] == ("task", "list"):
+                    return {"tasks": [task]}
+                return {"task": task, "resources": resources}
+
+            with patch.object(module, "akagent_json", fake_json):
+                paths, branches = module.live_claims()
+            self.assertEqual(path.resolve().as_posix() not in paths, released, (status, disposition))
+            self.assertEqual("docs/releasing" not in branches, released, (status, disposition))
+
+    def test_unknown_task_status_keeps_the_checkout_in_a_real_prune(self):
+        path = self.open_and_commit("unknown-status")
+        self.tool("publish", "unknown-status")
+        self.begin_state("unknown-status", status="archived")
+        task = json.loads(self.tasks.read_text())["tasks"][0]
+        task["disposition"] = "terminal"
+        self.tasks.write_text(json.dumps({"tasks": [task]}))
+        self.prune_all("--idle-hours", "0")
+        self.assertTrue(path.exists(), "an unrecognized status never releases ownership")
+        task["status"] = "finished"
+        self.tasks.write_text(json.dumps({"tasks": [task]}))
+        self.prune_all("--idle-hours", "0")
+        self.assertFalse(path.exists())
 
     def test_prune_holds_when_hc_terminal_cwd_is_unreadable(self):
         path = self.open_and_commit("cwdgone")

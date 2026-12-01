@@ -66,7 +66,8 @@ DEFAULT_IDLE_HOURS = 0.5
 HARD_STOP_SLACK = float(os.environ.get("NOTES_TASK_HARD_STOP_SLACK", "60"))
 GIT_TIMEOUT = float(os.environ.get("NOTES_TASK_GIT_TIMEOUT", "120"))
 SYNC_TIMEOUT = float(os.environ.get("NOTES_TASK_SYNC_TIMEOUT", "900"))
-LIVE_TASK = {"created", "active", "waiting", "blocked"}
+TERMINAL_STATUS = {"finished", "failed", "stopped"}
+TERMINAL_DISPOSITION = "terminal"
 LOCK_WAIT = float(os.environ.get("NOTES_TASK_LOCK_WAIT", "420"))
 LOCK_POLL = 0.2
 
@@ -327,8 +328,9 @@ def live_claims(*, unbegun=None, deadline=None):
     for task in tasks:
         if not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]:
             raise SystemExit("notes-task: akagent task list has a malformed record; refusing to proceed without ownership data")
-        # Lifecycle status decides liveness; a deferred disposition does not release resources.
-        if task.get("status") not in LIVE_TASK:
+        # Ownership is released only by a known-terminal status together with a terminal
+        # disposition; an unknown status or a deferred disposition keeps the task live.
+        if task.get("status") in TERMINAL_STATUS and task.get("disposition") == TERMINAL_DISPOSITION:
             continue
         detail = akagent_json("task", "inspect", task["id"], deadline=deadline)
         if detail is None:
