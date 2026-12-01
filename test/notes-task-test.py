@@ -698,8 +698,8 @@ else:
                 path = self.open_and_commit(name)
             self.tool("publish", name)
             head = Path(self.git(path, "rev-parse", "--absolute-git-dir")) / "HEAD"
-            for signal in (path, head):
-                os.utime(signal, (stamp, stamp))
+            for signal in (head, *path.rglob("*"), path):
+                os.utime(signal, (stamp, stamp), follow_symlinks=False)
 
         inventory = json.loads(self.tool("inventory").stdout)
         holds = {item["task_id"]: item["holds"] for item in inventory["items"]}
@@ -711,6 +711,20 @@ else:
         override = self.tool("prune", "--dry-run", "--idle-hours", "2").stdout
         self.assertNotIn("would retire worktree older", override)
         self.tool("park", "older", "--reason", "test", "--dry-run")
+        # nested activity inside an old ignored directory counts, in prune and inventory alike
+        older = self.wt_root / "older"
+        (older / "tmp").mkdir()
+        old = int(now - 45 * 60)
+        os.utime(older / "tmp", (old, old))
+        (older / "tmp" / "fresh.log").write_text("live write")
+        os.utime(older / "tmp", (old, old))
+        os.utime(older, (old, old))
+        nested = json.loads(self.tool("inventory").stdout)
+        self.assertIn("recent", {i["task_id"]: i["holds"] for i in nested["items"]}["older"])
+        self.assertNotIn("would retire worktree older", self.tool("prune", "--dry-run").stdout)
+        (older / "tmp" / "fresh.log").unlink()
+        os.utime(older / "tmp", (old, old))
+        os.utime(older, (old, old))
         held = self.tool("park", "older", "--reason", "test", "--dry-run", "--idle-hours", "2", ok=False)
         self.assertIn("recently active", held.stderr)
 
@@ -1462,6 +1476,23 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual((dest / "tmp/a.txt").read_bytes(), original.read_bytes())
         self.assertEqual(os.readlink(dest / "tmp/link"), "a.txt")
         self.assertEqual(len(list(dest.parent.iterdir())), 3)
+
+    def test_split_index_and_locked_checkouts_hold_in_preview_and_inventory(self):
+        path = self.open_and_commit("split")
+        self.tool("publish", "split")
+        self.git(path, "config", "core.splitIndex", "true")
+        self.git(path, "update-index", "--split-index")
+        shared = next(Path(self.git(path, "rev-parse", "--absolute-git-dir")).glob("sharedindex.*"))
+        os.utime(shared, (1000000000, 1000000000))
+        item, = json.loads(self.tool("inventory", "--idle-hours", "0").stdout)["items"]
+        self.assertIn("split_index", item["holds"])
+        self.assertIn("keep split", self.tool("prune", "--dry-run", "--idle-hours", "0", "--verbose").stdout)
+        self.assertEqual(int(shared.stat().st_mtime), 1000000000, "preview must not freshen the shared index")
+        self.git(path, "update-index", "--no-split-index")
+        self.git(path, "config", "core.splitIndex", "false")
+        self.git(path, "worktree", "lock", str(path))
+        item, = json.loads(self.tool("inventory", "--idle-hours", "0").stdout)["items"]
+        self.assertIn("locked", item["holds"])
 
     def test_archive_rejects_special_files_and_checks_size_before_hashing(self):
         from unittest.mock import patch

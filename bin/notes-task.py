@@ -182,6 +182,14 @@ def published_tip(tip):
     return not any(line.startswith("+") for line in cherry.splitlines())
 
 
+def split_index(path):
+    """True when the checkout's index is split; Git reads then freshen the shared index file's mtime."""
+    if git("config", "--type=bool", "core.splitIndex", cwd=path, check=False) == "true":
+        return True
+    git_dir = Path(git("rev-parse", "--path-format=absolute", "--git-dir", cwd=path))
+    return any(git_dir.glob("sharedindex.*"))
+
+
 def hidden_index_entries(path):
     entries = git("ls-files", "-v", "-z", cwd=path, raw=True)
     return any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries.split("\0"))
@@ -786,11 +794,13 @@ def removal_hold(candidate, cutoff, *, owned=None, unregistered=False, archived=
                 Path(matching[0]["worktree"]).resolve() != path:
             return "worktree registration changed or is locked"
         if path and not unregistered:
+            if split_index(path):
+                return "split index: previews would modify shared index metadata"
             if hidden_index_entries(path):
                 return "index flags hide working-tree changes"
             if not allow_dirty and not clean(path):
                 return "has uncommitted changes"
-            if recently_active(path, cutoff, archived=archived):
+            if recently_active(path, cutoff, archived=archived) or scan_recent(path, cutoff):
                 return "recently active"
         elif newer(float(git("show", "-s", "--format=%ct", tip)), cutoff):
             return "recently active"
@@ -1144,11 +1154,21 @@ def retention_inventory(task_ids=(), idle_hours=DEFAULT_IDLE_HOURS):
                     holds.append("live_owner")
                 if any(p == path or path in p.parents for p in panes):
                     holds.append("pane")
-                if not clean(path):
-                    holds.append("dirty")
+                cutoff = time.time() - idle_hours * 3600
+                if "locked" in entry:
+                    holds.append("locked")
+                if git("symbolic-ref", "--quiet", f"refs/heads/{branch}", check=False):
+                    holds.append("symbolic_ref")
+                if split_index(path):
+                    holds.append("split_index")  # not read further: Git would freshen the shared index
+                else:
+                    if hidden_index_entries(path):
+                        holds.append("index_flags")
+                    if not clean(path):
+                        holds.append("dirty")
                 if not published_tip(entry["HEAD"]):
                     holds.append("unpublished")
-                if recently_active(path, time.time() - idle_hours * 3600):
+                if recently_active(path, cutoff) or scan_recent(path, cutoff):
                     holds.append("recent")
                 item = {"task_id": task_id, "path": str(path), "branch": branch,
                         "repository": str(repo), "holds": holds}
