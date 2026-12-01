@@ -166,7 +166,7 @@ def published_tip(tip):
 
 
 def clean(worktree):
-    return git("status", "--porcelain", "--untracked-files=all", cwd=worktree) == ""
+    return git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all", cwd=worktree) == ""
 
 
 def require_task_worktree(task_id, path, branch):
@@ -598,17 +598,8 @@ def ignored_paths(path):
                cwd=path, raw=True).split("\0")
 
 
-def move_ignored(path):
-    """Archive ignored task evidence to a fresh tmp/<worktree-name>/<UTC stamp>-<n>/; return it or None.
-
-    The destination is never an existing directory, so nothing is merged or skipped.
-    Every ignored path is hashed first, moved, and verified at the destination
-    (same kind, size, and blob). Any gap or an oversized archive raises SystemExit
-    so the caller keeps the checkout; nothing is truncated.
-    """
+def archive_plan(path):
     ignored = [rel.rstrip("/") for rel in ignored_paths(path) if rel]
-    if not ignored:
-        return None
     expected = {}
     for rel in ignored:
         expected.update(archive_manifest(path, rel))
@@ -616,6 +607,14 @@ def move_ignored(path):
     if total > ARCHIVE_MAX_BYTES:
         raise SystemExit(f"notes-task: ignored files in {path.name} total {total} bytes, over the "
                          f"{ARCHIVE_MAX_BYTES} byte archive cap; keeping the checkout")
+    return ignored, expected
+
+
+def move_ignored(path):
+    """Archive and verify ignored task evidence in a fresh tmp directory."""
+    ignored, expected = archive_plan(path)
+    if not ignored:
+        return None
     parent = NOTES / "tmp" / path.name
     parent.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -641,7 +640,7 @@ def move_ignored(path):
     actual = {}
     for rel in ignored:
         try:
-            actual.update(archive_manifest(dest, rel.rstrip("/")))
+            actual.update(archive_manifest(dest, rel))
         except (OSError, SystemExit):
             pass
     if actual != expected:
@@ -687,7 +686,7 @@ class RemovalCandidate:
     tip: str = ""
 
 
-def removal_hold(candidate, cutoff, *, owned=None, unregistered=False, archived=False):
+def removal_hold(candidate, cutoff, *, owned=None, unregistered=False, archived=False, allow_dirty=False):
     """Re-evaluate the candidate without resolving its branch to a new tip."""
     if owned is None:
         owned = strict_ownership()
@@ -708,12 +707,12 @@ def removal_hold(candidate, cutoff, *, owned=None, unregistered=False, archived=
         if unregistered or path is None:
             if matching:
                 return "worktree is registered"
-        elif len(matching) != 1 or matching[0].get("branch") != ref or \
+        elif not path.is_dir() or len(matching) != 1 or matching[0].get("branch") != ref or \
                 matching[0].get("HEAD") != tip or "locked" in matching[0] or \
                 Path(matching[0]["worktree"]).resolve() != path:
             return "worktree registration changed or is locked"
         if path and not unregistered:
-            if not clean(path):
+            if not allow_dirty and not clean(path):
                 return "has uncommitted changes"
             if recently_active(path, cutoff, archived=archived):
                 return "recently active"
@@ -735,6 +734,15 @@ def require_removable(candidate, cutoff, **kwargs):
         raise SystemExit(f"notes-task: keeping {candidate.path or candidate.branch}: {reason}")
 
 
+def require_matching_leftovers(candidate, accepts, basis):
+    rejected = leftovers(candidate.path, accepts)
+    if rejected:
+        if candidate.kind == "orphan":
+            raise SystemExit(f"{rejected[0].relative_to(candidate.path)} is not on origin/main")
+        raise SystemExit(f"notes-task: partial removal left {rejected[0]} that differs from {basis}; "
+                         "preserving the directory for inspection")
+
+
 def finish_removal(candidate, cutoff, accepts, basis):
     """Remove only verified leftovers after rechecking ownership and registration."""
     path = candidate.path
@@ -742,13 +750,10 @@ def finish_removal(candidate, cutoff, accepts, basis):
         if not path.exists() and not path.is_symlink():
             return
         require_removable(candidate, cutoff, unregistered=True)
-        rejected = leftovers(path, accepts)
-        if rejected:
-            if candidate.kind == "orphan":
-                raise SystemExit(f"{rejected[0].relative_to(path)} is not on origin/main")
-            raise SystemExit(f"notes-task: partial removal left {rejected[0]} that differs from {basis}; "
-                             "preserving the directory for inspection")
+        require_matching_leftovers(candidate, accepts, basis)
         require_removable(candidate, cutoff, unregistered=True)
+        # A file may have changed while ownership and the ref were rechecked.
+        require_matching_leftovers(candidate, accepts, basis)
         shutil.rmtree(path, ignore_errors=True)
     if path.exists() or path.is_symlink():
         raise SystemExit(f"notes-task: unable to finish removing {path}; leftovers match {basis} and are preserved")
@@ -850,7 +855,7 @@ def cmd_park(args):
         raise SystemExit(f"notes-task: {path} is not a notes task worktree")
     NOTES = repository_for_worktree(path)
     legacy = args.legacy_branch is not None
-    descriptor = publisher_lock()
+    descriptor = None if args.dry_run else publisher_lock()
     try:
         entry = next((e for e in worktrees() if Path(e["worktree"]).resolve() == path), {})
         branch = entry.get("branch", "").removeprefix("refs/heads/")
@@ -863,17 +868,10 @@ def cmd_park(args):
                 raise SystemExit("notes-task: --legacy-branch requires a clean checkout; no checkpoint allowed")
         elif not branch.startswith("docs/"):
             raise SystemExit(f"notes-task: {path} is not on a docs/* branch; refusing to park")
-        owned = strict_ownership()
-        if str(path) in owned.paths or branch in owned.branches:
-            raise SystemExit(f"notes-task: {args.name} is owned by a live task; its owner must finish first")
-        if any(p == path or path in p.parents for p in owned.panes):
-            raise SystemExit(f"notes-task: a tmux pane is inside {path}; refusing to park")
+        candidate = RemovalCandidate("park", path, branch, entry["HEAD"])
         cutoff = time.time() - args.idle_hours * 3600
-        if recently_active(path, cutoff):
-            raise SystemExit(f"notes-task: {args.name} was recently active; refusing to park")
+        require_removable(candidate, cutoff, allow_dirty=True)
         dirty = not clean(path)
-        if legacy and dirty:
-            raise SystemExit(f"notes-task: {path} has uncommitted changes; refusing to park")
         if dirty and not args.checkpoint_dirty:
             raise SystemExit(f"notes-task: {path} has uncommitted changes; pass --checkpoint-dirty to commit them "
                              "to its branch before parking")
@@ -882,9 +880,10 @@ def cmd_park(args):
         planned = {"name": args.name, "path": str(path), "branch": branch, "ref": ref,
                    "head": entry["HEAD"], "checkpoint": None,
                    "evidence": None, "reason": reason}
-        if legacy and existing and existing != planned["head"]:
+        if existing and (dirty or existing != planned["head"]):
             raise SystemExit(f"notes-task: {ref} already pins {existing}; refusing to overwrite")
         if args.dry_run:
+            archive_plan(path)
             print(json.dumps({"would_park": planned, "dirty": dirty}))
             return 0
         if dirty:
@@ -918,14 +917,16 @@ def cmd_park(args):
         print(json.dumps({"parked": planned}))
         return 0
     finally:
-        release_publisher_lock(descriptor)
+        if descriptor is not None:
+            release_publisher_lock(descriptor)
 
 
 def prune_repo(args, owned, cutoff, stats):
     """Prune one notes clone (the global NOTES); returns True when an item could not be handled."""
     verb = "would remove" if args.dry_run else "remove"
     checked_out, failed = set(), False
-    git("fetch", "--quiet", "origin")
+    if not args.dry_run:
+        git("fetch", "--quiet", "origin")
     for entry in worktrees():
         path = Path(entry["worktree"]).resolve()
         branch = entry.get("branch", "").removeprefix("refs/heads/")
@@ -947,19 +948,18 @@ def prune_repo(args, owned, cutoff, stats):
             if args.verbose:
                 print(f"keep {path.name}: {reason}")
             continue
-        print(f"{verb} worktree {path.name} ({branch})")
-        if args.dry_run:
-            stats["worktrees"] += 1
-            continue
         try:
-            remove_checkout(candidate, cutoff)
+            if args.dry_run:
+                archive_plan(path)
+            print(f"{verb} worktree {path.name} ({branch})")
+            if not args.dry_run:
+                remove_checkout(candidate, cutoff)
         except (SystemExit, OSError) as error:
             print(f"keep {path.name}: {error}", file=sys.stderr)
             stats["failed"] += 1
             failed = True
             continue
         stats["worktrees"] += 1
-        checked_out.discard(branch)
     for line in git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/docs/").splitlines():
         if over_budget():
             stats["budget"] = True
@@ -979,7 +979,6 @@ def prune_repo(args, owned, cutoff, stats):
                 failed = True
                 continue
         stats["branches"] += 1
-    git("worktree", "prune")
     return failed
 
 
@@ -994,11 +993,13 @@ def cmd_prune(args):
              "kept": collections.Counter()}
     repos = configured_repos()
     failed = False
+    scanned = []
     try:
         for repo in repos:
             NOTES = repo
             try:
                 failed |= prune_repo(args, owned, cutoff, stats)
+                scanned.append(repo)
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
                 stats["failed"] += 1
@@ -1015,24 +1016,25 @@ def cmd_prune(args):
         if removal_hold(candidate, cutoff, owned=owned):
             continue
         blobs = published_blobs() if blobs is None else blobs
-        rejected = leftovers(path, lambda rel, blob: blob in blobs)
-        if rejected:
-            print(f"keep orphan {path.name}: {rejected[0].relative_to(path)} is not on origin/main", file=sys.stderr)
-            stats["failed"] += 1
-            failed = True
-            continue
-        print(f"{'would remove' if args.dry_run else 'remove'} orphan {path.name}")
-        if args.dry_run:
-            stats["orphans"] += 1
-            continue
         try:
-            remove_checkout(candidate, cutoff)
+            require_matching_leftovers(candidate, lambda rel, blob: blob in blobs, "origin/main")
+            print(f"{'would remove' if args.dry_run else 'remove'} orphan {path.name}")
+            if not args.dry_run:
+                remove_checkout(candidate, cutoff)
         except (SystemExit, OSError) as error:
             print(f"keep orphan {path.name}: {error}", file=sys.stderr)
             stats["failed"] += 1
             failed = True
             continue
         stats["orphans"] += 1
+    if not args.dry_run and not over_budget():
+        for repo in scanned:
+            try:
+                git("worktree", "prune", cwd=repo)
+            except SystemExit as error:
+                print(f"notes-task: skipped registration cleanup in {repo.name}: {error}", file=sys.stderr)
+                stats["failed"] += 1
+                failed = True
     kept = sum(stats["kept"].values())
     reasons = ", ".join(f"{reason}: {count}" for reason, count in sorted(stats["kept"].items()))
     print(f"notes-task: prune scanned {len(repos)} {'repository' if len(repos) == 1 else 'repositories'} "
@@ -1042,7 +1044,7 @@ def cmd_prune(args):
           f"{'branch' if stats['branches'] == 1 else 'branches'}, {stats['orphans']} "
           f"{'orphan' if stats['orphans'] == 1 else 'orphans'}; kept {kept}"
           f"{f' ({reasons})' if reasons else ''}; {stats['failed']} failed"
-          f"{' (dry run: nothing changed)' if args.dry_run else ''}"
+          f"{' (dry run: nothing changed); origin/main as of last fetch' if args.dry_run else ''}"
           f"{'; stopped early: prune time budget exhausted' if stats.get('budget') else ''}")
     return 1 if failed or stats.get("budget") else 0
 

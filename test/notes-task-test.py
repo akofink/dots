@@ -728,12 +728,43 @@ else:
                                  "'worktree', 'remove'": ["remove_checkout"],
                                  "'update-ref', '-d'": ["delete_branch"]})
 
+    def git_metadata(self):
+        snapshot = {}
+        for clone in (self.notes, self.operator_notes):
+            for path in (clone / ".git").rglob("*"):
+                snapshot[path] = (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+        return snapshot
+
     def test_prune_dry_run_changes_nothing(self):
         path = self.open_and_commit("t1")
         self.tool("publish", "t1")
-        out = self.tool("prune", "--dry-run", "--idle-hours", "0").stdout
+        extra = self.open_and_commit("extra")
+        self.tool("publish", "extra")
+        self.git(self.notes, "worktree", "remove", str(extra))
+        stale = self.open_and_commit("stale")
+        shutil.rmtree(stale)
+        admin = self.notes / ".git" / "worktrees" / "stale"
+        os.utime(admin / "gitdir", (1, 1))
+        (path / "tmp").mkdir()
+        evidence = path / "tmp" / "evidence"
+        evidence.write_text("keep in place during dry-run")
+        orphan = self.orphan("safe-leftovers", {"README.md": "notes\n"})
+
+        self.git(self.operator_notes, "pull", "--ff-only")
+        self.git(self.operator_notes, "commit", "--allow-empty", "-m", "ahead of the cached ref")
+        self.git(self.operator_notes, "push")
+        self.assertNotEqual(self.git(self.notes, "rev-parse", "origin/main"),
+                            self.git(self.operator_notes, "rev-parse", "origin/main"))
+        before = self.git_metadata()
+        out = self.prune_all("--dry-run", "--idle-hours", "0").stdout
         self.assertIn("would remove worktree t1", out)
-        self.assertTrue(path.exists())
+        self.assertIn("would delete branch docs/extra", out)
+        self.assertIn("would remove orphan safe-leftovers", out)
+        self.assertIn("origin/main as of last fetch", out)
+        self.assertEqual(self.git_metadata(), before)
+        self.assertTrue(admin.is_dir())
+        self.assertTrue(evidence.is_file())
+        self.assertTrue(orphan.exists())
 
     def park(self, name, *extra, ok=True):
         return self.tool("park", name, "--reason", "legacy test retirement", "--idle-hours", "0", *extra, ok=ok)
@@ -854,10 +885,17 @@ else:
 
     def test_park_dry_run_and_conflicting_ref_change_nothing(self):
         path = self.open_and_commit("c1")
+        before = self.git_metadata()
+        lock = Path(self.env["XDG_STATE_HOME"]) / "notes-task" / "publish.lock"
+        self.assertFalse(lock.exists())
         out = json.loads(self.park("c1", "--dry-run").stdout)
+        self.assertEqual(self.git_metadata(), before)
+        self.assertFalse(lock.exists())
         self.assertEqual(out["would_park"]["name"], "c1")
         self.assertTrue(path.exists())
         self.git(self.notes, "update-ref", "refs/notes-task/parked/c1", "main")
+        preview = self.park("c1", "--dry-run", ok=False)
+        self.assertIn("refusing to overwrite", preview.stderr)
         result = self.park("c1", ok=False)
         self.assertIn("refusing to overwrite", result.stderr)
         self.assertTrue(path.exists())
@@ -895,6 +933,34 @@ os.execv({real!r}, [{real!r}, *args])
         self.assertIn("owned by a live task", result.stderr)
         self.assertTrue((path / ".DS_Store").exists())
         self.assertIn("docs/raced", self.branches())
+
+    def test_partial_removal_holds_content_written_during_final_recheck(self):
+        from unittest.mock import patch
+
+        path = self.open_and_commit("late-write")
+        tip = self.git(path, "rev-parse", "HEAD")
+        self.git(self.notes, "worktree", "remove", str(path))
+        self.orphan(path.name, {"late-write.md": "note\n"})
+        leftover = path / "late-write.md"
+        module = self.load_module()
+        module.NOTES = self.notes
+        candidate = module.RemovalCandidate("park", path, "docs/late-write", tip)
+        expected = {"late-write.md": module.blob_id(leftover)}
+        empty = module.Ownership(set(), set(), set(), set(), [])
+        snapshots = 0
+
+        def ownership():
+            nonlocal snapshots
+            snapshots += 1
+            if snapshots == 2:
+                leftover.write_text("late edit")
+            return empty
+
+        with patch.object(module, "strict_ownership", side_effect=ownership):
+            with self.assertRaisesRegex(SystemExit, "differs from"):
+                module.finish_removal(candidate, float("inf"),
+                                      lambda rel, blob: blob == expected.get(rel), tip)
+        self.assertEqual(leftover.read_text(), "late edit")
 
     def test_prune_finishes_partial_removal_of_committed_content(self):
         path = self.open_and_commit("r1", text="committed\n")
