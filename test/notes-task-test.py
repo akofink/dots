@@ -1011,6 +1011,30 @@ else:
         self.assertEqual(self.git(self.notes, "show", f"{checkpoint}:d1.md"), "edited historical text")
         self.assertEqual(self.git(self.notes, "show", f"{checkpoint}:new.md"), "untracked note")
 
+    def test_partially_staged_park_preserves_both_versions(self):
+        path = self.open_and_commit("partial")
+        tip = self.git(path, "rev-parse", "HEAD")
+        file = path / "README.md"
+        file.write_bytes(b"staged only")
+        self.git(path, "add", "README.md")
+        staged = self.git(path, "write-tree")
+        index = Path(self.git(path, "rev-parse", "--absolute-git-dir")) / "index"
+        original = index.read_bytes()
+        file.write_bytes(b"working only")
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        self.fake(hooks / "pre-commit", "raise SystemExit(1)")
+        self.git(path, "config", "core.hooksPath", str(hooks))
+        self.assertIn("checkpoint commit failed", self.park("partial", "--checkpoint-dirty", ok=False).stderr)
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(self.git(path, "rev-parse", "HEAD"), tip)
+        self.assertEqual(file.read_bytes(), b"working only")
+        (hooks / "pre-commit").unlink()
+        result = json.loads(self.park("partial", "--checkpoint-dirty").stdout)["parked"]
+        self.assertEqual(self.git(self.notes, "show", f"refs/notes-task/index/partial/{staged}:README.md"), "staged only")
+        self.assertEqual(self.git(self.notes, "show", result["ref"] + ":README.md"), "working only")
+        self.assertEqual(self.git(self.notes, "rev-parse", result["ref"] + "^"), tip)
+
     def test_park_failed_checkpoint_preserves_worktree(self):
         path = self.open_and_commit("f1")
         (path / "f1.md").write_text("edit\n")

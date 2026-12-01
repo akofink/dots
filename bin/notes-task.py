@@ -61,9 +61,9 @@ DEFAULT_IDLE_HOURS = 0.5
 LIVE_TASK = {"created", "active", "waiting", "blocked"}
 
 
-def git(*args, cwd=None, check=True, raw=False):
+def git(*args, cwd=None, check=True, raw=False, env=None):
     cwd = NOTES if cwd is None else cwd
-    result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True)
+    result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True, env=env)
     if check and result.returncode != 0:
         raise SystemExit(f"notes-task: git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout if raw else result.stdout.strip()
@@ -854,6 +854,37 @@ def ref_exists_in(repo, ref):
                           capture_output=True).returncode == 0
 
 
+def checkpoint_dirty(path, reason):
+    """Prepare the commit under Git's index lock. Leave the live index intact on failure."""
+    index = Path(git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=path))
+    lock = index.with_name(index.name + ".lock")
+    try:
+        output = lock.open("xb")
+    except FileExistsError:
+        raise SystemExit(f"notes-task: {index} is locked; keeping the checkout")
+    installed = False
+    try:
+        with output, index.open("rb") as source:
+            shutil.copyfileobj(source, output)
+        env = {**os.environ, "GIT_INDEX_FILE": str(lock)}
+        staged = git("write-tree", cwd=path, env=env)
+        if staged != git("rev-parse", "HEAD^{tree}", cwd=path):
+            # The working-tree checkpoint may contain different bytes at the same path.
+            git("update-ref", f"refs/notes-task/index/{path.name}/{staged}", staged, cwd=path)
+        git("add", "--all", cwd=path, env=env)
+        try:
+            git("commit", "--quiet", "--allow-empty", "-m", "chore: checkpoint uncommitted work before notes-task park",
+                "-m", f"Historical checkpoint. Reason: {reason}", cwd=path, env=env)
+        except SystemExit as error:
+            raise SystemExit(f"notes-task: checkpoint commit failed; original index preserved: {error}")
+        os.replace(lock, index)
+        installed = True
+    finally:
+        # On successful replacement the path is free for another Git writer.
+        if not installed:
+            lock.unlink(missing_ok=True)
+
+
 def cmd_park(args):
     """Retire an idle, unowned worktree that prune keeps because it is unpublished or dirty.
 
@@ -903,16 +934,7 @@ def cmd_park(args):
             print(json.dumps({"would_park": planned, "dirty": dirty}))
             return 0
         if dirty:
-            git("add", "--all", cwd=path)
-            committed = subprocess.run(
-                ["git", "-C", str(path), "commit", "--quiet", "-m",
-                 "chore: checkpoint uncommitted work before notes-task park",
-                 "-m", f"Preserved verbatim; historical, not current truth. Reason: {reason}"],
-                text=True, capture_output=True)
-            if committed.returncode != 0:
-                git("restore", "--staged", "--", ".", cwd=path, check=False)
-                raise SystemExit(f"notes-task: checkpoint commit failed; worktree preserved unchanged: "
-                                 f"{committed.stderr.strip()}")
+            checkpoint_dirty(path, reason)
             if not clean(path):
                 raise SystemExit(f"notes-task: {path} is still dirty after checkpoint; preserving it")
             planned["checkpoint"] = planned["head"] = git("rev-parse", "HEAD", cwd=path)
