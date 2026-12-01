@@ -6,6 +6,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 closeout="$repo_root/bin/cloud-closeout.sh"
+# Exercise Claude closeout against the local fixture regardless of the test host.
+unset CLOUD_PROVIDER
+export CLAUDE_CODE_REMOTE=true
 
 git init -q --bare "$tmp/origin.git" -b main
 git clone -q "$tmp/origin.git" "$tmp/seed" 2>/dev/null
