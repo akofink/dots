@@ -1174,7 +1174,7 @@ os.execv({real!r}, [{real!r}, *args])
         self.open_and_commit("solo")
         self.tool("publish", "solo")
         result = self.prune_all("--idle-hours", "0", env={**self.env, "NOTES_REPO": str(self.notes)})
-        self.assertIn("scanned 1 repository (agent-notes), 1 task worktree: removed 1 worktree", result.stdout)
+        self.assertIn("scanned 1 repository (agent-notes), 1 task worktree: retired 1 worktree", result.stdout)
 
     def test_prune_skips_unreachable_repository_and_continues(self):
         path = self.open_and_commit("reachable")
@@ -1377,32 +1377,36 @@ os.execv({real!r}, [{real!r}, *args])
         return module
 
     def test_archive_verification_mismatch_holds_the_checkout(self):
-        import shutil as real_shutil
+        from unittest.mock import patch
+
         path = self.open_and_commit("liar")
         (path / "tmp").mkdir()
-        (path / "tmp" / "a.txt").write_text("original")
+        original = path / "tmp" / "a.txt"
+        original.write_bytes(b"original")
         (path / "tmp" / "link").symlink_to("a.txt")
         module = self.load_module()
         module.NOTES = self.notes
-        real_move = module.shutil.move
+        copy = shutil.copytree
 
-        def corrupting_move(src, dst):
-            real_move(src, dst)
-            for f in Path(dst).rglob("a.txt"):
-                f.write_text("tampered!")
+        def corrupt(source, dest, **kwargs):
+            copy(source, dest, **kwargs)
+            (dest / "a.txt").write_bytes(b"damaged")
 
-        module.shutil.move = corrupting_move
-        with self.assertRaises(SystemExit) as raised:
-            module.move_ignored(path)
-        self.assertIn("does not match", str(raised.exception))
-        module.shutil.move = real_move
-        # a faithful move verifies, including symlinks, and returns a fresh directory
-        (path / "tmp").mkdir()
-        (path / "tmp" / "b.txt").write_text("fine")
-        (path / "tmp" / "link").symlink_to("b.txt")
-        dest = module.move_ignored(path)
-        self.assertEqual((dest / "tmp" / "b.txt").read_text(), "fine")
-        self.assertTrue((dest / "tmp" / "link").is_symlink())
+        def interrupt(source, dest, **kwargs):
+            dest.mkdir()
+            (dest / "a.txt").write_bytes(b"orig")
+            raise OSError("interrupted copy")
+
+        for copy_attempt, message in ((corrupt, "does not match"), (interrupt, "could not archive")):
+            with patch.object(module.shutil, "copytree", side_effect=copy_attempt):
+                with self.assertRaisesRegex(SystemExit, message):
+                    module.archive_ignored(path)
+            self.assertEqual(original.read_bytes(), b"original")
+            self.assertEqual(os.readlink(path / "tmp/link"), "a.txt")
+        dest = module.archive_ignored(path)
+        self.assertEqual((dest / "tmp/a.txt").read_bytes(), original.read_bytes())
+        self.assertEqual(os.readlink(dest / "tmp/link"), "a.txt")
+        self.assertEqual(len(list(dest.parent.iterdir())), 3)
 
     def test_bounded_scan_holds_on_deadline_error_future_cap_and_ignores_symlinks(self):
         module = self.load_module()
