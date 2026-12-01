@@ -28,9 +28,9 @@ readback=$(env -i \
   HOME="$home" \
   NVM_DIR="$nvm_dir" \
   PATH="/usr/bin:/bin" \
-  "$zsh_bin" -dfc 'source "$1/templates/.zshenv"; print -r -- $path[1]; command -v pi' zsh "$repo_root")
+  "$zsh_bin" -dfc 'source "$1/templates/.zshenv"; print -rl -- "${path[@]}"; command -v pi' zsh "$repo_root")
 [[ "${readback%%$'\n'*}" == "$home/.local/bin" ]]
 [[ "${readback##*$'\n'}" == "$home/.local/bin/pi" ]]
-[[ "$readback" == *"$nvm_dir/versions/node/v24.14.1/bin"* ]]
+[[ "$readback" == *$'\n'"$nvm_dir/versions/node/v24.14.1/bin"$'\n'* ]]
 
 printf 'zshenv-nvm-default-test: ok\n'
