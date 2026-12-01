@@ -662,6 +662,21 @@ else:
         self.assertTrue(path.exists())
         self.assertIn("docs/nodata", self.branches())
 
+    def test_prune_preserves_hidden_tracked_edits_in_both_clones(self):
+        agent = Path(self.tool("open", "hidden-agent").stdout.strip())
+        legacy = self.open_legacy("hidden-legacy")
+        for path, flag in ((agent, "--assume-unchanged"), (legacy, "--skip-worktree")):
+            self.git(path, "update-index", flag, "README.md")
+        for path in (agent, legacy):
+            (path / "README.md").write_bytes(b"only copy")
+            tip = self.git(path, "rev-parse", "HEAD")
+            index = self.git(path, "ls-files", "--stage", "-v")
+            self.prune_all("--idle-hours", "0")
+            self.assertIn("index flags", self.park(path.name, "--checkpoint-dirty", ok=False).stderr)
+            self.assertEqual((path / "README.md").read_bytes(), b"only copy")
+            self.assertEqual(self.git(path, "ls-files", "--stage", "-v"), index)
+            self.assertEqual(self.git(path, "rev-parse", "HEAD"), tip)
+
     def test_prune_respects_idle_window(self):
         path = self.open_and_commit("t1")
         self.tool("publish", "t1")

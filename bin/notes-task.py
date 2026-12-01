@@ -166,8 +166,13 @@ def published_tip(tip):
     return not any(line.startswith("+") for line in cherry.splitlines())
 
 
+def hidden_index_entries(path):
+    entries = git("ls-files", "-v", "-z", cwd=path, raw=True)
+    return any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries.split("\0"))
+
+
 def clean(worktree):
-    return git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all", cwd=worktree) == ""
+    return not hidden_index_entries(worktree) and git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all", cwd=worktree) == ""
 
 
 def require_task_worktree(task_id, path, branch):
@@ -715,6 +720,8 @@ def removal_hold(candidate, cutoff, *, owned=None, unregistered=False, archived=
                 Path(matching[0]["worktree"]).resolve() != path:
             return "worktree registration changed or is locked"
         if path and not unregistered:
+            if hidden_index_entries(path):
+                return "index flags hide working-tree changes"
             if not allow_dirty and not clean(path):
                 return "has uncommitted changes"
             if recently_active(path, cutoff, archived=archived):
