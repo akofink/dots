@@ -654,6 +654,80 @@ else:
         self.tool("prune", "--idle-hours", "0")
         self.assertNotIn("docs/t1", self.branches())
 
+    def test_fresh_removal_checks_hold_changed_checkout(self):
+        from unittest.mock import patch
+
+        path = self.open_and_commit("recheck")
+        self.tool("publish", "recheck")
+        tip = self.git(path, "rev-parse", "HEAD")
+        module = self.load_module()
+        module.NOTES, module.ROOT = self.notes, self.wt_root
+        candidate = module.RemovalCandidate("prune", path, "docs/recheck", tip)
+        empty = module.Ownership(set(), set(), set(), set(), [])
+        self.assertIsNone(module.removal_hold(candidate, float("inf"), owned=empty))
+        for updated, reason in (
+            (module.Ownership({str(path)}, set(), set(), set(), []), "owned by a live task"),
+            (module.Ownership(set(), set(), set(), set(), [path / "sub"]), "pane is inside"),
+        ):
+            with self.subTest(reason=reason), patch.object(module, "strict_ownership", return_value=updated):
+                with self.assertRaisesRegex(SystemExit, reason):
+                    module.remove_checkout(candidate, float("inf"))
+                self.assertTrue(path.exists())
+
+        with patch.object(module, "strict_ownership", return_value=empty):
+            dirty = path / "untracked"
+            dirty.write_text("keep me")
+            with self.assertRaisesRegex(SystemExit, "uncommitted changes"):
+                module.remove_checkout(candidate, float("inf"))
+            self.assertEqual(dirty.read_text(), "keep me")
+            dirty.unlink()
+
+            old = self.git(path, "rev-parse", "HEAD^")
+            self.git(self.notes, "update-ref", "refs/heads/docs/recheck", old, tip)
+            with self.assertRaisesRegex(SystemExit, "tip changed"):
+                module.remove_checkout(candidate, float("inf"))
+            self.assertTrue(path.exists())
+
+    def test_branch_delete_rejects_tip_move_after_recheck(self):
+        from unittest.mock import patch
+
+        path = self.open_and_commit("moved-tip")
+        self.tool("publish", "moved-tip")
+        tip = self.git(path, "rev-parse", "HEAD")
+        old = self.git(path, "rev-parse", "HEAD^")
+        self.git(self.notes, "worktree", "remove", str(path))
+        module = self.load_module()
+        module.NOTES = self.notes
+        candidate = module.RemovalCandidate("branch", branch="docs/moved-tip", tip=tip)
+        empty = module.Ownership(set(), set(), set(), set(), [])
+        git = module.git
+
+        def move_before_delete(*args, **kwargs):
+            if args[:2] == ("update-ref", "-d"):
+                self.git(self.notes, "update-ref", "refs/heads/docs/moved-tip", old, tip)
+            return git(*args, **kwargs)
+
+        with patch.object(module, "strict_ownership", return_value=empty), patch.object(module, "git", move_before_delete):
+            with self.assertRaisesRegex(SystemExit, "update-ref -d"):
+                module.delete_branch(candidate, float("inf"))
+        self.assertEqual(self.git(self.notes, "rev-parse", "docs/moved-tip"), old)
+
+    def test_destructive_calls_are_confined_to_removal_functions(self):
+        import ast
+
+        tree = ast.parse(TOOL.read_text())
+        calls = {}
+        for function in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
+            source = ast.unparse(function)
+            self.assertNotIn("'branch', '-D'", source)
+            self.assertNotIn("'branch', '-d'", source)
+            for operation in ("shutil.rmtree(", "'worktree', 'remove'", "'update-ref', '-d'"):
+                if operation in source:
+                    calls.setdefault(operation, []).append(function.name)
+        self.assertEqual(calls, {"shutil.rmtree(": ["finish_removal"],
+                                 "'worktree', 'remove'": ["remove_checkout"],
+                                 "'update-ref', '-d'": ["delete_branch"]})
+
     def test_prune_dry_run_changes_nothing(self):
         path = self.open_and_commit("t1")
         self.tool("publish", "t1")
@@ -808,6 +882,19 @@ if "worktree" in args and "remove" in args and args[-1].endswith({only!r}):
 os.execv({real!r}, [{real!r}, *args])
 """)
         self.env["PATH"] = f"{wrap}{os.pathsep}{self.env['PATH']}"
+
+    def test_partial_removal_holds_when_owner_appears(self):
+        path = self.open_and_commit("raced")
+        self.tool("publish", "raced")
+        self.partial_removal({})
+        wrapper = self.root / "gitwrap" / "git"
+        before = "    sys.exit(1)"
+        write = f"    open({str(self.tasks)!r}, 'w').write({json.dumps({'tasks': [{'id': 'raced', 'status': 'active'}]})!r})"
+        wrapper.write_text(wrapper.read_text().replace(before, write + "\n" + before))
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertIn("owned by a live task", result.stderr)
+        self.assertTrue((path / ".DS_Store").exists())
+        self.assertIn("docs/raced", self.branches())
 
     def test_prune_finishes_partial_removal_of_committed_content(self):
         path = self.open_and_commit("r1", text="committed\n")

@@ -33,6 +33,7 @@ is reported on stderr without stopping the pass.
 """
 import argparse
 import collections
+from dataclasses import dataclass
 try:
     import fcntl
 except ImportError:  # Windows uses the standard-library byte-range lock.
@@ -59,12 +60,12 @@ SYNCDOTS = os.environ.get("SYNCDOTS_BIN", "syncdots")
 LIVE_TASK = {"created", "active", "waiting", "blocked"}
 
 
-def git(*args, cwd=None, check=True):
+def git(*args, cwd=None, check=True, raw=False):
     cwd = NOTES if cwd is None else cwd
     result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True)
     if check and result.returncode != 0:
         raise SystemExit(f"notes-task: git {' '.join(args)} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+    return result.stdout if raw else result.stdout.strip()
 
 
 def ref_exists(ref):
@@ -155,9 +156,12 @@ def initialize_agent_checkout():
 
 def published(branch):
     """True when every branch commit is already on origin/main."""
-    if not ref_exists(f"refs/heads/{branch}"):
-        return True
-    cherry = git("cherry", "origin/main", branch)
+    ref = f"refs/heads/{branch}"
+    return not ref_exists(ref) or published_tip(git("rev-parse", ref))
+
+
+def published_tip(tip):
+    cherry = git("cherry", "origin/main", tip)
     return not any(line.startswith("+") for line in cherry.splitlines())
 
 
@@ -200,9 +204,19 @@ def release_publisher_lock(descriptor):
     os.close(descriptor)
 
 
-def akagent_json(*args):
+def ownership_timeout(deadline, maximum):
+    if deadline is None:
+        return maximum
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SystemExit("notes-task: ownership check exceeded its time budget; keeping the checkout")
+    return min(remaining, maximum)
+
+
+def akagent_json(*args, deadline=None):
     try:
-        result = subprocess.run([AKAGENT, *args, "--format", "json"], text=True, capture_output=True, timeout=60)
+        result = subprocess.run([AKAGENT, *args, "--format", "json"], text=True, capture_output=True,
+                                timeout=ownership_timeout(deadline, 60))
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
@@ -244,7 +258,7 @@ class Ownership:
         self.taken = time.monotonic()
 
 
-def live_claims(*, unbegun=None):
+def live_claims(*, unbegun=None, deadline=None):
     """Worktree paths and branches owned by akagent tasks that are not terminal.
 
     Always strict: an unavailable list or inspection, or a listing without a
@@ -253,7 +267,7 @@ def live_claims(*, unbegun=None):
     have claimed are added to `unbegun` (when given) so inventory can report them.
     """
     paths, branches = set(), set()
-    listing = akagent_json("task", "list")
+    listing = akagent_json("task", "list", deadline=deadline)
     if listing is None:
         raise SystemExit("notes-task: akagent task list unavailable; refusing to proceed without ownership data")
     tasks = listing.get("tasks") if isinstance(listing, dict) else None
@@ -262,7 +276,7 @@ def live_claims(*, unbegun=None):
     for task in tasks:
         if task.get("status") not in LIVE_TASK:
             continue
-        detail = akagent_json("task", "inspect", task["id"])
+        detail = akagent_json("task", "inspect", task["id"], deadline=deadline)
         if detail is None:
             raise SystemExit(f"notes-task: inspection of live task {task['id']} unavailable; refusing to proceed")
         if never_begun(task, detail):
@@ -284,11 +298,14 @@ def live_claims(*, unbegun=None):
 def strict_ownership():
     """Fresh strict ownership snapshot (task claims plus live pane working directories)."""
     unbegun = set()
-    paths, branches = live_claims(unbegun=unbegun)
-    return Ownership(paths, branches, unbegun, unbegun, pane_paths())
+    deadline = time.monotonic() + 5
+    paths, branches = live_claims(unbegun=unbegun, deadline=deadline)
+    panes = pane_paths(deadline=deadline)
+    ownership_timeout(deadline, 5)
+    return Ownership(paths, branches, unbegun, unbegun, panes)
 
 
-def pane_paths():
+def pane_paths(*, deadline=None):
     """Working directories of live tmux panes and, under hc, live hc terminals.
 
     At least one source must answer; unreadable data is never "no live agent".
@@ -296,7 +313,7 @@ def pane_paths():
     paths, answered = [], False
     try:
         tmux = subprocess.run([TMUX, "list-panes", "-a", "-F", "#{pane_current_path}"],
-                              text=True, capture_output=True, timeout=10)
+                              text=True, capture_output=True, timeout=ownership_timeout(deadline, 10))
     except (OSError, subprocess.SubprocessError):
         tmux = None
     if tmux is not None and tmux.returncode == 0:
@@ -304,7 +321,7 @@ def pane_paths():
         paths += [Path(p).resolve() for p in tmux.stdout.splitlines() if p]
     if True:  # always ask hc: HC_TERMINAL_ID is unset for agents outside an hc terminal
         try:
-            hc = subprocess.run([HC, "ls", "--json"], text=True, capture_output=True, timeout=10)
+            hc = subprocess.run([HC, "ls", "--json"], text=True, capture_output=True, timeout=ownership_timeout(deadline, 10))
             terminals = json.loads(hc.stdout)["terminals"] if hc.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             terminals = None
@@ -315,7 +332,7 @@ def pane_paths():
                 cwds = [t.get("cwd")]
                 if t.get("address"):
                     try:
-                        got = subprocess.run([HC, "get", t["address"]], text=True, capture_output=True, timeout=10)
+                        got = subprocess.run([HC, "get", t["address"]], text=True, capture_output=True, timeout=ownership_timeout(deadline, 10))
                         cwds.append((json.loads(got.stdout).get("foreground") or {}).get("cwd"))
                     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
                         pass
@@ -355,11 +372,11 @@ def newer(mtime, cutoff):
     return mtime > cutoff or mtime > time.time() + 1
 
 
-def recently_active(worktree, cutoff):
+def recently_active(worktree, cutoff, *, archived=False):
     """Fail-closed activity check: any unreadable signal or timeout counts as recent."""
     try:
         for path in (worktree, Path(git("rev-parse", "--git-dir", cwd=worktree)) / "HEAD"):
-            if newer(path.stat().st_mtime, cutoff):
+            if not (archived and path == worktree) and newer(path.stat().st_mtime, cutoff):
                 return True
         log = subprocess.run(["git", "-C", str(worktree), "log", "-1", "--format=%ct"],
                              text=True, capture_output=True, timeout=SCAN_SECONDS * 5)
@@ -576,6 +593,11 @@ def archive_manifest(root, rel):
     return found
 
 
+def ignored_paths(path):
+    return git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z",
+               cwd=path, raw=True).split("\0")
+
+
 def move_ignored(path):
     """Archive ignored task evidence to a fresh tmp/<worktree-name>/<UTC stamp>-<n>/; return it or None.
 
@@ -584,12 +606,12 @@ def move_ignored(path):
     (same kind, size, and blob). Any gap or an oversized archive raises SystemExit
     so the caller keeps the checkout; nothing is truncated.
     """
-    ignored = git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", cwd=path)
+    ignored = [rel.rstrip("/") for rel in ignored_paths(path) if rel]
     if not ignored:
         return None
     expected = {}
-    for rel in ignored.splitlines():
-        expected.update(archive_manifest(path, rel.rstrip("/")))
+    for rel in ignored:
+        expected.update(archive_manifest(path, rel))
     total = sum(item[1] for item in expected.values() if item[0] == "file")
     if total > ARCHIVE_MAX_BYTES:
         raise SystemExit(f"notes-task: ignored files in {path.name} total {total} bytes, over the "
@@ -606,20 +628,18 @@ def move_ignored(path):
             continue
     else:
         raise SystemExit(f"notes-task: no unused archive directory under {parent}; keeping the checkout")
-    for rel in ignored.splitlines():
-        rel = rel.rstrip("/")
+    for rel in ignored:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             shutil.move(str(path / rel), str(target))
         except (OSError, shutil.Error) as error:
             raise SystemExit(f"notes-task: could not archive {rel} to {dest}: {error}; keeping the checkout")
-    for rel in ignored.splitlines():
-        rel = rel.rstrip("/")
+    for rel in ignored:
         if (path / rel).exists() or (path / rel).is_symlink():
             raise SystemExit(f"notes-task: {rel} still exists in {path.name} after archiving; keeping the checkout")
     actual = {}
-    for rel in ignored.splitlines():
+    for rel in ignored:
         try:
             actual.update(archive_manifest(dest, rel.rstrip("/")))
         except (OSError, SystemExit):
@@ -640,49 +660,138 @@ def blob_id(path):
 
 def leftovers(path, accepts):
     """Files other than OS cruft and the .git pointer that `accepts(rel, blob)` rejects."""
+    def unreadable(error):
+        raise error
+
     rejected = []
-    for file in [p for p in path.rglob("*") if p.is_file() or p.is_symlink()]:
-        rel = file.relative_to(path).as_posix()
-        if file.name in OS_CRUFT or rel == ".git":
-            continue
-        if not accepts(rel, blob_id(file)):
-            rejected.append(file)
+    if path.is_symlink() or not path.is_dir():
+        return [path]
+    for directory, dirs, files in os.walk(path, onerror=unreadable):
+        for name in [*dirs, *files]:
+            file = Path(directory) / name
+            rel = file.relative_to(path).as_posix()
+            if name in OS_CRUFT or (rel == ".git" and file.is_file() and not file.is_symlink()):
+                continue
+            if not file.is_symlink() and name in dirs and rel != ".git":
+                continue
+            if not (file.is_file() or file.is_symlink()) or not accepts(rel, blob_id(file)):
+                rejected.append(file)
     return rejected
 
 
-def finish_removal(path, accepts, basis):
-    """Delete an unregistered directory whose leftovers `accepts`, retrying the .DS_Store race."""
+@dataclass(frozen=True)
+class RemovalCandidate:
+    kind: str
+    path: Path | None = None
+    branch: str = ""
+    tip: str = ""
+
+
+def removal_hold(candidate, cutoff, *, owned=None, unregistered=False, archived=False):
+    """Re-evaluate the candidate without resolving its branch to a new tip."""
+    if owned is None:
+        owned = strict_ownership()
+    path, branch, tip = candidate.path, candidate.branch, candidate.tip
+    if str(path) in owned.paths or branch in owned.branches:
+        return "owned by a live task"
+    if path and any(pane == path or path in pane.parents for pane in owned.panes):
+        return "a tmux pane is inside it"
+    if path and path.is_symlink():
+        return "checkout path became a symlink"
+    if branch:
+        entries = worktrees()
+        ref = f"refs/heads/{branch}"
+        if git("rev-parse", "--verify", "--quiet", ref, check=False) != tip:
+            return "branch tip changed"
+        matching = [entry for entry in entries if entry.get("branch") == ref
+                    or (path and Path(entry["worktree"]).resolve() == path)]
+        if unregistered or path is None:
+            if matching:
+                return "worktree is registered"
+        elif len(matching) != 1 or matching[0].get("branch") != ref or \
+                matching[0].get("HEAD") != tip or "locked" in matching[0] or \
+                Path(matching[0]["worktree"]).resolve() != path:
+            return "worktree registration changed or is locked"
+        if path and not unregistered:
+            if not clean(path):
+                return "has uncommitted changes"
+            if recently_active(path, cutoff, archived=archived):
+                return "recently active"
+        elif newer(float(git("show", "-s", "--format=%ct", tip)), cutoff):
+            return "recently active"
+        if candidate.kind != "park" and not published_tip(tip):
+            return "has unpublished commits"
+    elif path not in orphans():
+        return "orphan registration changed"
+    elif scan_recent(path, cutoff):
+        return "recently active"
+    if over_budget():
+        return "prune time budget exhausted"
+    return None
+
+
+def require_removable(candidate, cutoff, **kwargs):
+    if reason := removal_hold(candidate, cutoff, **kwargs):
+        raise SystemExit(f"notes-task: keeping {candidate.path or candidate.branch}: {reason}")
+
+
+def finish_removal(candidate, cutoff, accepts, basis):
+    """Remove only verified leftovers after rechecking ownership and registration."""
+    path = candidate.path
     for _ in range(5):
-        if not path.exists():
+        if not path.exists() and not path.is_symlink():
             return
+        require_removable(candidate, cutoff, unregistered=True)
         rejected = leftovers(path, accepts)
         if rejected:
+            if candidate.kind == "orphan":
+                raise SystemExit(f"{rejected[0].relative_to(path)} is not on origin/main")
             raise SystemExit(f"notes-task: partial removal left {rejected[0]} that differs from {basis}; "
                              "preserving the directory for inspection")
+        require_removable(candidate, cutoff, unregistered=True)
         shutil.rmtree(path, ignore_errors=True)
-    raise SystemExit(f"notes-task: unable to finish removing {path}; leftovers match {basis} and are preserved")
+    if path.exists() or path.is_symlink():
+        raise SystemExit(f"notes-task: unable to finish removing {path}; leftovers match {basis} and are preserved")
 
 
-def remove_worktree(path, tip):
-    """`git worktree remove` without force, finishing a partial removal only when safe.
+def delete_branch(candidate, cutoff):
+    require_removable(candidate, cutoff, unregistered=True)
+    git("update-ref", "-d", f"refs/heads/{candidate.branch}", candidate.tip)
 
-    macOS can recreate .DS_Store while Git deletes the checkout; Git then fails after
-    dropping the worktree's admin entry and leaves a partial directory. Finish that
-    removal only when the worktree is no longer registered and every leftover is OS
-    cruft or byte-identical to the committed tip; otherwise preserve it and stop.
-    """
+
+def remove_checkout(candidate, cutoff):
+    """Archive evidence and remove a registered checkout or verified orphan."""
+    require_removable(candidate, cutoff)
+    path, tip = candidate.path, candidate.tip
+    if candidate.kind == "orphan":
+        blobs = published_blobs()
+        finish_removal(candidate, cutoff, lambda rel, blob: blob in blobs, "origin/main")
+        return None
+    moved = move_ignored(path)
+    if moved:
+        # Archiving can change the checkout directory's mtime. The pre-archive
+        # check covered it, and the remaining signals must still pass.
+        require_removable(candidate, cutoff, archived=True)
+    if any(ignored_paths(path)):
+        raise SystemExit(f"notes-task: new ignored files appeared in {path}; keeping the checkout")
+    if git("rev-parse", "--verify", f"refs/heads/{candidate.branch}") != tip:
+        raise SystemExit(f"notes-task: keeping {path}: branch tip changed")
     result = subprocess.run(["git", "-C", str(NOTES), "worktree", "remove", str(path)],
                             text=True, capture_output=True)
-    if result.returncode == 0 and not path.exists():
-        return
-    if any(Path(e["worktree"]).resolve() == path.resolve() for e in worktrees()):
-        raise SystemExit(f"notes-task: git worktree remove {path} failed and it is still registered; "
-                         f"preserving it: {result.stderr.strip()}")
-    committed = {}
-    for line in git("ls-tree", "-r", "--full-tree", tip).splitlines():
-        meta, rel = line.split("\t", 1)
-        committed[rel] = meta.split()[2]
-    finish_removal(path, lambda rel, blob: committed.get(rel) == blob, tip)
+    if result.returncode != 0 or path.exists():
+        if any(Path(entry["worktree"]).resolve() == path for entry in worktrees()):
+            raise SystemExit(f"notes-task: git worktree remove {path} failed and it is still registered; "
+                             f"preserving it: {result.stderr.strip()}")
+        committed = {}
+        for record in git("ls-tree", "-rz", "--full-tree", tip).split("\0"):
+            if record:
+                meta, rel = record.split("\t", 1)
+                if meta.split()[1] == "blob":
+                    committed[rel] = meta.split()[2]
+        finish_removal(candidate, cutoff, lambda rel, blob: committed.get(rel) == blob, tip)
+    if candidate.kind == "prune":
+        delete_branch(candidate, cutoff)
+    return moved
 
 
 def orphans():
@@ -690,10 +799,9 @@ def orphans():
     registered = set()
     original = NOTES
     try:
-        for repo in {NOTES, AGENT_NOTES}:
-            if repo.is_dir():
-                globals()["NOTES"] = repo
-                registered.update(Path(e["worktree"]).resolve() for e in worktrees())
+        for repo in configured_repos():
+            globals()["NOTES"] = repo
+            registered.update(Path(e["worktree"]).resolve() for e in worktrees())
     finally:
         globals()["NOTES"] = original
     found = []
@@ -755,12 +863,13 @@ def cmd_park(args):
                 raise SystemExit("notes-task: --legacy-branch requires a clean checkout; no checkpoint allowed")
         elif not branch.startswith("docs/"):
             raise SystemExit(f"notes-task: {path} is not on a docs/* branch; refusing to park")
-        claimed_paths, claimed_branches = live_claims()
-        if str(path) in claimed_paths or branch in claimed_branches:
+        owned = strict_ownership()
+        if str(path) in owned.paths or branch in owned.branches:
             raise SystemExit(f"notes-task: {args.name} is owned by a live task; its owner must finish first")
-        if any(p == path or path in p.parents for p in pane_paths()):
+        if any(p == path or path in p.parents for p in owned.panes):
             raise SystemExit(f"notes-task: a tmux pane is inside {path}; refusing to park")
-        if recently_active(path, time.time() - args.idle_hours * 3600):
+        cutoff = time.time() - args.idle_hours * 3600
+        if recently_active(path, cutoff):
             raise SystemExit(f"notes-task: {args.name} was recently active; refusing to park")
         dirty = not clean(path)
         if legacy and dirty:
@@ -771,7 +880,7 @@ def cmd_park(args):
         ref = f"refs/notes-task/parked/{args.name}"
         existing = git("rev-parse", "--verify", "--quiet", ref, check=False)
         planned = {"name": args.name, "path": str(path), "branch": branch, "ref": ref,
-                   "head": git("rev-parse", "HEAD", cwd=path), "checkpoint": None,
+                   "head": entry["HEAD"], "checkpoint": None,
                    "evidence": None, "reason": reason}
         if legacy and existing and existing != planned["head"]:
             raise SystemExit(f"notes-task: {ref} already pins {existing}; refusing to overwrite")
@@ -792,25 +901,27 @@ def cmd_park(args):
             if not clean(path):
                 raise SystemExit(f"notes-task: {path} is still dirty after checkpoint; preserving it")
             planned["checkpoint"] = planned["head"] = git("rev-parse", "HEAD", cwd=path)
+            cutoff = time.time()
         tip = planned["head"]
         if git("rev-parse", f"refs/heads/{branch}") != tip:
             raise SystemExit(f"notes-task: {branch} does not match {path} HEAD; refusing to park")
         if existing and existing != tip:
             raise SystemExit(f"notes-task: {ref} already pins {existing}; refusing to overwrite")
+        candidate = RemovalCandidate("park", path, branch, tip)
+        require_removable(candidate, cutoff)
         if not existing:
             git("update-ref", "--create-reflog", "-m", f"notes-task park {branch}: {reason}", ref, tip, "")
         if git("rev-parse", ref) != tip:
             raise SystemExit(f"notes-task: {ref} does not pin {tip}; worktree preserved")
-        moved = move_ignored(path)
+        moved = remove_checkout(candidate, cutoff)
         planned["evidence"] = str(moved) if moved else None
-        remove_worktree(path, tip)
         print(json.dumps({"parked": planned}))
         return 0
     finally:
         release_publisher_lock(descriptor)
 
 
-def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
+def prune_repo(args, owned, cutoff, stats):
     """Prune one notes clone (the global NOTES); returns True when an item could not be handled."""
     verb = "would remove" if args.dry_run else "remove"
     checked_out, failed = set(), False
@@ -829,17 +940,8 @@ def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
         if path.parent != ROOT or not branch.startswith("docs/"):
             continue
         stats["worktrees_seen"] += 1
-        reason = None
-        if str(path) in claimed_paths or branch in claimed_branches:
-            reason = "owned by a live task"
-        elif any(p == path or path in p.parents for p in panes):
-            reason = "a tmux pane is inside it"
-        elif not clean(path):
-            reason = "has uncommitted changes"
-        elif not published(branch):
-            reason = "has unpublished commits"
-        elif recently_active(path, cutoff):
-            reason = "recently active"
+        candidate = RemovalCandidate("prune", path, branch, entry.get("HEAD", ""))
+        reason = removal_hold(candidate, cutoff, owned=owned)
         if reason:
             stats["kept"][reason] += 1
             if args.verbose:
@@ -850,28 +952,32 @@ def prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats):
             stats["worktrees"] += 1
             continue
         try:
-            move_ignored(path)
-            remove_worktree(path, git("rev-parse", f"refs/heads/{branch}"))
-            git("branch", "-D", branch)
-        except SystemExit as error:
+            remove_checkout(candidate, cutoff)
+        except (SystemExit, OSError) as error:
             print(f"keep {path.name}: {error}", file=sys.stderr)
             stats["failed"] += 1
             failed = True
             continue
         stats["worktrees"] += 1
         checked_out.discard(branch)
-    for branch in git("for-each-ref", "--format=%(refname:short)", "refs/heads/docs/").splitlines():
+    for line in git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/docs/").splitlines():
         if over_budget():
             stats["budget"] = True
             break
-        if branch in checked_out or branch in claimed_branches or not published(branch):
-            continue
-        tip_time = float(git("log", "-1", "--format=%ct", branch) or 0)
-        if tip_time > cutoff:
+        tip, ref = line.split(" ", 1)
+        branch = ref.removeprefix("refs/heads/")
+        candidate = RemovalCandidate("branch", branch=branch, tip=tip)
+        if branch in checked_out or removal_hold(candidate, cutoff, owned=owned):
             continue
         print(f"{'would delete' if args.dry_run else 'delete'} branch {branch}")
         if not args.dry_run:
-            git("branch", "-D", branch)
+            try:
+                delete_branch(candidate, cutoff)
+            except SystemExit as error:
+                print(f"keep branch {branch}: {error}", file=sys.stderr)
+                stats["failed"] += 1
+                failed = True
+                continue
         stats["branches"] += 1
     git("worktree", "prune")
     return failed
@@ -882,7 +988,6 @@ def cmd_prune(args):
     original = NOTES
     PRUNE_DEADLINE = time.monotonic() + PRUNE_BUDGET
     owned = strict_ownership()
-    claimed_paths, claimed_branches, panes = owned.paths, owned.branches, owned.panes
     cutoff = time.time() - args.idle_hours * 3600
     verb = "would remove" if args.dry_run else "removed"
     stats = {"worktrees_seen": 0, "worktrees": 0, "branches": 0, "orphans": 0, "failed": 0,
@@ -893,7 +998,7 @@ def cmd_prune(args):
         for repo in repos:
             NOTES = repo
             try:
-                failed |= prune_repo(args, claimed_paths, claimed_branches, panes, cutoff, stats)
+                failed |= prune_repo(args, owned, cutoff, stats)
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
                 stats["failed"] += 1
@@ -906,8 +1011,8 @@ def cmd_prune(args):
             stats["budget"] = True
             stats["kept"]["prune time budget exhausted"] += 1
             continue
-        if str(path) in claimed_paths or any(p == path or path in p.parents for p in panes) or \
-                scan_recent(path, cutoff):
+        candidate = RemovalCandidate("orphan", path)
+        if removal_hold(candidate, cutoff, owned=owned):
             continue
         blobs = published_blobs() if blobs is None else blobs
         rejected = leftovers(path, lambda rel, blob: blob in blobs)
@@ -921,8 +1026,8 @@ def cmd_prune(args):
             stats["orphans"] += 1
             continue
         try:
-            finish_removal(path, lambda rel, blob: blob in blobs, "origin/main")
-        except SystemExit as error:
+            remove_checkout(candidate, cutoff)
+        except (SystemExit, OSError) as error:
             print(f"keep orphan {path.name}: {error}", file=sys.stderr)
             stats["failed"] += 1
             failed = True
@@ -974,7 +1079,7 @@ def retention_inventory(task_ids=(), idle_hours=2.0):
                     holds.append("pane")
                 if not clean(path):
                     holds.append("dirty")
-                if not published(branch):
+                if not published_tip(entry["HEAD"]):
                     holds.append("unpublished")
                 if recently_active(path, time.time() - idle_hours * 3600):
                     holds.append("recent")
