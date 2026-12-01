@@ -15,6 +15,8 @@ pushes. Running it is a side-effecting sync; --help only prints this text.
   --quiet         Run the sync with minimal output.
   --no-prune      Preserve all notes task worktrees, branches, and ignored evidence;
                   skip managed pruning for this invocation only.
+  NOTES_TASK_ENABLE_PRUNE=1 opts in to managed pruning during the safety hold.
+
   --warmup-child  Internal: run the post-sync warmup child.
   -h, --help      Print this usage and exit without syncing.
 EOF
@@ -317,6 +319,8 @@ notes_task="$dots_repo/bin/notes-task.py"
 if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; then
   if [[ "$no_prune" -eq 1 ]]; then
     printf 'Notes task pruning skipped (--no-prune); retained resources are unchanged by cleanup\n' >&2
+  elif [[ "${NOTES_TASK_ENABLE_PRUNE:-}" != 1 ]]; then
+    printf 'notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)\n' >&2
   elif [[ $quiet -eq 1 ]]; then
     NOTES_REPO="$notes_repo" python3 "$notes_task" prune >/dev/null || printf 'Notes task prune incomplete (exit %d)\n' "$?" >&2
   else

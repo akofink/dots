@@ -74,6 +74,7 @@ subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
                     "HC_TERMINAL_ID": "", "HC_BIN": str(bin_dir / "hc"),
                     "AKAGENT_BIN": str(bin_dir / "akagent"), "TMUX_BIN": str(bin_dir / "tmux"),
                     "SYNCDOTS_BIN": str(bin_dir / "syncdots")}
+        self.env.pop("NOTES_TASK_ENABLE_PRUNE", None)
         remote = self.root / "remote.git"
         self.remote = remote
         self.git(self.root, "init", "--quiet", "--bare", "--initial-branch=main", str(remote))
@@ -101,10 +102,12 @@ subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
                            "commit.gpgsign": "false"}.items():
             self.git(repo, "config", key, value)
 
-    def tool(self, *args, ok=True):
+    def tool(self, *args, ok=True, enable_prune=True):
         env = dict(self.env)
         if args and args[0] == "prune":
             env["NOTES_REPO"] = str(self.notes)
+            if enable_prune and "--dry-run" not in args:
+                env["NOTES_TASK_ENABLE_PRUNE"] = "1"
         result = subprocess.run(["python3", str(TOOL), *args], env=env, text=True, capture_output=True)
         if ok:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -426,13 +429,35 @@ else:
             f"from pathlib import Path\nPath({str(marker)!r}).write_text('pruned')\n")
         self.env["DOTS_REPO"] = str(dots)
         self.env["SYNCDOTS_BIN"] = str(TOOL.parent / "dots-sync.sh")
+        self.env["NOTES_TASK_ENABLE_PRUNE"] = "1"
         result = self.tool("publish", "real-sync-preserve", "--no-prune")
         self.assertIn("pruning skipped (--no-prune)", result.stderr)
         self.assertFalse(marker.exists())
         self.git(self.notes, "merge-base", "--is-ancestor", "docs/real-sync-preserve", "origin/main")
-        # Omission keeps the real sync's existing default prune hook.
-        self.tool("publish", "real-sync-preserve")
-        self.assertEqual(marker.read_text(), "pruned")
+        del self.env["NOTES_TASK_ENABLE_PRUNE"]
+        result = self.tool("publish", "real-sync-preserve")
+        self.assertIn("pruning held pending safety fixes", result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertTrue((self.wt_root / "real-sync-preserve").is_dir())
+
+    def test_prune_without_opt_in_preserves_eligible_worktree_branch_and_evidence(self):
+        path = self.open_and_commit("held")
+        self.tool("publish", "held")
+        evidence = path / "tmp/evidence"
+        evidence.parent.mkdir()
+        evidence.write_text("keep in place")
+        preview = self.tool("prune", "--dry-run", "--idle-hours", "0")
+        self.assertIn("would remove worktree held", preview.stdout)
+        before = self.git_metadata()
+        for value in (None, "true"):
+            if value is not None:
+                self.env["NOTES_TASK_ENABLE_PRUNE"] = value
+            result = self.tool("prune", "--idle-hours", "0", enable_prune=False)
+            self.assertEqual(result.stdout.splitlines(), [
+                "notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)"
+            ])
+            self.assertEqual(self.git_metadata(), before)
+            self.assertEqual(evidence.read_text(), "keep in place")
 
     def test_publish_no_prune_still_refuses_dirty_task(self):
         path = self.open_and_commit("dirty-preserve")
@@ -1099,7 +1124,10 @@ os.execv({real!r}, [{real!r}, *args])
 
     def prune_all(self, *args, ok=True, env=None):
         """Prune as syncdots does for the operator checkout: NOTES_REPO is the operator clone."""
-        result = subprocess.run(["python3", str(TOOL), "prune", *args], env=env or self.env,
+        env = dict(self.env if env is None else env)
+        if "--dry-run" not in args:
+            env["NOTES_TASK_ENABLE_PRUNE"] = "1"
+        result = subprocess.run(["python3", str(TOOL), "prune", *args], env=env,
                                 text=True, capture_output=True)
         if ok:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

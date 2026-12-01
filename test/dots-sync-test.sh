@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+unset NOTES_TASK_ENABLE_PRUNE
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 script="$repo_root/bin/dots-sync.sh"
@@ -109,13 +110,17 @@ prune_log="$tmpdir/prune.log"
 for order in '--quiet --no-prune' '--no-prune --quiet'; do
   # Intentional splitting: test both orders of these two fixed flags.
   # shellcheck disable=SC2086
-  skip_output=$(PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/preserve-state" \
+  skip_output=$(NOTES_TASK_ENABLE_PRUNE=1 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/preserve-state" \
     DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" $order 2>&1)
   [[ "$skip_output" == *'pruning skipped (--no-prune)'* ]]
   [[ ! -e "$prune_log" ]]
 done
-PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/default-prune-state" \
-  DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet
+hold_output=$(PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/default-prune-state" \
+  DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1)
+[[ "$hold_output" == *'notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)'* ]]
+[[ ! -e "$prune_log" ]]
+NOTES_TASK_ENABLE_PRUNE=1 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
+  XDG_STATE_HOME="$tmpdir/opt-in-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet
 [[ $(<"$prune_log") == pruned ]]
 rm "$prune_log"
 PRUNE_LOG_FILE="$prune_log" XDG_STATE_HOME="$tmpdir/full-preserve-state" \

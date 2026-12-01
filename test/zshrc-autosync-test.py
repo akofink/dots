@@ -132,19 +132,20 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
         self.assertIn("pruning skipped (--no-prune)", self.log())
         self.assert_sync_and_setup()
 
-    def test_personal_auto_keeps_existing_default(self):
+    def test_personal_auto_holds_pruning(self):
         self.run_auto(role="personal")
         self.assertEqual(json.loads((self.home / "args.json").read_text()), ["--quiet"])
-        self.assertTrue((self.home / "pruned").exists())
+        self.assertIn("pruning held pending safety fixes", self.log())
+        self.assertFalse((self.home / "pruned").exists())
         self.assert_sync_and_setup()
 
     def test_unset_role_keeps_existing_default(self):
         self.run_auto(role=None)
-        self.assertTrue((self.home / "pruned").exists())
+        self.assertFalse((self.home / "pruned").exists())
 
     def test_other_role_keeps_existing_default(self):
         self.run_auto(role="other")
-        self.assertTrue((self.home / "pruned").exists())
+        self.assertFalse((self.home / "pruned").exists())
 
     def test_recent_attempt_still_defers(self):
         self.run_auto(age=21500, should_run=False)
@@ -165,16 +166,16 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
         self.state.write_text("not a directory")
         self.run_auto(should_run=False)
 
-    def test_explicit_manual_work_default_still_prunes(self):
+    def test_explicit_manual_work_default_holds_pruning(self):
         env = dict(self.env, MACHINE_CLASS="work")
         result = subprocess.run([str(self.dots / "bin/dots-sync.sh"), "--quiet"], env=env,
                                 input="", capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.home / "pruned").exists())
+        self.assertFalse((self.home / "pruned").exists())
         self.assert_sync_and_setup()
 
     def test_explicit_manual_work_no_prune_still_preserves(self):
-        env = dict(self.env, MACHINE_CLASS="work")
+        env = dict(self.env, MACHINE_CLASS="work", NOTES_TASK_ENABLE_PRUNE="1")
         result = subprocess.run([str(self.dots / "bin/dots-sync.sh"), "--quiet", "--no-prune"],
                                 env=env, input="", capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)

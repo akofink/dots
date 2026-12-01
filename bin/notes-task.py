@@ -987,6 +987,9 @@ def prune_repo(args, owned, cutoff, stats):
 
 def cmd_prune(args):
     global NOTES, PRUNE_DEADLINE
+    if not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") != "1":
+        print("notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)")
+        return 0
     original = NOTES
     PRUNE_DEADLINE = time.monotonic() + PRUNE_BUDGET
     owned = strict_ownership()
@@ -1143,7 +1146,8 @@ def main():
         if name == "publish":
             p.add_argument("--no-prune", action="store_true",
                            help="skip managed pruning during this publication; preserve task resources and evidence")
-    p = sub.add_parser("prune")
+    p = sub.add_parser("prune", description="Deletion is held pending safety fixes. Set "
+                       "NOTES_TASK_ENABLE_PRUNE=1 to opt in. --dry-run previews without opting in.")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
