@@ -67,6 +67,8 @@ HARD_STOP_SLACK = float(os.environ.get("NOTES_TASK_HARD_STOP_SLACK", "60"))
 GIT_TIMEOUT = float(os.environ.get("NOTES_TASK_GIT_TIMEOUT", "120"))
 SYNC_TIMEOUT = float(os.environ.get("NOTES_TASK_SYNC_TIMEOUT", "900"))
 LIVE_TASK = {"created", "active", "waiting", "blocked"}
+LOCK_WAIT = float(os.environ.get("NOTES_TASK_LOCK_WAIT", "420"))
+LOCK_POLL = 0.2
 
 
 def git(*args, cwd=None, check=True, raw=False, env=None):
@@ -208,22 +210,30 @@ def require_task_worktree(task_id, path, branch):
         raise SystemExit(f"notes-task: {path} is checked out on {actual}, expected {branch}; refusing to continue")
 
 
-def publisher_lock(path=PUBLISH_LOCK):
+def publisher_lock(path=PUBLISH_LOCK, wait=0.0):
+    """Take an exclusive lock, polling for up to `wait` seconds before giving up."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        if fcntl is not None:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        else:
-            if os.fstat(descriptor).st_size == 0:
-                os.write(descriptor, b"\0")
-            os.lseek(descriptor, 0, os.SEEK_SET)
-            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-    except OSError:
-        os.close(descriptor)
-        if path != PUBLISH_LOCK:
-            raise SystemExit("notes-task: another checkout operation is running; retry when it finishes")
-        raise SystemExit("notes-task: another notes publication is running; preserve state and retry after it finishes")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            if fcntl is not None:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                if os.fstat(descriptor).st_size == 0:
+                    os.write(descriptor, b"\0")
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            if time.monotonic() < deadline:
+                time.sleep(min(LOCK_POLL, max(deadline - time.monotonic(), 0)))
+                continue
+            os.close(descriptor)
+            if path != PUBLISH_LOCK:
+                raise SystemExit(f"notes-task: another checkout operation (prune, park, open or publish) still held "
+                                 f"{path.name} after {wait:g}s; nothing was changed, retry when it finishes")
+            raise SystemExit("notes-task: another notes publication is running; preserve state and retry after it finishes")
     return descriptor
 
 
@@ -237,8 +247,8 @@ def release_publisher_lock(descriptor):
 
 
 @contextmanager
-def retirement_lock():
-    descriptor = publisher_lock(PUBLISH_LOCK.with_name("retirement.lock"))
+def retirement_lock(wait=None):
+    descriptor = publisher_lock(PUBLISH_LOCK.with_name("retirement.lock"), LOCK_WAIT if wait is None else wait)
     try:
         yield
     finally:

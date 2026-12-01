@@ -506,6 +506,46 @@ else:
             fcntl.flock(held, fcntl.LOCK_UN)
         self.tool("publish", "locked")
 
+    def hold_retirement_lock(self):
+        lock = self.root / "state/notes-task/retirement.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        held = lock.open("a+")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return held
+
+    def test_held_retirement_lock_times_out_open_and_publish_without_mutation(self):
+        self.open_and_commit("busy")
+        held = self.hold_retirement_lock()
+        self.env["NOTES_TASK_LOCK_WAIT"] = "0.5"
+        before_main = self.git(self.notes, "rev-parse", "main")
+        for command in (("open", "other"), ("publish", "busy")):
+            started = time.monotonic()
+            result = self.tool(*command, ok=False)
+            self.assertGreaterEqual(time.monotonic() - started, 0.4, "it waits before giving up")
+            self.assertIn("still held retirement.lock after 0.5s", result.stderr)
+        self.assertFalse((self.wt_root / "other").exists())
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), before_main)
+        self.assertFalse(self.sync_calls.exists())
+        fcntl.flock(held, fcntl.LOCK_UN)
+        self.tool("publish", "busy")
+
+    def test_open_and_publish_wait_for_a_lock_released_within_the_window(self):
+        self.open_and_commit("patient")
+        self.env["NOTES_TASK_LOCK_WAIT"] = "30"
+        held = self.hold_retirement_lock()
+        waiting = [subprocess.Popen(["python3", str(TOOL), *command], env=self.env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                   for command in (("open", "later"), ("publish", "patient"))]
+        time.sleep(1)
+        self.assertTrue(all(process.poll() is None for process in waiting), "both are still waiting")
+        fcntl.flock(held, fcntl.LOCK_UN)
+        for process in waiting:
+            out, err = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, out + err)
+        self.assertTrue((self.wt_root / "later").is_dir())
+        self.assertTrue(self.sync_calls.exists())
+
     def test_non_fast_forward_sync_failure_is_retryable(self):
         path = self.open_and_commit("retry")
         initial = self.git(self.remote, "rev-parse", "refs/heads/main")
