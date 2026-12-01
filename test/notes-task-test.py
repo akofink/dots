@@ -1408,7 +1408,7 @@ else:
         cases = [("finished", "terminal", True), ("failed", "terminal", True), ("stopped", "terminal", True),
                  ("finished", "deferred", False), ("finished", None, False), ("stopped", "", False),
                  ("archived", "terminal", False), ("paused", None, False), (None, "terminal", False),
-                 ("active", "terminal", False)]
+                 ("active", "terminal", False), ("active", "deferred", False), ("active", None, False)]
         module = self.load_module()
         module.NOTES, module.AGENT_NOTES, module.ROOT = self.notes, self.operator_notes, self.wt_root
         from unittest.mock import patch
@@ -1440,6 +1440,41 @@ else:
         self.tasks.write_text(json.dumps({"tasks": [task]}))
         self.prune_all("--idle-hours", "0")
         self.assertFalse(path.exists())
+
+    def test_stray_directory_after_retirement_blocks_open_and_is_kept_by_prune(self):
+        """Documents current behavior (review finding 2); `open` is deliberately not redesigned here."""
+        path = self.open_and_commit("stray")
+        self.tool("publish", "stray")
+        self.prune_all("--idle-hours", "0")
+        saved, = (self.wt_root / ".notes-task-retired").glob("*/stray")
+        self.assertFalse(path.exists())
+        (path / "sub").mkdir(parents=True)
+        (path / "sub/late.md").write_text("late\n")
+        result = self.tool("open", "stray", ok=False)
+        self.assertIn("not a recognized notes worktree", result.stderr)
+        result = self.prune_all("--idle-hours", "0", ok=False)
+        self.assertEqual(result.returncode, 1, "an unreconciled orphan counts as a failure today")
+        self.assertIn("keep orphan stray: sub/late.md is not on origin/main", result.stdout + result.stderr)
+        self.assertEqual((path / "sub/late.md").read_text(), "late\n", "the stray bytes are untouched")
+        self.assertTrue(saved.is_dir(), "the retired twin is untouched")
+
+    def test_half_completed_worktree_move_is_held_and_recoverable_by_repair(self):
+        path = self.open_and_commit("halfmove")
+        self.tool("publish", "halfmove")
+        tip = self.git(path, "rev-parse", "HEAD")
+        # Simulate a hard stop after the directory rename but before the registration update.
+        moved = self.wt_root / ".notes-task-retired/half/halfmove"
+        moved.parent.mkdir(parents=True)
+        path.rename(moved)
+        self.assertEqual(self.tool("open", "halfmove", ok=False).returncode, 1)
+        summary = self.prune_all("--idle-hours", "0").stdout
+        self.assertIn("kept", summary)
+        self.assertTrue((moved / "README.md").exists(), "the moved bytes are untouched")
+        self.assertIn("docs/halfmove", self.branches(), "the branch is retained")
+        subprocess.run(["git", "-C", str(moved), "worktree", "repair"], env=self.env, check=True, capture_output=True)
+        self.assertEqual(self.git(moved, "rev-parse", "HEAD"), tip)
+        self.assertEqual(self.git(moved, "branch", "--show-current"), "docs/halfmove")
+        self.assertEqual(self.git(moved, "status", "--porcelain"), "")
 
     def test_prune_holds_when_hc_terminal_cwd_is_unreadable(self):
         path = self.open_and_commit("cwdgone")
