@@ -740,6 +740,39 @@ else:
                 module.delete_branch(candidate, float("inf"))
         self.assertEqual(self.git(self.notes, "rev-parse", "docs/moved-tip"), old)
 
+    def test_symbolic_task_branch_is_held_and_never_deletes_its_target(self):
+        from unittest.mock import patch
+
+        ref = "refs/heads/docs/alias"
+        target = "refs/heads/main"
+        tip = self.git(self.notes, "rev-parse", target)
+        self.git(self.notes, "symbolic-ref", ref, target)
+        module = self.load_module()
+        module.NOTES = self.notes
+        candidate = module.RemovalCandidate("branch", branch="docs/alias", tip=tip)
+        empty = module.Ownership(set(), set(), set(), set(), [])
+
+        with patch.object(module, "strict_ownership", return_value=empty):
+            with self.assertRaisesRegex(SystemExit, "symbolic ref"):
+                module.delete_branch(candidate, float("inf"))
+            self.assertEqual(self.git(self.notes, "symbolic-ref", ref), target)
+            self.git(self.notes, "symbolic-ref", "--delete", ref)
+            self.git(self.notes, "update-ref", ref, tip)
+            git = module.git
+
+            def alias_before_delete(*args, **kwargs):
+                if args[:2] == ("update-ref", "-d"):
+                    self.git(self.notes, "symbolic-ref", ref, target)
+                return git(*args, **kwargs)
+
+            with patch.object(module, "git", alias_before_delete):
+                # Git versions can delete the alias or reject its changed type.
+                try:
+                    module.delete_branch(candidate, float("inf"))
+                except SystemExit as error:
+                    self.assertIn("update-ref -d", str(error))
+            self.assertEqual(self.git(self.notes, "rev-parse", target), tip)
+
     def test_destructive_calls_are_confined_to_removal_functions(self):
         import ast
 

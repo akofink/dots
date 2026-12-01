@@ -701,6 +701,8 @@ def removal_hold(candidate, cutoff, *, owned=None, unregistered=False, archived=
     if branch:
         entries = worktrees()
         ref = f"refs/heads/{branch}"
+        if git("symbolic-ref", "--quiet", ref, check=False):
+            return "branch is a symbolic ref"
         if git("rev-parse", "--verify", "--quiet", ref, check=False) != tip:
             return "branch tip changed"
         matching = [entry for entry in entries if entry.get("branch") == ref
@@ -762,7 +764,7 @@ def finish_removal(candidate, cutoff, accepts, basis):
 
 def delete_branch(candidate, cutoff):
     require_removable(candidate, cutoff, unregistered=True)
-    git("update-ref", "-d", f"refs/heads/{candidate.branch}", candidate.tip)
+    git("update-ref", "-d", "--no-deref", f"refs/heads/{candidate.branch}", candidate.tip)
 
 
 def remove_checkout(candidate, cutoff):
