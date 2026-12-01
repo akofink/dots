@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 TOOL = Path(__file__).resolve().parents[1] / "bin/notes-task.py"
@@ -1461,6 +1462,37 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual((dest / "tmp/a.txt").read_bytes(), original.read_bytes())
         self.assertEqual(os.readlink(dest / "tmp/link"), "a.txt")
         self.assertEqual(len(list(dest.parent.iterdir())), 3)
+
+    def test_archive_rejects_special_files_and_checks_size_before_hashing(self):
+        from unittest.mock import patch
+
+        path = self.open_and_commit("special")
+        (path / "tmp").mkdir()
+        os.mkfifo(path / "tmp" / "pipe")
+        module = self.load_module()
+        module.NOTES = self.notes
+        with self.assertRaisesRegex(SystemExit, "special file"):
+            module.archive_plan(path)
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertTrue(path.exists(), result.stdout + result.stderr)
+        os.unlink(path / "tmp" / "pipe")
+        (path / "tmp" / "big.bin").write_bytes(b"x" * 64)
+        module.ARCHIVE_MAX_BYTES = 10
+        with patch.object(module, "blob_id", side_effect=AssertionError("hashed before the cap")):
+            with self.assertRaisesRegex(SystemExit, "archive cap"):
+                module.archive_plan(path)
+        self.assertEqual((path / "tmp" / "big.bin").read_bytes(), b"x" * 64)
+
+    def test_prune_hard_stop_interrupts_a_blocked_call(self):
+        path = self.open_and_commit("blocked")
+        self.tool("publish", "blocked")
+        self.fake(Path(self.env["TMUX_BIN"]), "import time; time.sleep(30)")
+        self.env.update({"NOTES_TASK_PRUNE_BUDGET": "0", "NOTES_TASK_HARD_STOP_SLACK": "1"})
+        started = time.monotonic()
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertIn("hard time limit", result.stderr)
+        self.assertTrue(path.exists())
 
     def test_bounded_scan_holds_on_deadline_error_future_cap_and_ignores_symlinks(self):
         module = self.load_module()

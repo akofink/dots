@@ -46,6 +46,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -61,12 +63,19 @@ TMUX = os.environ.get("TMUX_BIN", "tmux")
 HC = os.environ.get("HC_BIN", "hc")
 SYNCDOTS = os.environ.get("SYNCDOTS_BIN", "syncdots")
 DEFAULT_IDLE_HOURS = 0.5
+HARD_STOP_SLACK = float(os.environ.get("NOTES_TASK_HARD_STOP_SLACK", "60"))
+GIT_TIMEOUT = float(os.environ.get("NOTES_TASK_GIT_TIMEOUT", "120"))
+SYNC_TIMEOUT = float(os.environ.get("NOTES_TASK_SYNC_TIMEOUT", "900"))
 LIVE_TASK = {"created", "active", "waiting", "blocked"}
 
 
 def git(*args, cwd=None, check=True, raw=False, env=None):
     cwd = NOTES if cwd is None else cwd
-    result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True, env=env)
+    try:
+        result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True, env=env,
+                                timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"notes-task: git {' '.join(args)} exceeded {GIT_TIMEOUT:g}s; keeping the checkout")
     if check and result.returncode != 0:
         raise SystemExit(f"notes-task: git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout if raw else result.stdout.strip()
@@ -586,7 +595,10 @@ def cmd_publish_locked(branch, path, no_prune=False):
     sync_command = [SYNCDOTS, "--quiet"]
     if no_prune:
         sync_command.append("--no-prune")
-    result = subprocess.run(sync_command, env=sync_env)
+    try:
+        result = subprocess.run(sync_command, env=sync_env, timeout=SYNC_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"notes-task: syncdots exceeded {SYNC_TIMEOUT:g}s and was stopped; integration checkout keeps the local fast-forward for retry")
     if result.returncode != 0:
         raise SystemExit("notes-task: syncdots failed; integration checkout keeps the local fast-forward for retry")
     if not published(branch):
@@ -615,26 +627,38 @@ def cmd_publish(args):
 ARCHIVE_MAX_BYTES = int(os.environ.get("NOTES_TASK_ARCHIVE_MAX_BYTES", str(1 << 30)))
 
 
-def archive_manifest(root, rel):
-    """{relative path: ("file", size, blob) | ("link", target) | ("dir",)} for one ignored entry, without following links."""
-    src = root / rel
-    if src.is_symlink():
-        return {rel: ("link", os.readlink(src))}
-    if not src.exists():
-        raise SystemExit(f"notes-task: ignored path {rel} vanished before archiving; keeping the checkout")
-    if not src.is_dir():
-        return {rel: ("file", src.stat().st_size, blob_id(src))}
-    found = {rel: ("dir",)}
-    for base, dirs, files in os.walk(src):
-        for name in dirs + files:
-            entry = Path(base) / name
-            key = entry.relative_to(root).as_posix()
-            if entry.is_symlink():
-                found[key] = ("link", os.readlink(entry))
-            elif entry.is_dir():
-                found[key] = ("dir",)
-            else:
-                found[key] = ("file", entry.stat().st_size, blob_id(entry))
+def archive_manifest(root, rel, budget=None):
+    """{relative path: ("file", size, blob) | ("link", target) | ("dir",)} for one ignored entry, without following links.
+
+    Entries are classified with lstat before any open: special files (FIFO, socket, device)
+    refuse the archive, and `budget` (a one-item list of remaining bytes) is charged from
+    sizes before any content is hashed.
+    """
+    found = {}
+    stack = [rel]
+    while stack:
+        key = stack.pop()
+        try:
+            mode = (root / key).lstat().st_mode
+        except OSError:
+            raise SystemExit(f"notes-task: ignored path {key} vanished or is unreadable before archiving; keeping the checkout")
+        if stat.S_ISLNK(mode):
+            found[key] = ("link", os.readlink(root / key))
+        elif stat.S_ISDIR(mode):
+            found[key] = ("dir",)
+            try:
+                stack.extend(f"{key}/{name}" for name in os.listdir(root / key))
+            except OSError:
+                raise SystemExit(f"notes-task: cannot list {key}; keeping the checkout")
+        elif stat.S_ISREG(mode):
+            size = (root / key).lstat().st_size
+            if budget is not None:
+                budget[0] -= size
+                if budget[0] < 0:
+                    raise SystemExit(f"notes-task: ignored files exceed the {ARCHIVE_MAX_BYTES} byte archive cap; keeping the checkout")
+            found[key] = ("file", size, blob_id(root / key))
+        else:
+            raise SystemExit(f"notes-task: ignored path {key} is a special file; keeping the checkout")
     return found
 
 
@@ -645,9 +669,9 @@ def ignored_paths(path):
 
 def archive_plan(path):
     ignored = [rel.rstrip("/") for rel in ignored_paths(path) if rel]
-    expected = {}
+    expected, budget = {}, [ARCHIVE_MAX_BYTES]
     for rel in ignored:
-        expected.update(archive_manifest(path, rel))
+        expected.update(archive_manifest(path, rel, budget))
     total = sum(item[1] for item in expected.values() if item[0] == "file")
     if total > ARCHIVE_MAX_BYTES:
         raise SystemExit(f"notes-task: ignored files in {path.name} total {total} bytes, over the "
@@ -695,8 +719,14 @@ OS_CRUFT = {".DS_Store"}
 
 
 def blob_id(path):
-    data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    if path.is_symlink():
+        data = os.readlink(path).encode()
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    digest = hashlib.sha1(b"blob %d\0" % path.stat().st_size)
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def leftovers(path, accepts):
@@ -1002,13 +1032,35 @@ def prune_repo(args, owned, cutoff, stats):
     return failed
 
 
+class HardStop(BaseException):
+    """Raised by the prune alarm; not an Exception so per-repo handlers cannot swallow it."""
+
+
 def cmd_prune(args):
+    """Run prune under a hard alarm so a blocking call cannot hold the worker past its budget."""
+    def hard_stop(signum, frame):
+        raise HardStop()
+
+    previous = signal.signal(signal.SIGALRM, hard_stop)
+    signal.setitimer(signal.ITIMER_REAL, max(PRUNE_BUDGET, 0) + HARD_STOP_SLACK)
+    try:
+        return prune_run(args)
+    except HardStop:
+        print("notes-task: prune exceeded its hard time limit in a blocking call; stopped (checkouts kept)", file=sys.stderr)
+        return 1
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def prune_run(args):
     global NOTES, PRUNE_DEADLINE
     if not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") != "1":
         print("notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)")
         return 0
     original = NOTES
     PRUNE_DEADLINE = time.monotonic() + PRUNE_BUDGET
+
     owned = strict_ownership()
     cutoff = time.time() - args.idle_hours * 3600
     verb = "would retire" if args.dry_run else "retired"
