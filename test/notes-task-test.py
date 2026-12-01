@@ -135,6 +135,8 @@ subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
         self.assertTrue(value["complete"])
         self.assertIn("pane", value["items"][0]["holds"])
         self.env["HC_TERMINAL_ID"] = ""
+        self.assertTrue(json.loads(self.tool("inventory").stdout)["complete"], "hc is asked without HC_TERMINAL_ID")
+        self.env["HC_BIN"] = str(self.root / "missing-hc")
         self.assertFalse(json.loads(self.tool("inventory", ok=False).stdout)["complete"])
 
     def test_pane_hold_sees_hc_foreground_cwd(self):
@@ -608,6 +610,32 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         for name in ("unpublished", "dirty", "live", "occupied"):
             self.assertTrue((self.wt_root / name).exists(), name)
             self.assertIn(f"docs/{name}", self.branches())
+
+    def test_prune_sees_hc_terminal_without_hc_terminal_id(self):
+        path = self.open_and_commit("blind")
+        self.tool("publish", "blind")
+        self.fake(Path(self.env["TMUX_BIN"]), "raise SystemExit(1)")
+        self.fake(Path(self.env["HC_BIN"]), """import json, sys
+if sys.argv[1] == "get":
+    print(json.dumps({"foreground": {"cwd": %r}}))
+else:
+    print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
+""" % (str(path) + "/sub"))
+        self.assertEqual(self.env["HC_TERMINAL_ID"], "")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertTrue(path.exists(), "a live hc agent inside the worktree must hold it")
+        self.assertIn("docs/blind", self.branches())
+
+    def test_prune_refuses_when_no_pane_source_answers(self):
+        path = self.open_and_commit("nodata")
+        self.tool("publish", "nodata")
+        self.fake(Path(self.env["TMUX_BIN"]), "raise SystemExit(1)")
+        self.env["HC_BIN"] = str(self.root / "missing-hc")
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no tmux or hc source answered", result.stderr)
+        self.assertTrue(path.exists())
+        self.assertIn("docs/nodata", self.branches())
 
     def test_prune_respects_idle_window(self):
         path = self.open_and_commit("t1")

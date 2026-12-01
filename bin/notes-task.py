@@ -270,14 +270,18 @@ def pane_paths(*, strict=False):
     """Working directories of live tmux panes and, under hc, live hc terminals.
 
     With `strict`, at least one source must answer; otherwise unreadable sources are empty.
+    Unreadable data is never "no live agent": callers that delete must pass strict.
     """
     paths, answered = [], False
-    tmux = subprocess.run([TMUX, "list-panes", "-a", "-F", "#{pane_current_path}"],
-                          text=True, capture_output=True, timeout=10)
-    if tmux.returncode == 0:
+    try:
+        tmux = subprocess.run([TMUX, "list-panes", "-a", "-F", "#{pane_current_path}"],
+                              text=True, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        tmux = None
+    if tmux is not None and tmux.returncode == 0:
         answered = True
         paths += [Path(p).resolve() for p in tmux.stdout.splitlines() if p]
-    if os.environ.get("HC_TERMINAL_ID"):
+    if True:  # always ask hc: HC_TERMINAL_ID is unset for agents outside an hc terminal
         try:
             hc = subprocess.run([HC, "ls", "--json"], text=True, capture_output=True, timeout=10)
             terminals = json.loads(hc.stdout)["terminals"] if hc.returncode == 0 else None
@@ -296,7 +300,7 @@ def pane_paths(*, strict=False):
                         pass
                 paths += [Path(c).resolve() for c in cwds if c]
     if strict and not answered:
-        raise SystemExit("notes-task: tmux pane inspection unavailable; refusing to park")
+        raise SystemExit("notes-task: tmux pane inspection unavailable; refusing to proceed (no tmux or hc source answered)")
     return paths
 
 
@@ -738,7 +742,7 @@ def cmd_prune(args):
     global NOTES
     original = NOTES
     claimed_paths, claimed_branches = live_claims()
-    panes = pane_paths()
+    panes = pane_paths(strict=True)
     cutoff = time.time() - args.idle_hours * 3600
     verb = "would remove" if args.dry_run else "removed"
     stats = {"worktrees_seen": 0, "worktrees": 0, "branches": 0, "orphans": 0, "failed": 0,
