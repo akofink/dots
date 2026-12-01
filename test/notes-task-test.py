@@ -447,7 +447,7 @@ else:
         evidence.parent.mkdir()
         evidence.write_text("keep in place")
         preview = self.tool("prune", "--dry-run", "--idle-hours", "0")
-        self.assertIn("would remove worktree held", preview.stdout)
+        self.assertIn("would retire worktree held", preview.stdout)
         before = self.git_metadata()
         for value in (None, "true"):
             if value is not None:
@@ -617,7 +617,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         (path / "tmp" / "shot.png").write_text("evidence")
         self.tool("prune", "--idle-hours", "0")
         self.assertFalse(path.exists())
-        self.assertNotIn("docs/t1", self.branches())
+        self.assertIn("docs/t1", self.branches())
         self.assertEqual(next((self.notes / "tmp" / "t1").glob("*/tmp/shot.png")).read_text(), "evidence")
 
     def test_prune_keeps_unpublished_dirty_live_and_occupied_worktrees(self):
@@ -705,10 +705,10 @@ else:
         self.assertIn("recent", holds["newer"])
         self.assertNotIn("recent", holds["older"])
         preview = self.tool("prune", "--dry-run").stdout
-        self.assertIn("would remove worktree older", preview)
-        self.assertNotIn("would remove worktree newer", preview)
+        self.assertIn("would retire worktree older", preview)
+        self.assertNotIn("would retire worktree newer", preview)
         override = self.tool("prune", "--dry-run", "--idle-hours", "2").stdout
-        self.assertNotIn("would remove worktree older", override)
+        self.assertNotIn("would retire worktree older", override)
         self.tool("park", "older", "--reason", "test", "--dry-run")
         held = self.tool("park", "older", "--reason", "test", "--dry-run", "--idle-hours", "2", ok=False)
         self.assertIn("recently active", held.stderr)
@@ -734,14 +734,15 @@ else:
         self.assertEqual(self.git(path, "show", "HEAD:resolution"), "merge-only")
         self.assertEqual(self.git(path, "rev-parse", "HEAD"), merge)
 
-    def test_prune_deletes_rebased_but_published_branch(self):
+    def test_prune_recognizes_rebased_patch_and_preserves_original_branch(self):
         path = self.open_and_commit("t1")
         # Simulate the old flow: the same patch lands upstream under a different commit.
         self.git(self.notes, "cherry-pick", "docs/t1")
         self.git(self.notes, "push", "--quiet")
-        self.git(self.notes, "worktree", "remove", str(path))
+        before = self.git(path, "rev-parse", "HEAD")
         self.tool("prune", "--idle-hours", "0")
-        self.assertNotIn("docs/t1", self.branches())
+        self.assertFalse(path.exists())
+        self.assertEqual(self.git(self.notes, "rev-parse", "docs/t1"), before)
 
     def test_fresh_removal_checks_hold_changed_checkout(self):
         from unittest.mock import patch
@@ -777,79 +778,33 @@ else:
                 module.remove_checkout(candidate, float("inf"))
             self.assertTrue(path.exists())
 
-    def test_branch_delete_rejects_tip_move_after_recheck(self):
-        from unittest.mock import patch
-
-        path = self.open_and_commit("moved-tip")
-        self.tool("publish", "moved-tip")
+    def test_extra_branch_can_be_checked_out_during_retirement(self):
+        path = Path(self.tool("open", "extra").stdout.strip())
         tip = self.git(path, "rev-parse", "HEAD")
-        old = self.git(path, "rev-parse", "HEAD^")
         self.git(self.notes, "worktree", "remove", str(path))
-        module = self.load_module()
-        module.NOTES = self.notes
-        candidate = module.RemovalCandidate("branch", branch="docs/moved-tip", tip=tip)
-        empty = module.Ownership(set(), set(), set(), set(), [])
-        git = module.git
-
-        def move_before_delete(*args, **kwargs):
-            if args[:2] == ("update-ref", "-d"):
-                self.git(self.notes, "update-ref", "refs/heads/docs/moved-tip", old, tip)
-            return git(*args, **kwargs)
-
-        with patch.object(module, "strict_ownership", return_value=empty), patch.object(module, "git", move_before_delete):
-            with self.assertRaisesRegex(SystemExit, "update-ref -d"):
-                module.delete_branch(candidate, float("inf"))
-        self.assertEqual(self.git(self.notes, "rev-parse", "docs/moved-tip"), old)
+        other = self.root / "other"
+        self.tool("open", "retire-me")
+        self.wrap_retirement(f"""    import subprocess
+    subprocess.run(["git", "-C", {str(self.notes)!r}, "worktree", "add", {str(other)!r}, "docs/extra"], check=True)""")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertEqual(self.git(other, "symbolic-ref", "HEAD"), "refs/heads/docs/extra")
+        self.assertEqual(self.git(other, "rev-parse", "HEAD"), tip)
+        self.assertEqual(self.git(other, "show", ":README.md"), "notes")
 
     def test_symbolic_task_branch_is_held_and_never_deletes_its_target(self):
-        from unittest.mock import patch
-
         ref = "refs/heads/docs/alias"
-        target = "refs/heads/main"
-        tip = self.git(self.notes, "rev-parse", target)
-        self.git(self.notes, "symbolic-ref", ref, target)
-        module = self.load_module()
-        module.NOTES = self.notes
-        candidate = module.RemovalCandidate("branch", branch="docs/alias", tip=tip)
-        empty = module.Ownership(set(), set(), set(), set(), [])
+        tip = self.git(self.notes, "rev-parse", "main")
+        self.git(self.notes, "symbolic-ref", ref, "refs/heads/main")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertEqual(self.git(self.notes, "symbolic-ref", ref), "refs/heads/main")
+        self.assertEqual(self.git(self.notes, "rev-parse", ref), tip)
 
-        with patch.object(module, "strict_ownership", return_value=empty):
-            with self.assertRaisesRegex(SystemExit, "symbolic ref"):
-                module.delete_branch(candidate, float("inf"))
-            self.assertEqual(self.git(self.notes, "symbolic-ref", ref), target)
-            self.git(self.notes, "symbolic-ref", "--delete", ref)
-            self.git(self.notes, "update-ref", ref, tip)
-            git = module.git
-
-            def alias_before_delete(*args, **kwargs):
-                if args[:2] == ("update-ref", "-d"):
-                    self.git(self.notes, "symbolic-ref", ref, target)
-                return git(*args, **kwargs)
-
-            with patch.object(module, "git", alias_before_delete):
-                # Git versions can delete the alias or reject its changed type.
-                try:
-                    module.delete_branch(candidate, float("inf"))
-                except SystemExit as error:
-                    self.assertIn("update-ref -d", str(error))
-            self.assertEqual(self.git(self.notes, "rev-parse", target), tip)
-
-    def test_destructive_calls_are_confined_to_removal_functions(self):
+    def test_no_destructive_checkout_or_ref_cleanup(self):
         import ast
-
-        tree = ast.parse(TOOL.read_text())
-        calls = {}
-        for function in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
-            source = ast.unparse(function)
-            self.assertNotIn("'worktree', 'prune'", source)
-            self.assertNotIn("'branch', '-D'", source)
-            self.assertNotIn("'branch', '-d'", source)
-            for operation in ("shutil.rmtree(", "'worktree', 'remove'", "'update-ref', '-d'"):
-                if operation in source:
-                    calls.setdefault(operation, []).append(function.name)
-        self.assertEqual(calls, {"shutil.rmtree(": ["finish_removal"],
-                                 "'worktree', 'remove'": ["remove_checkout"],
-                                 "'update-ref', '-d'": ["delete_branch"]})
+        source = ast.unparse(ast.parse(TOOL.read_text()))
+        for operation in ("shutil.rmtree(", "'branch', '-D'", "'branch', '-d'", "'worktree', 'prune'",
+                          "'worktree', 'remove'", "'update-ref', '-d'"):
+            self.assertNotIn(operation, source)
 
     def git_metadata(self):
         snapshot = {}
@@ -898,9 +853,10 @@ else:
                             self.git(self.operator_notes, "rev-parse", "origin/main"))
         before = self.git_metadata()
         out = self.prune_all("--dry-run", "--idle-hours", "0").stdout
-        self.assertIn("would remove worktree t1", out)
-        self.assertIn("would delete branch docs/extra", out)
-        self.assertIn("would remove orphan safe-leftovers", out)
+        self.assertIn("would retire worktree t1", out)
+        self.assertNotIn("delete branch docs/extra", out)
+        self.assertIn("docs/extra", self.branches())
+        self.assertIn("would retire orphan safe-leftovers", out)
         self.assertIn("origin/main as of last fetch", out)
         self.assertEqual(self.git_metadata(), before)
         self.assertTrue(admin.is_dir())
@@ -1065,92 +1021,57 @@ else:
         self.assertIn("refusing to overwrite", result.stderr)
         self.assertTrue(path.exists())
 
-    def partial_removal(self, leftover, only=""):
-        """Make `git worktree remove` behave like the macOS .DS_Store race: remove, leave files, fail."""
+    def wrap_retirement(self, body):
         real = shutil.which("git")
         wrap = self.root / "gitwrap"
         wrap.mkdir()
-        self.fake(wrap / "git", f"""
-import os, sys, subprocess
+        self.fake(wrap / "git", f"""import os, sys
+from pathlib import Path
 args = sys.argv[1:]
-if "worktree" in args and "remove" in args and args[-1].endswith({only!r}):
-    path = args[-1]
-    subprocess.check_call([{real!r}, *args])
-    os.makedirs(os.path.join(path, "sub"), exist_ok=True)
-    open(os.path.join(path, ".DS_Store"), "w").write("cruft")
-    open(os.path.join(path, "sub", ".DS_Store"), "w").write("cruft")
-    for rel, text in {leftover!r}.items():
-        open(os.path.join(path, rel), "w").write(text)
-    sys.exit(1)
+if "worktree" in args and "move" in args:
+    path = Path(args[-2])
+{body}
 os.execv({real!r}, [{real!r}, *args])
 """)
         self.env["PATH"] = f"{wrap}{os.pathsep}{self.env['PATH']}"
 
-    def test_partial_removal_holds_when_owner_appears(self):
-        path = self.open_and_commit("raced")
-        self.tool("publish", "raced")
-        self.partial_removal({})
-        wrapper = self.root / "gitwrap" / "git"
-        before = "    sys.exit(1)"
-        write = f"    open({str(self.tasks)!r}, 'w').write({json.dumps({'tasks': [{'id': 'raced', 'status': 'active'}]})!r})"
-        wrapper.write_text(wrapper.read_text().replace(before, write + "\n" + before))
-        result = self.tool("prune", "--idle-hours", "0", ok=False)
-        self.assertIn("owned by a live task", result.stderr)
-        self.assertTrue((path / ".DS_Store").exists())
-        self.assertIn("docs/raced", self.branches())
+    def test_late_write_and_index_survive_retirement_and_reopen(self):
+        path = self.open_and_commit("late")
+        self.tool("publish", "late")
+        tip = self.git(path, "rev-parse", "HEAD")
+        self.wrap_retirement("""    import subprocess
+    (path / "tmp").mkdir()
+    (path / "tmp/event").write_bytes(b"late event")
+    (path / "README.md").write_bytes(b"staged")
+    subprocess.run(["git", "-C", str(path), "add", "README.md"], check=True)
+    (path / "README.md").write_bytes(b"working")""")
+        self.prune_all("--idle-hours", "0")
+        saved, = (self.wt_root / ".notes-task-retired").glob("*/late")
+        self.assertEqual((saved / "tmp/event").read_bytes(), b"late event")
+        self.assertEqual(self.git(saved, "show", ":README.md"), "staged")
+        self.assertEqual(self.git(saved, "rev-parse", "HEAD"), tip)
+        self.env["PATH"] = os.environ["PATH"]
+        self.tool("open", "late")
+        self.assertEqual((path / "README.md").read_bytes(), b"working")
+        self.assertEqual(self.git(path, "show", ":README.md"), "staged")
 
-    def test_partial_removal_holds_content_written_during_final_recheck(self):
+    def test_late_orphan_writer_survives_rename(self):
         from unittest.mock import patch
-
-        path = self.open_and_commit("late-write")
-        tip = self.git(path, "rev-parse", "HEAD")
-        self.git(self.notes, "worktree", "remove", str(path))
-        self.orphan(path.name, {"late-write.md": "note\n"})
-        leftover = path / "late-write.md"
+        path = self.orphan("late-orphan", {"README.md": "notes\n"})
         module = self.load_module()
-        module.NOTES = self.notes
-        candidate = module.RemovalCandidate("park", path, "docs/late-write", tip)
-        expected = {"late-write.md": module.blob_id(leftover)}
+        module.NOTES, module.AGENT_NOTES, module.ROOT = self.notes, self.operator_notes, self.wt_root
+        original = Path.rename
+
+        def write_then_rename(source, dest):
+            (source / "late").write_bytes(b"last write")
+            return original(source, dest)
+
         empty = module.Ownership(set(), set(), set(), set(), [])
-        snapshots = 0
-
-        def ownership():
-            nonlocal snapshots
-            snapshots += 1
-            if snapshots == 2:
-                leftover.write_text("late edit")
-            return empty
-
-        with patch.object(module, "strict_ownership", side_effect=ownership):
-            with self.assertRaisesRegex(SystemExit, "differs from"):
-                module.finish_removal(candidate, float("inf"),
-                                      lambda rel, blob: blob == expected.get(rel), tip)
-        self.assertEqual(leftover.read_text(), "late edit")
-
-    def test_prune_finishes_partial_removal_of_committed_content(self):
-        path = self.open_and_commit("r1", text="committed\n")
-        self.tool("publish", "r1")
-        self.partial_removal({"r1.md": "committed\n"})
-        self.tool("prune", "--idle-hours", "0")
-        self.assertFalse(path.exists())
-        self.assertNotIn("docs/r1", self.branches())
-
-    def test_partial_removal_with_divergent_leftover_is_preserved(self):
-        path = self.open_and_commit("r2", text="committed\n")
-        tip = self.git(path, "rev-parse", "HEAD")
-        self.partial_removal({"r2.md": "different\n"})
-        result = self.park("r2", ok=False)
-        self.assertIn("differs from", result.stderr)
-        self.assertEqual((path / "r2.md").read_text(), "different\n")
-        self.assertEqual(self.git(self.notes, "rev-parse", "refs/notes-task/parked/r2"), tip)
-        self.assertIn("docs/r2", self.branches())
-
-    def test_park_finishes_partial_removal(self):
-        path = self.open_and_commit("r3", text="committed\n")
-        self.partial_removal({"r3.md": "committed\n"})
-        self.park("r3")
-        self.assertFalse(path.exists())
-        self.assertIn("docs/r3", self.branches())
+        with patch.object(module, "strict_ownership", return_value=empty), patch.object(Path, "rename", write_then_rename):
+            module.remove_checkout(module.RemovalCandidate("orphan", path), float("inf"))
+        saved, = (self.wt_root / ".notes-task-retired").glob("*/late-orphan")
+        self.assertEqual((saved / "late").read_bytes(), b"last write")
+        self.assertEqual((saved / "README.md").read_bytes(), b"notes\n")
 
     def orphan(self, name, files):
         """An unregistered leftover whose .git pointer names a removed admin directory."""
@@ -1172,7 +1093,7 @@ os.execv({real!r}, [{real!r}, *args])
         claimed = self.orphan("live-orphan", {"README.md": "notes\n"})
         self.tasks.write_text(json.dumps({"tasks": [{"id": "live-orphan", "status": "active"}]}))
         dry = self.tool("prune", "--dry-run", "--idle-hours", "0", ok=False)
-        self.assertIn("would remove orphan old-race", dry.stdout)
+        self.assertIn("would retire orphan old-race", dry.stdout)
         self.assertTrue(swept.exists())
         inventory = {i["task_id"]: i["holds"] for i in json.loads(self.tool("inventory", "--idle-hours", "0").stdout)["items"]}
         self.assertEqual(inventory["old-race"], ["orphan"])
@@ -1192,14 +1113,14 @@ os.execv({real!r}, [{real!r}, *args])
         self.tool("publish", "f1")
         later = self.open_and_commit("f2", text="later\n")
         self.tool("publish", "f2")
-        self.partial_removal({"f1.md": "diverged\n"}, only="/f1")
+        self.wrap_retirement("""    if path.name == "f1":\n        (path / "f1.md").write_bytes(b"diverged\\n")\n        sys.exit(1)""")
         result = self.tool("prune", "--idle-hours", "0", ok=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn("keep f1:", result.stderr)
         self.assertEqual((kept / "f1.md").read_text(), "diverged\n")
         self.assertIn("docs/f1", self.branches())
         self.assertFalse(later.exists())
-        self.assertNotIn("docs/f2", self.branches())
+        self.assertIn("docs/f2", self.branches())
 
     def prune_all(self, *args, ok=True, env=None):
         """Prune as syncdots does for the operator checkout: NOTES_REPO is the operator clone."""
@@ -1229,23 +1150,23 @@ os.execv({real!r}, [{real!r}, *args])
         result = self.prune_all("--idle-hours", "0")
         self.assertFalse(agent.exists())
         self.assertFalse(legacy.exists())
-        self.assertIn("scanned 2 repositories (operator-notes, agent-notes), 2 task worktrees: removed 2 worktrees",
+        self.assertIn("scanned 2 repositories (operator-notes, agent-notes), 2 task worktrees: retired 2 worktrees",
                       result.stdout)
-        self.assertEqual(self.git(self.notes, "for-each-ref", "refs/heads/docs/"), "")
-        self.assertEqual(self.git(self.operator_notes, "for-each-ref", "refs/heads/docs/"), "")
+        self.assertEqual(self.git(self.notes, "rev-parse", "docs/agent-task"), self.git(self.notes, "rev-parse", "main"))
+        self.assertEqual(self.git(self.operator_notes, "rev-parse", "docs/legacy-task"), self.git(self.operator_notes, "rev-parse", "main"))
 
     def test_prune_summarizes_even_when_nothing_is_removed(self):
         empty = self.prune_all()
-        self.assertIn("scanned 2 repositories (operator-notes, agent-notes), 0 task worktrees: removed 0 worktrees, "
-                      "0 extra branches, 0 orphans; kept 0; 0 failed", empty.stdout)
+        self.assertIn("scanned 2 repositories (operator-notes, agent-notes), 0 task worktrees: retired 0 worktrees, "
+                      "0 orphans; kept 0; 0 failed", empty.stdout)
         path = self.open_and_commit("recent")
         self.tool("publish", "recent")
         kept = self.prune_all()
         self.assertTrue(path.exists())
-        self.assertIn("removed 0 worktrees", kept.stdout)
+        self.assertIn("retired 0 worktrees", kept.stdout)
         self.assertIn("kept 1 (recently active: 1)", kept.stdout)
         dry = self.prune_all("--idle-hours", "0", "--dry-run")
-        self.assertIn("would remove 1 worktree", dry.stdout)
+        self.assertIn("would retire 1 worktree", dry.stdout)
         self.assertIn("dry run: nothing changed", dry.stdout)
         self.assertTrue(path.exists())
 
@@ -1279,7 +1200,7 @@ os.execv({real!r}, [{real!r}, *args])
         self.assertTrue(path.exists(), "the idle window still protects a fresh never-begun worktree")
         self.prune_all("--idle-hours", "0")
         self.assertFalse(path.exists())
-        self.assertNotIn("docs/nb1", self.branches())
+        self.assertIn("docs/nb1", self.branches())
         # The akagent task is left as it was; prune never archives it.
         self.assertEqual(json.loads(self.tasks.read_text())["tasks"][0]["status"], "created")
 
