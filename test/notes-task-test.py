@@ -841,6 +841,7 @@ else:
         calls = {}
         for function in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
             source = ast.unparse(function)
+            self.assertNotIn("'worktree', 'prune'", source)
             self.assertNotIn("'branch', '-D'", source)
             self.assertNotIn("'branch', '-d'", source)
             for operation in ("shutil.rmtree(", "'worktree', 'remove'", "'update-ref', '-d'"):
@@ -856,6 +857,24 @@ else:
             for path in (clone / ".git").rglob("*"):
                 snapshot[path] = (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
         return snapshot
+
+    def test_offline_checkout_keeps_its_registered_index(self):
+        path = Path(self.tool("open", "offline").stdout.strip())
+        (path / "README.md").write_text("staged only")
+        self.git(path, "add", "README.md")
+        (path / "README.md").write_text("working only")
+        admin = Path(self.git(path, "rev-parse", "--absolute-git-dir"))
+        index = (admin / "index").read_bytes()
+        tip = self.git(path, "rev-parse", "HEAD")
+        self.begin_state("offline", "active")
+        path.rename(self.root / "offline-volume")
+        os.utime(admin / "gitdir", (1, 1))
+        self.prune_all("--idle-hours", "0")
+        self.assertEqual((admin / "index").read_bytes(), index)
+        (self.root / "offline-volume").rename(path)
+        self.assertEqual(self.git(path, "show", ":README.md"), "staged only")
+        self.assertEqual((path / "README.md").read_text(), "working only")
+        self.assertEqual(self.git(path, "rev-parse", "HEAD"), tip)
 
     def test_prune_dry_run_changes_nothing(self):
         path = self.open_and_commit("t1")

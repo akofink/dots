@@ -1012,13 +1012,11 @@ def cmd_prune(args):
              "kept": collections.Counter()}
     repos = configured_repos()
     failed = False
-    scanned = []
     try:
         for repo in repos:
             NOTES = repo
             try:
                 failed |= prune_repo(args, owned, cutoff, stats)
-                scanned.append(repo)
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
                 stats["failed"] += 1
@@ -1046,14 +1044,6 @@ def cmd_prune(args):
             failed = True
             continue
         stats["orphans"] += 1
-    if not args.dry_run and not over_budget():
-        for repo in scanned:
-            try:
-                git("worktree", "prune", cwd=repo)
-            except SystemExit as error:
-                print(f"notes-task: skipped registration cleanup in {repo.name}: {error}", file=sys.stderr)
-                stats["failed"] += 1
-                failed = True
     kept = sum(stats["kept"].values())
     reasons = ", ".join(f"{reason}: {count}" for reason, count in sorted(stats["kept"].items()))
     print(f"notes-task: prune scanned {len(repos)} {'repository' if len(repos) == 1 else 'repositories'} "
