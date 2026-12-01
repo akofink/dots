@@ -1084,6 +1084,22 @@ os.execv({real!r}, [{real!r}, *args])
             (path / rel).write_text(text)
         return path
 
+    def test_prune_keeps_foreign_relative_gitdir_and_unfamiliar_pointers(self):
+        self.open_and_commit("o1", text="published\n")
+        self.tool("publish", "o1")
+        third = self.root / "third"
+        subprocess.run(["git", "clone", "-q", str(self.notes), str(third)], check=True)
+        foreign = self.wt_root / "foreign"
+        subprocess.run(["git", "-C", str(third), "worktree", "add", "-q", "--relative-paths", "-b", "other",
+                        str(foreign), "origin/main"], check=True)
+        self.assertFalse(Path((foreign / ".git").read_text().split(":", 1)[1].strip()).is_absolute())
+        odd = self.orphan("odd-pointer", {"README.md": "notes\n"})
+        (odd / ".git").write_text("unreadable pointer\n")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertEqual(subprocess.run(["git", "-C", str(foreign), "status", "--short"], capture_output=True).returncode, 0)
+        self.assertTrue((foreign / "README.md").exists() or any(foreign.iterdir()))
+        self.assertTrue(odd.exists())
+
     def test_prune_sweeps_published_orphans_and_reports_unique_ones(self):
         self.open_and_commit("o1", text="published\n")
         self.tool("publish", "o1")

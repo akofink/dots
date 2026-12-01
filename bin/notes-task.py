@@ -831,8 +831,13 @@ def orphans():
         if pointer.is_dir() or pointer.is_symlink():
             continue  # a standalone repository, not a worktree leftover
         if pointer.is_file():
-            target = pointer.read_text(errors="replace").strip().removeprefix("gitdir:").strip()
-            if target and Path(target).exists():
+            text = pointer.read_text(errors="replace").strip()
+            if not text.startswith("gitdir:"):
+                continue  # unfamiliar pointer: no positive evidence of an abandoned checkout
+            target = Path(text.removeprefix("gitdir:").strip())
+            if not target.is_absolute():
+                target = path / target  # Git may write a relative pointer
+            if target.exists():
                 continue  # registered by a clone this tool does not manage
         found.append(path.resolve())
     return found
