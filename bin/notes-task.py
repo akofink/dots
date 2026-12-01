@@ -291,13 +291,16 @@ def live_claims(*, unbegun=None, deadline=None):
     have claimed are added to `unbegun` (when given) so inventory can report them.
     """
     paths, branches = set(), set()
-    listing = akagent_json("task", "list", deadline=deadline)
+    listing = akagent_json("task", "list", "--all", deadline=deadline)
     if listing is None:
         raise SystemExit("notes-task: akagent task list unavailable; refusing to proceed without ownership data")
     tasks = listing.get("tasks") if isinstance(listing, dict) else None
     if not isinstance(tasks, list):
         raise SystemExit("notes-task: akagent task list has no tasks array; refusing to proceed without ownership data")
     for task in tasks:
+        if not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]:
+            raise SystemExit("notes-task: akagent task list has a malformed record; refusing to proceed without ownership data")
+        # Lifecycle status decides liveness; a deferred disposition does not release resources.
         if task.get("status") not in LIVE_TASK:
             continue
         detail = akagent_json("task", "inspect", task["id"], deadline=deadline)
@@ -309,7 +312,10 @@ def live_claims(*, unbegun=None, deadline=None):
             claim_paths, claim_branches = paths, branches
         claim_paths.add(str(ROOT / task["id"]))
         claim_branches.add(f"docs/{task['id']}")
-        for resource in detail.get("resources") or []:
+        resources = detail.get("resources") or []
+        if not isinstance(resources, list) or not all(isinstance(r, dict) for r in resources):
+            raise SystemExit(f"notes-task: live task {task['id']} has malformed resources; refusing to proceed")
+        for resource in resources:
             if resource.get("repository") != "notes":
                 continue
             if resource.get("worktree_path"):
@@ -355,11 +361,14 @@ def pane_paths(*, deadline=None):
                 # `hc ls` reports only the launch folder; the live folder is foreground.cwd.
                 cwds = [t.get("cwd")]
                 if t.get("address"):
+                    # An unreadable live cwd is incomplete coverage, never "outside the checkout".
                     try:
                         got = subprocess.run([HC, "get", t["address"]], text=True, capture_output=True, timeout=ownership_timeout(deadline, 10))
+                        if got.returncode != 0:
+                            raise ValueError("hc get failed")
                         cwds.append((json.loads(got.stdout).get("foreground") or {}).get("cwd"))
                     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-                        pass
+                        raise SystemExit(f"notes-task: hc terminal {t['address']} working directory unreadable; refusing to proceed")
                 paths += [Path(c).resolve() for c in cwds if c]
     if not answered:
         raise SystemExit("notes-task: tmux pane inspection unavailable; refusing to proceed (no tmux or hc source answered)")

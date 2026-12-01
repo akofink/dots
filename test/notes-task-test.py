@@ -1307,6 +1307,44 @@ os.execv({real!r}, [{real!r}, *args])
             self.assertIn("docs/blind", self.branches(), name)
         akagent.write_text(original)
 
+    def test_prune_keeps_live_tasks_with_deferred_disposition_and_rejects_bad_records(self):
+        path = self.open_and_commit("deferred")
+        self.tool("publish", "deferred")
+        akagent = Path(self.env["AKAGENT_BIN"])
+        original = akagent.read_text()
+        self.fake(akagent, f"""import json, sys
+task = {{"id": "independent", "status": "active", "disposition": "deferred",
+        "resources": [{{"repository": "notes", "branch": "docs/deferred", "worktree_path": {str(path)!r}}}]}}
+if sys.argv[1:3] == ["task", "list"]:
+    # Like the real akagent, the default view hides deferred tasks.
+    print(json.dumps({{"tasks": [task] if "--all" in sys.argv else []}}))
+else:
+    print(json.dumps({{"task": task, "resources": task["resources"]}}))
+""")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertTrue(path.exists(), "a live task with a deferred disposition still owns its checkout")
+        self.assertIn("docs/deferred", self.branches())
+        self.fake(akagent, 'import json\nprint(json.dumps({"tasks": [{"status": "stopped"}]}))\n')
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertIn("malformed record", result.stderr)
+        self.assertTrue(path.exists())
+        akagent.write_text(original)
+
+    def test_prune_holds_when_hc_terminal_cwd_is_unreadable(self):
+        path = self.open_and_commit("cwdgone")
+        self.tool("publish", "cwdgone")
+        self.fake(Path(self.env["TMUX_BIN"]), "raise SystemExit(1)")
+        self.fake(Path(self.env["HC_BIN"]), """import json, sys
+if sys.argv[1] == "get":
+    sys.exit(1)
+print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
+""")
+        result = self.tool("prune", "--idle-hours", "0", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("working directory unreadable", result.stderr)
+        self.assertTrue(path.exists())
+        self.assertIn("docs/cwdgone", self.branches())
+
     def test_prune_keeps_every_notes_resource_of_a_live_task(self):
         old = self.open_and_commit("old-res")
         self.tool("publish", "old-res")
