@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -1682,19 +1684,85 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         item, = json.loads(self.tool("inventory", "--idle-hours", "0").stdout)["items"]
         self.assertIn("locked", item["holds"])
 
-    def test_archive_rejects_special_files_and_checks_size_before_hashing(self):
+    def bind(self, path, kind=socket.SOCK_STREAM, *, listen=False):
+        """A Unix socket at `path`; closed (dead, file left behind) unless `listen`."""
+        server = socket.socket(socket.AF_UNIX, kind)
+        self.addCleanup(server.close)
+        previous = os.getcwd()
+        try:
+            os.chdir(path.parent)  # stay within the AF_UNIX path length limit
+            server.bind(path.name)
+        finally:
+            os.chdir(previous)
+        if not listen:
+            server.close()
+        elif kind == socket.SOCK_STREAM:
+            server.listen()
+
+    def published_with_specials(self, name):
+        path = self.open_and_commit(name)
+        self.tool("publish", name)
+        (path / "tmp" / "deep").mkdir(parents=True)
+        (path / "tmp" / "keep.txt").write_text("evidence")
+        os.mkfifo(path / "tmp" / "deep" / "pipe")
+        self.bind(path / "tmp" / "deep" / "dead.sock")
+        return path
+
+    def test_prune_records_and_skips_fifos_and_dead_sockets(self):
+        path = self.published_with_specials("special")
+        result = self.tool("prune", "--idle-hours", "0")
+        self.assertFalse(path.exists(), result.stdout + result.stderr)
+        self.assertIn("retire worktree special", result.stdout)
+        archives = self.notes / "tmp" / "special"
+        record, = archives.glob("*.skipped.txt")
+        self.assertEqual(record.read_text(), "socket\ttmp/deep/dead.sock\nfifo\ttmp/deep/pipe\n")
+        copy = archives / record.name.removesuffix(".skipped.txt")
+        self.assertEqual((copy / "tmp" / "keep.txt").read_text(), "evidence")
+        self.assertEqual(os.listdir(copy / "tmp" / "deep"), [])
+        retired, = self.wt_root.glob(".notes-task-retired/*/special")
+        self.assertTrue((retired / "tmp" / "deep" / "pipe").is_fifo())
+        self.assertTrue((retired / "tmp" / "deep" / "dead.sock").is_socket())
+
+    def test_prune_keeps_sockets_that_may_be_live(self):
+        for name, kind in (("listening", socket.SOCK_STREAM), ("datagram", socket.SOCK_DGRAM)):
+            path = self.published_with_specials(name)
+            self.bind(path / "tmp" / "live.sock", kind, listen=True)
+            result = self.tool("prune", "--idle-hours", "0", ok=False)
+            self.assertTrue((path / "tmp" / "live.sock").is_socket(), result.stdout + result.stderr)
+            self.assertIn("may be live", result.stderr)
+            self.assertNotIn(f"retire worktree {name}", result.stdout)
+
+    def test_skipping_special_files_keeps_ownership_pane_and_recent_holds(self):
+        path = self.published_with_specials("gated")
+        self.assertIn("recently active", self.tool("prune", "--verbose").stdout)
+        self.tasks.write_text(json.dumps({"tasks": [{"id": "gated", "status": "active"}]}))
+        self.assertIn("owned by a live task", self.tool("prune", "--idle-hours", "0", "--verbose").stdout)
+        self.tasks.write_text(json.dumps({"tasks": []}))
+        self.panes.write_text(str(path / "tmp") + "\n")
+        self.assertIn("a tmux pane is inside it", self.tool("prune", "--idle-hours", "0", "--verbose").stdout)
+        self.assertTrue(path.exists())
+        self.assertFalse((self.notes / "tmp" / "gated").exists())
+
+    def test_archive_rejects_other_special_files_and_checks_size_before_hashing(self):
         from unittest.mock import patch
 
-        path = self.open_and_commit("special")
+        path = self.open_and_commit("device")
         (path / "tmp").mkdir()
-        os.mkfifo(path / "tmp" / "pipe")
+        (path / "tmp" / "device").write_text("")
         module = self.load_module()
         module.NOTES = self.notes
-        with self.assertRaisesRegex(SystemExit, "special file"):
-            module.archive_plan(path)
-        result = self.tool("prune", "--idle-hours", "0", ok=False)
-        self.assertTrue(path.exists(), result.stdout + result.stderr)
-        os.unlink(path / "tmp" / "pipe")
+        real = Path.lstat
+        for mode in (stat.S_IFCHR, stat.S_IFBLK):  # creating real device nodes needs root
+
+            def fake(target, mode=mode):
+                result = real(target)
+                if target.name != "device" or target.parent.name != "tmp":
+                    return result
+                return os.stat_result((mode | 0o600, *result[1:10]))
+
+            with patch.object(Path, "lstat", fake), self.assertRaisesRegex(SystemExit, "is a special file"):
+                module.archive_plan(path)
+        (path / "tmp" / "device").unlink()
         (path / "tmp" / "big.bin").write_bytes(b"x" * 64)
         module.ARCHIVE_MAX_BYTES = 10
         with patch.object(module, "blob_id", side_effect=AssertionError("hashed before the cap")):

@@ -27,6 +27,9 @@ inventory does) unless NOTES_TASK_PRUNE_REPOS=agent limits it to the agent clone
 (orphan retirement is then skipped) and always prints a one-line summary, even when nothing changed.
 Ignored files (task tmp/
 evidence) are copied to the canonical checkout's tmp/<worktree-name>/<stamp>-<n>/ and verified first.
+FIFOs and dead sockets there are not copied but listed in <stamp>-<n>.skipped.txt (they stay in the
+recovery checkout); a socket that accepts connections, or cannot be proven dead, and any other
+special file keep the checkout.
 The recovery checkout under .notes-task-retired retains the branch and Git index.
 Prune also retires orphans: unregistered directories under the worktree root
 (typically left when macOS recreated .DS_Store during an earlier removal) whose
@@ -48,6 +51,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -710,11 +714,13 @@ ARCHIVE_MAX_BYTES = int(os.environ.get("NOTES_TASK_ARCHIVE_MAX_BYTES", str(1 << 
 
 
 def archive_manifest(root, rel, budget=None):
-    """{relative path: ("file", size, blob) | ("link", target) | ("dir",)} for one ignored entry, without following links.
+    """{relative path: ("file", size, blob) | ("link", target) | ("dir",) | ("socket",) | ("fifo",)}
+    for one ignored entry, without following links.
 
-    Entries are classified with lstat before any open: special files (FIFO, socket, device)
-    refuse the archive, and `budget` (a one-item list of remaining bytes) is charged from
-    sizes before any content is hashed.
+    Entries are classified with lstat before any open. FIFOs and sockets nobody accepts on are
+    recorded but never opened or copied; a socket that may be live, and any other special file,
+    refuses the archive. `budget` (a one-item list of remaining bytes) is charged from sizes
+    before any content is hashed.
     """
     found = {}
     stack = [rel]
@@ -739,9 +745,37 @@ def archive_manifest(root, rel, budget=None):
                 if budget[0] < 0:
                     raise SystemExit(f"notes-task: ignored files exceed the {ARCHIVE_MAX_BYTES} byte archive cap; keeping the checkout")
             found[key] = ("file", size, blob_id(root / key))
+        elif stat.S_ISFIFO(mode):
+            found[key] = ("fifo",)
+        elif stat.S_ISSOCK(mode):
+            if socket_may_be_live(root / key):
+                raise SystemExit(f"notes-task: ignored path {key} is a socket that may be live; keeping the checkout")
+            found[key] = ("socket",)
         else:
             raise SystemExit(f"notes-task: ignored path {key} is a special file; keeping the checkout")
     return found
+
+
+SKIPPED_KINDS = {"fifo", "socket"}
+
+
+def socket_may_be_live(path):
+    """False only when a connect proves nothing accepts on `path`; every other outcome holds."""
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    previous = os.open(".", os.O_RDONLY)
+    try:
+        probe.settimeout(1)
+        os.chdir(path.parent)  # a relative name stays within the AF_UNIX path length limit
+        probe.connect(path.name)
+    except ConnectionRefusedError:
+        return False
+    except OSError:
+        return True
+    finally:
+        os.fchdir(previous)
+        os.close(previous)
+        probe.close()
+    return True
 
 
 def ignored_paths(path):
@@ -778,21 +812,37 @@ def archive_ignored(path):
             continue
     else:
         raise SystemExit(f"notes-task: no unused archive directory under {parent}; keeping the checkout")
+    skipped = {rel: item[0] for rel, item in expected.items() if item[0] in SKIPPED_KINDS}
+    special = {str(path / rel) for rel in skipped}
+
+    def skip_special(directory, names):
+        return {name for name in names if os.path.join(directory, name) in special}
+
     for rel in ignored:
+        if rel in skipped:
+            continue
         source, target = path / rel, dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             if expected[rel][0] == "dir":
-                shutil.copytree(source, target, symlinks=True)
+                shutil.copytree(source, target, symlinks=True, ignore=skip_special)
             else:
                 shutil.copy2(source, target, follow_symlinks=False)
         except (OSError, shutil.Error) as error:
             raise SystemExit(f"notes-task: could not archive {rel} to {dest}: {error}; keeping the checkout")
     actual = {}
     for rel in ignored:
-        actual.update(archive_manifest(dest, rel))
-    if actual != expected or archive_plan(path) != (ignored, expected):
+        if rel not in skipped:
+            actual.update(archive_manifest(dest, rel))
+    copied = {rel: item for rel, item in expected.items() if rel not in skipped}
+    if actual != copied or archive_plan(path) != (ignored, expected):
         raise SystemExit(f"notes-task: archive at {dest} does not match {path}; keeping the checkout")
+    if skipped:
+        # Beside the archive, so it cannot collide with an archived name.
+        record = dest.with_name(f"{dest.name}.skipped.txt")
+        record.write_text("".join(f"{kind}\t{rel}\n" for rel, kind in sorted(skipped.items())))
+        print(f"notes-task: {path.name}: skipped {len(skipped)} socket or FIFO path(s), recorded in {record}",
+              file=sys.stderr)
     # The source travels with the recovery checkout, including writes after verification.
     return dest
 
@@ -1105,9 +1155,9 @@ def prune_repo(args, owned, cutoff, stats):
         try:
             if args.dry_run:
                 archive_plan(path)
-            print(f"{verb} worktree {path.name} ({branch})")
-            if not args.dry_run:
+            else:
                 remove_checkout(candidate, cutoff)
+            print(f"{verb} worktree {path.name} ({branch})")
         except (SystemExit, OSError) as error:
             print(f"keep {path.name}: {error}", file=sys.stderr)
             stats["failed"] += 1
@@ -1181,9 +1231,9 @@ def prune_run(args):
         blobs = published_blobs() if blobs is None else blobs
         try:
             require_matching_leftovers(candidate, lambda rel, blob: blob in blobs, "origin/main")
-            print(f"{'would retire' if args.dry_run else 'retire'} orphan {path.name}")
             if not args.dry_run:
                 remove_checkout(candidate, cutoff)
+            print(f"{'would retire' if args.dry_run else 'retire'} orphan {path.name}")
         except (SystemExit, OSError) as error:
             print(f"keep orphan {path.name}: {error}", file=sys.stderr)
             stats["failed"] += 1
