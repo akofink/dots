@@ -14,5 +14,5 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y gettext-base lsof ripgrep shellcheck tmux zsh
           npm install -g @openai/codex@0.173.0
-      - name: Verify (same target as the pre-push hook)
+      - name: Verify (same target as the pre-commit hook)
         run: make verify

@@ -104,8 +104,9 @@ subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
                               check=True, text=True, capture_output=True).stdout.strip()
 
     def configure(self, repo):
+        # Detached auto maintenance writes in .git/objects after commit returns, racing metadata snapshots.
         for key, value in {"user.name": "test", "user.email": "test@example.com",
-                           "commit.gpgsign": "false"}.items():
+                           "commit.gpgsign": "false", "maintenance.auto": "false", "gc.auto": "0"}.items():
             self.git(repo, "config", key, value)
 
     def tool(self, *args, ok=True, enable_prune=True):
