@@ -541,11 +541,16 @@ else:
         self.open_and_commit("locked")
         lock = self.root / "state/notes-task/publish.lock"
         lock.parent.mkdir(parents=True, exist_ok=True)
+        self.env["NOTES_TASK_LOCK_WAIT"] = "0.5"
+        holder = {"pid": os.getpid(), "phase": "sync", "since": time.time() - 40}
+        lock.with_name("publish.lock.holder").write_text(json.dumps(holder))
         with lock.open("a+") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             before_main = self.git(self.notes, "rev-parse", "main")
             result = self.tool("publish", "locked", ok=False)
             self.assertIn("another notes publication is running", result.stderr)
+            self.assertIn(f"waiting for publish.lock (holder pid {os.getpid()}, phase sync, age 4", result.stderr)
+            self.assertIn(f"holder pid {os.getpid()}, phase sync, age 4", result.stderr.splitlines()[-1])
             self.assertEqual(self.git(self.notes, "rev-parse", "main"), before_main)
             self.assertFalse(self.sync_calls.exists())
             fcntl.flock(held, fcntl.LOCK_UN)
@@ -590,6 +595,23 @@ else:
             self.assertEqual(process.returncode, 0, out + err)
         self.assertTrue((self.wt_root / "later").is_dir())
         self.assertTrue(self.sync_calls.exists())
+
+    def test_publish_waits_for_a_publication_lock_released_within_the_window(self):
+        self.open_and_commit("queued")
+        self.env["NOTES_TASK_LOCK_WAIT"] = "30"
+        lock = self.root / "state/notes-task/publish.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("a+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            waiting = subprocess.Popen(["python3", str(TOOL), "publish", "queued"], env=self.env, text=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            time.sleep(1)
+            self.assertIsNone(waiting.poll(), "it is still waiting")
+            fcntl.flock(held, fcntl.LOCK_UN)
+        out, err = waiting.communicate(timeout=60)
+        self.assertEqual(waiting.returncode, 0, out + err)
+        self.assertIn("waiting for publish.lock (holder pid unknown", err)
+        self.assertFalse(lock.with_name("publish.lock.holder").exists())
 
     def test_non_fast_forward_sync_failure_is_retryable(self):
         path = self.open_and_commit("retry")

@@ -34,10 +34,15 @@ notes_repo=${NOTES_REPO:-"${DEV_REPOS:-"$HOME/dev/repos"}/notes"}
 notes_only=${DOTS_SYNC_NOTES_ONLY:-0}
 state_dir=${XDG_STATE_HOME:-"$HOME/.local/state"}/dots-sync
 lock_dir="$state_dir/lock"
-lock_retry_limit=5
-lock_retry_delay_seconds=1
+lock_wait_seconds=${DOTS_SYNC_LOCK_WAIT:-180}
+lock_max_delay_seconds=5
+lock_report_interval_seconds=30
 lock_ownerless_grace_seconds=30
 lock_hostname=$(hostname)
+if [[ ! "$lock_wait_seconds" =~ ^[0-9]+$ ]]; then
+  printf 'DOTS_SYNC_LOCK_WAIT must be a whole number of seconds\n' >&2
+  exit 2
+fi
 
 if ! mkdir -p "$state_dir"; then
   printf 'Unable to create dots sync state directory: %s\n' "$state_dir" >&2
@@ -101,8 +106,30 @@ write_lock_owner() {
   mv "$owner_tmp" "$lock_dir/owner"
 }
 
+# The holder's current phase and when it took the lock, for waiters to report.
+set_phase() {
+  local phase=$1 since=${2:-$lock_since} status_tmp="$lock_dir/status.tmp.$$"
+  if printf '%s\t%s\n' "$phase" "$since" > "$status_tmp" 2>/dev/null; then
+    mv -f "$status_tmp" "$lock_dir/status" 2>/dev/null || rm -f "$status_tmp"
+  fi
+}
+
+describe_holder() {
+  local rest since='' mtime_flag=-c mtime_format=%Y
+  holder_pid='' holder_phase='' holder_age=unknown
+  [[ -r "$lock_dir/owner" ]] && IFS=$'\t' read -r holder_pid rest 2>/dev/null < "$lock_dir/owner"
+  [[ -r "$lock_dir/status" ]] && IFS=$'\t' read -r holder_phase since 2>/dev/null < "$lock_dir/status"
+  if [[ ! "$since" =~ ^[0-9]+$ ]]; then
+    [[ $(uname -s) == Darwin ]] && { mtime_flag=-f; mtime_format=%m; }
+    since=$(stat "$mtime_flag" "$mtime_format" "$lock_dir" 2>/dev/null)
+  fi
+  [[ "$since" =~ ^[0-9]+$ ]] && holder_age=$(( $(date +%s) - since ))
+  holder_pid=${holder_pid:-unknown}
+  holder_phase=${holder_phase:-unknown}
+}
+
 acquire_lock() {
-  local retries=0 stale_lock observed_identity reclaim_identity reclaim_claim
+  local started=$SECONDS waited delay=1 pause reported='' next_report=0 stale_lock observed_identity reclaim_identity reclaim_claim
 
   while ! mkdir "$lock_dir" 2>/dev/null; do
     if [[ ! -d "$lock_dir" ]]; then
@@ -147,14 +174,27 @@ acquire_lock() {
       fi
     fi
 
-    if (( retries >= lock_retry_limit )); then
-      printf 'dots sync is already running; gave up after %d retries\n' "$lock_retry_limit" >&2
+    waited=$(( SECONDS - started ))
+    describe_holder
+    if (( waited >= lock_wait_seconds )); then
+      printf 'error: dots sync lock held\nlock:\n  holder_pid: %s\n  phase: %s\n  age_s: %s\n  waited_s: %s\n' \
+        "$holder_pid" "$holder_phase" "$holder_age" "$waited"
+      printf 'help: rerun `syncdots` after the holder finishes, or set DOTS_SYNC_LOCK_WAIT=<seconds> to wait longer\n'
       return 1
     fi
 
-    retries=$((retries + 1))
-    [[ $quiet -eq 1 ]] || printf 'dots sync is already running; retrying in %d second(s)\n' "$lock_retry_delay_seconds" >&2
-    if ! sleep "$lock_retry_delay_seconds"; then
+    # Report on the first wait, when the holder or its phase changes, and periodically.
+    if [[ "$reported" != "$holder_pid/$holder_phase" ]] || (( waited >= next_report )); then
+      printf 'dots sync lock held by pid %s (phase %s, age %ss); waited %ss of %ss\n' \
+        "$holder_pid" "$holder_phase" "$holder_age" "$waited" "$lock_wait_seconds" >&2
+      reported="$holder_pid/$holder_phase"
+      next_report=$(( waited + lock_report_interval_seconds ))
+    fi
+    pause=$delay
+    (( pause > lock_wait_seconds - waited )) && pause=$(( lock_wait_seconds - waited ))
+    delay=$(( delay * 2 ))
+    (( delay > lock_max_delay_seconds )) && delay=$lock_max_delay_seconds
+    if ! sleep "$pause"; then
       printf 'Interrupted while waiting for dots sync lock: %s\n' "$lock_dir" >&2
       return 1
     fi
@@ -165,6 +205,8 @@ acquire_lock() {
     rmdir "$lock_dir" 2>/dev/null || :
     return 1
   fi
+  lock_since=$(date +%s)
+  set_phase start
 }
 
 if [[ "$warmup_child" -eq 0 ]] && ! acquire_lock; then
@@ -178,7 +220,7 @@ cleanup_lock() {
     IFS=$'\t' read -r owner_pid owner_host owner_start < "$lock_dir/owner" || :
     current_start=$(process_start_time "$$")
     if [[ "$owner_pid" == "$$" && "$owner_host" == "$lock_hostname" && "$owner_start" == "$current_start" ]]; then
-      rm -f "$lock_dir/owner"
+      rm -f "$lock_dir/status" "$lock_dir/owner"
       rmdir "$lock_dir" 2>/dev/null || :
     fi
   fi
@@ -308,14 +350,17 @@ dots_head_before=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
 notes_head_before=$(git -C "$notes_repo" rev-parse HEAD 2>/dev/null || :)
 sync_status=0
 if [[ "$notes_only" != 1 ]]; then
+  set_phase dots_sync
   sync_repo "$dots_repo" || sync_status=$?
 fi
 notes_status=0
+set_phase notes_sync
 sync_repo "$notes_repo" rebase 1 || notes_status=$?
 (( notes_status == 0 )) || sync_status=$notes_status
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.
 notes_task="$dots_repo/bin/notes-task.py"
+set_phase prune
 if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; then
   if [[ "$no_prune" -eq 1 ]]; then
     printf 'Notes task pruning skipped (--no-prune); retained resources are unchanged by cleanup\n' >&2
@@ -327,6 +372,7 @@ if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; t
     NOTES_REPO="$notes_repo" python3 "$notes_task" prune || printf 'Notes task prune skipped (exit %d)\n' "$?" >&2
   fi
 fi
+set_phase links
 sync_llm_skill_links || sync_status=$?
 
 dots_head_after=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
@@ -348,7 +394,8 @@ if (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 ]]; the
   if [[ -n "$child_start" ]]; then
     owner_tmp="$lock_dir/owner.warmup.$child_pid"
     if printf '%s\t%s\t%s\n' "$child_pid" "$lock_hostname" "$child_start" > "$owner_tmp" && mv -f "$owner_tmp" "$lock_dir/owner"; then
-      : # The warmup child now owns the existing synchronization lock.
+      # The warmup child now owns the existing synchronization lock.
+      set_phase warmup "$(date +%s)"
     else
       rm -f "$owner_tmp"
       kill "$child_pid" 2>/dev/null || :

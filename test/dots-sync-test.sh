@@ -2,6 +2,7 @@
 
 set -euo pipefail
 unset NOTES_TASK_ENABLE_PRUNE
+export DOTS_SYNC_LOCK_WAIT=3
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 script="$repo_root/bin/dots-sync.sh"
@@ -161,11 +162,17 @@ run_with_lock "$lock_state" || { printf '%s\n' "$lock_output" >&2; exit 1; }
 # A live owner is not displaced.
 mkdir -p "$lock_dir"
 printf '%s\t%s\t%s\n' "$$" "$lock_host" "$(process_start_time "$$")" > "$lock_dir/owner"
+printf 'notes_sync\t%s\n' "$(( $(date +%s) - 40 ))" > "$lock_dir/status"
+lock_started=$(date +%s)
 if run_with_lock "$lock_state"; then
   printf 'sync unexpectedly acquired a live-owner lock\n' >&2
   exit 1
 fi
-[[ "$lock_output" == *'dots sync is already running'* ]]
+(( $(date +%s) - lock_started >= 2 ))
+# The holder, phase and age are shown while waiting and again on timeout.
+[[ "$lock_output" == *"dots sync lock held by pid $$ (phase notes_sync, age 4"* ]]
+[[ "$lock_output" == *'error: dots sync lock held'* ]]
+[[ "$lock_output" == *"holder_pid: $$"* && "$lock_output" == *'phase: notes_sync'* && "$lock_output" == *'age_s: 4'* ]]
 [[ -d "$lock_dir" && -f "$lock_dir/owner" ]]
 rm -rf "$lock_dir"
 
@@ -189,7 +196,7 @@ if run_with_lock "$lock_state"; then
   printf 'sync unexpectedly acquired a fresh reclaim-marker lock\n' >&2
   exit 1
 fi
-[[ "$lock_output" == *'dots sync is already running'* ]]
+[[ "$lock_output" == *'error: dots sync lock held'* ]]
 [[ -d "$lock_dir/reclaim" ]]
 rm -rf "$lock_dir"
 
@@ -199,7 +206,7 @@ if run_with_lock "$lock_state"; then
   printf 'sync unexpectedly acquired a fresh ownerless lock\n' >&2
   exit 1
 fi
-[[ "$lock_output" == *'dots sync is already running'* ]]
+[[ "$lock_output" == *'error: dots sync lock held'* ]]
 [[ -d "$lock_dir" ]]
 rm -rf "$lock_dir"
 

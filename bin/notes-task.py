@@ -71,6 +71,9 @@ TERMINAL_STATUS = {"finished", "failed", "stopped"}
 TERMINAL_DISPOSITION = "terminal"
 LOCK_WAIT = float(os.environ.get("NOTES_TASK_LOCK_WAIT", "420"))
 LOCK_POLL = 0.2
+LOCK_POLL_MAX = 5.0
+LOCK_REPORT_INTERVAL = 30.0
+HELD_LOCKS = {}  # descriptor -> (lock path, time acquired)
 
 
 def git(*args, cwd=None, check=True, raw=False, env=None):
@@ -212,11 +215,40 @@ def require_task_worktree(task_id, path, branch):
         raise SystemExit(f"notes-task: {path} is checked out on {actual}, expected {branch}; refusing to continue")
 
 
-def publisher_lock(path=PUBLISH_LOCK, wait=0.0):
-    """Take an exclusive lock, polling for up to `wait` seconds before giving up."""
+def holder_file(path):
+    return path.with_name(path.name + ".holder")
+
+
+def record_holder(descriptor, phase):
+    """Publish who holds a lock, for waiters to report; never affects the lock itself."""
+    path, since = HELD_LOCKS[descriptor]
+    temporary = path.with_name(f"{path.name}.holder.{os.getpid()}")
+    try:
+        temporary.write_text(json.dumps({"pid": os.getpid(), "phase": phase, "since": since}))
+        os.replace(temporary, holder_file(path))
+    except OSError:
+        temporary.unlink(missing_ok=True)
+
+
+def describe_holder(path):
+    try:
+        holder = json.loads(holder_file(path).read_text())
+        pid, phase = int(holder["pid"]), str(holder["phase"])
+        age = max(time.time() - float(holder["since"]), 0)
+        if fcntl is not None:  # signal 0 is not a probe on Windows
+            os.kill(pid, 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return "holder pid unknown, phase unknown, age unknown"
+    return f"holder pid {pid}, phase {phase}, age {age:.0f}s"
+
+
+def publisher_lock(path=PUBLISH_LOCK, wait=0.0, phase="locked"):
+    """Take an exclusive lock, backing off for up to `wait` seconds before giving up."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    deadline = time.monotonic() + wait
+    started = time.monotonic()
+    deadline = started + wait
+    delay, reported, next_report = LOCK_POLL, None, 0.0
     while True:
         try:
             if fcntl is not None:
@@ -228,18 +260,34 @@ def publisher_lock(path=PUBLISH_LOCK, wait=0.0):
                 msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
             break
         except OSError:
-            if time.monotonic() < deadline:
-                time.sleep(min(LOCK_POLL, max(deadline - time.monotonic(), 0)))
+            now = time.monotonic()
+            holder = describe_holder(path)
+            if now < deadline:
+                identity = holder.rsplit(", age", 1)[0]
+                if identity != reported or now >= next_report:
+                    print(f"notes-task: waiting for {path.name} ({holder}); waited {now - started:.0f}s of {wait:g}s",
+                          file=sys.stderr, flush=True)
+                    reported, next_report = identity, now + LOCK_REPORT_INTERVAL
+                time.sleep(min(delay, max(deadline - time.monotonic(), 0)))
+                delay = min(delay * 2, LOCK_POLL_MAX)
                 continue
             os.close(descriptor)
             if path != PUBLISH_LOCK:
                 raise SystemExit(f"notes-task: another checkout operation (prune, park, open or publish) still held "
-                                 f"{path.name} after {wait:g}s; nothing was changed, retry when it finishes")
-            raise SystemExit("notes-task: another notes publication is running; preserve state and retry after it finishes")
+                                 f"{path.name} after {wait:g}s ({holder}); nothing was changed, retry when it finishes")
+            raise SystemExit(f"notes-task: another notes publication is running ({holder}; waited {wait:g}s); "
+                             "preserve state and retry after it finishes")
+    HELD_LOCKS[descriptor] = (path, time.time())
+    record_holder(descriptor, phase)
     return descriptor
 
 
 def release_publisher_lock(descriptor):
+    path, _ = HELD_LOCKS.pop(descriptor)
+    try:
+        holder_file(path).unlink(missing_ok=True)
+    except OSError:
+        pass
     if fcntl is not None:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
     else:
@@ -249,8 +297,8 @@ def release_publisher_lock(descriptor):
 
 
 @contextmanager
-def retirement_lock(wait=None):
-    descriptor = publisher_lock(PUBLISH_LOCK.with_name("retirement.lock"), LOCK_WAIT if wait is None else wait)
+def retirement_lock(wait=None, phase="checkout"):
+    descriptor = publisher_lock(PUBLISH_LOCK.with_name("retirement.lock"), LOCK_WAIT if wait is None else wait, phase)
     try:
         yield
     finally:
@@ -599,7 +647,7 @@ def integrate_linear(branch, path, attempts=3):
                      f"kept moving; retry publish: {merged.stderr.strip()}")
 
 
-def cmd_publish_locked(branch, path, no_prune=False):
+def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
     if not ref_exists(f"refs/heads/{branch}"):
         raise SystemExit(f"notes-task: expected task branch {branch} does not exist; refusing to publish")
     if not clean(path):
@@ -614,7 +662,8 @@ def cmd_publish_locked(branch, path, no_prune=False):
     for marker in ("MERGE_HEAD", "rebase-merge", "rebase-apply"):
         if Path(git("rev-parse", "--path-format=absolute", "--git-path", marker)).exists():
             raise SystemExit(f"notes-task: integration checkout has {marker} in progress; leave it for the owner")
-    with retirement_lock():
+    record_holder(descriptor, "integrate")
+    with retirement_lock(phase="publish"):
         require_task_worktree(path.name, path, branch)
         if published(branch):
             print(f"notes-task: {branch} is already published")
@@ -627,6 +676,7 @@ def cmd_publish_locked(branch, path, no_prune=False):
     sync_command = [SYNCDOTS, "--quiet"]
     if no_prune:
         sync_command.append("--no-prune")
+    record_holder(descriptor, "sync")
     try:
         result = subprocess.run(sync_command, env=sync_env, timeout=SYNC_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -648,10 +698,10 @@ def cmd_publish(args):
         if support.returncode != 0 or "--no-prune" not in support.stdout:
             raise SystemExit("notes-task: syncdots does not advertise --no-prune; refusing before integration. "
                              "Use a matching verified syncdots implementation.")
-    descriptor = publisher_lock()
+    descriptor = publisher_lock(wait=LOCK_WAIT, phase="publish")
     try:
         require_task_worktree(args.task_id, path, branch)
-        cmd_publish_locked(branch, path, no_prune=args.no_prune)
+        cmd_publish_locked(branch, path, no_prune=args.no_prune, descriptor=descriptor)
     finally:
         release_publisher_lock(descriptor)
 
@@ -969,7 +1019,8 @@ def cmd_park(args):
         raise SystemExit(f"notes-task: {path} is not a notes task worktree")
     NOTES = repository_for_worktree(path)
     legacy = args.legacy_branch is not None
-    descriptor = None if args.dry_run else publisher_lock()
+    # No wait: the caller holds retirement.lock, which a running publish may be waiting for.
+    descriptor = None if args.dry_run else publisher_lock(phase="park")
     try:
         entry = next((e for e in worktrees() if Path(e["worktree"]).resolve() == path), {})
         branch = entry.get("branch", "").removeprefix("refs/heads/")
@@ -1277,7 +1328,7 @@ def main():
     args = parser.parse_args()
     if args.command == "open" or (args.command == "park" and not args.dry_run) or (
             args.command == "prune" and not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") == "1"):
-        with retirement_lock():
+        with retirement_lock(phase=args.command):
             return {"open": cmd_open, "park": cmd_park, "prune": cmd_prune}[args.command](args)
     return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
             "inventory": cmd_inventory, "park": cmd_park}[args.command](args)
