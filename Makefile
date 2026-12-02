@@ -1,20 +1,12 @@
 IMAGE ?= debian
 
-SHELLCHECK ?= shellcheck
-SHELLCHECK_ARGS ?= --severity=warning
-SHELLCHECK_SOURCES := $(shell find . -type f -name '*.sh' -not -path './.git/*' | sort)
-
 .PHONY: default
 default:
 	cat Makefile
 
 .PHONY: check
 check:
-	@if [ -z "$(SHELLCHECK_SOURCES)" ]; then \
-		echo "No shell scripts found to lint."; \
-	else \
-		$(SHELLCHECK) $(SHELLCHECK_ARGS) $(SHELLCHECK_SOURCES); \
-	fi
+	bash bin/lint-shell.sh
 
 .PHONY: test
 test:

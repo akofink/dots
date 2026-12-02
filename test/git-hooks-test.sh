@@ -11,7 +11,7 @@ git init -q "$tmp/r"
 cd "$tmp/r"
 mkdir bin
 cp -R "$repo_root/.githooks" .githooks
-cp "$repo_root/bin/install-git-hooks.sh" bin/
+cp "$repo_root/bin/install-git-hooks.sh" "$repo_root/bin/lint-shell.sh" bin/
 printf 'check:\n\t@true\n' > Makefile
 PATH="$tmp/nopip:$PATH" bash bin/install-git-hooks.sh "$tmp/r" >/dev/null
 [[ "$(git config core.hooksPath)" == .githooks ]]
@@ -24,4 +24,10 @@ fi
 printf '#!/usr/bin/env bash\necho hi\n' > bad.sh
 git add bad.sh
 git commit -qm good
+# The parallel lint still fails when any one file has a finding.
+printf '#!/usr/bin/env bash\nx= echo hi\n' > worse.sh
+if bash bin/lint-shell.sh >/dev/null 2>&1; then
+  echo 'lint-shell passed a script with a ShellCheck warning' >&2; exit 1
+fi
+rm worse.sh
 printf 'git-hooks-test: ok\n'

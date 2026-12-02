@@ -1,14 +1,11 @@
 repos:
-  - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.10.0.1
+  - repo: local
     hooks:
       - id: shellcheck
         name: shellcheck
+        language: script
+        entry: ./bin/lint-shell.sh
         files: \.sh$
-        args:
-          - --severity=warning
-  - repo: local
-    hooks:
       - id: regen-bootstrap
         name: regenerate bootstrap.sh
         language: script
