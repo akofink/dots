@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
 
 quiet=0
+verbose=0
 warmup_child=0
 no_prune=0
 for arg in "$@"; do
 case "$arg" in
 -h|--help)
   cat <<'EOF'
-Usage: syncdots [--quiet] [--no-prune] [--warmup-child] [-h | --help]
+Usage: syncdots [--quiet] [--verbose] [--no-prune] [--warmup-child] [-h | --help]
 
 Syncs the dots and notes repositories: pulls both with rebase, then
 pushes. Running it is a side-effecting sync; --help only prints this text.
 
-  --quiet         Run the sync with minimal output.
+  --quiet         Suppress progress messages.
+  --verbose       Show Git and link-setup output; otherwise only on failure.
   --no-prune      Preserve all notes task worktrees, branches, and ignored evidence;
                   skip managed pruning for this invocation only.
   NOTES_TASK_ENABLE_PRUNE=1 opts in to managed pruning during the safety hold.
 
   --warmup-child  Internal: run the post-sync warmup child.
   -h, --help      Print this usage and exit without syncing.
+
+Progress goes to stderr. A result with per-phase timings goes to stdout.
 EOF
   exit 0
   ;;
 --quiet) quiet=1 ;;
+--verbose) verbose=1 ;;
 --no-prune) no_prune=1 ;;
 --warmup-child) quiet=1; warmup_child=1 ;;
 *) printf 'Unknown syncdots argument: %s\n' "$arg" >&2; exit 2 ;;
@@ -110,6 +115,20 @@ write_lock_owner() {
     return 1
   fi
   mv "$owner_tmp" "$lock_dir/owner"
+}
+
+now_ms() {
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    local micros=${EPOCHREALTIME/[.,]/}
+    printf '%s\n' "$(( micros / 1000 ))"
+  else
+    printf '%s000\n' "$(date +%s)"
+  fi
+}
+
+seconds_since() {
+  local elapsed=$(( $(now_ms) - $1 ))
+  printf '%d.%d' "$(( elapsed / 1000 ))" "$(( elapsed % 1000 / 100 ))"
 }
 
 # The holder's current phase and when it took the lock, for waiters to report.
@@ -237,6 +256,7 @@ release_lock() {
 # Invoked indirectly by the EXIT trap.
 # shellcheck disable=SC2329
 cleanup_locks() {
+  rm -f "$state_dir/output.$$"
   use_sync_lock
   release_lock
   use_warmup_lock
@@ -271,9 +291,11 @@ if [[ "$warmup_child" -eq 1 ]]; then
   exit "$warmup_status"
 fi
 
+sync_started=$(now_ms)
 if ! acquire_lock; then
   exit 1
 fi
+phase_rows=("lock_wait,ok,$(seconds_since "$sync_started")")
 
 if [[ $quiet -eq 1 ]]; then
   if ! date +%s > "$state_dir/last-attempt"; then
@@ -282,6 +304,38 @@ if [[ $quiet -eq 1 ]]; then
   fi
 fi
 
+failed_phases=()
+
+# phase_begin also tells waiters what the lock holder is doing.
+phase_begin() {
+  phase_name=$1
+  set_phase "$phase_name"
+  phase_started=$(now_ms)
+}
+
+phase_end() {
+  phase_rows+=("$phase_name,$1,$(seconds_since "$phase_started")")
+  [[ $1 != failed ]] || failed_phases+=("$phase_name")
+}
+
+progress() {
+  [[ $quiet -eq 1 ]] || printf '%s\n' "$*" >&2
+}
+
+# Runs a command, showing its output only on failure or with --verbose.
+run_captured() {
+  if [[ $verbose -eq 1 ]]; then
+    "$@" >&2
+    return $?
+  fi
+  local output="$state_dir/output.$$" status
+  "$@" > "$output" 2>&1
+  status=$?
+  (( status == 0 )) || cat "$output" >&2
+  rm -f "$output"
+  return "$status"
+}
+
 # Notes publishes task branches by rebase and fast-forward, so main stays linear
 # and task branches stay ancestors of main. Notes pulls with rebase too; an
 # in-progress notes rebase is aborted on failure so publication can be retried.
@@ -289,6 +343,7 @@ sync_repo() {
   local repo=$1
   local mode=${2:-rebase}
   local abort_rebase=${3:-0}
+  local label=$4
   local status
   local dirty_paths
   local pull_args=(pull --rebase)
@@ -303,7 +358,7 @@ sync_repo() {
     return "$status"
   fi
   if [[ -n "$dirty_paths" ]]; then
-    [[ $quiet -eq 1 ]] || printf 'Syncing committed changes in dirty checkout %s\n' "$repo"
+    progress "Syncing committed changes in dirty checkout $repo"
     local helper
     if ! command -v python3 >/dev/null 2>&1; then
       printf 'Deferred sync of dirty checkout %s: python3 is required\n' "$repo" >&2
@@ -311,18 +366,19 @@ sync_repo() {
     fi
     # syncdots is normally invoked through a symlink in ~/.local/bin.
     helper=$(python3 -c 'import os, sys; print(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), "dots-sync-dirty.py"))' "${BASH_SOURCE[0]}") || return 1
-    python3 "$helper" "$repo" "$notes_repo/tmp/dots-sync" "$mode"
-    return $?
+    phase_begin "${label}_dirty_sync"
+    run_captured python3 "$helper" "$repo" "$notes_repo/tmp/dots-sync" "$mode"
+    status=$?
+    if (( status != 0 )); then phase_end failed; else phase_end ok; fi
+    return "$status"
   fi
 
-  if [[ $quiet -eq 1 ]]; then
-    git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}" >/dev/null
-  else
-    printf 'Syncing %s\n' "$repo"
-    git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
-  fi
+  progress "Syncing $repo"
+  phase_begin "${label}_pull"
+  run_captured git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
   status=$?
   if (( status != 0 )); then
+    phase_end failed
     if [[ "$abort_rebase" == 1 ]]; then
       local rebase_dir
       for rebase_dir in rebase-merge rebase-apply; do
@@ -343,65 +399,82 @@ sync_repo() {
     return "$status"
   fi
 
-  if [[ $quiet -eq 1 ]]; then
-    git -C "$repo" push >/dev/null
-  else
-    git -C "$repo" push
+  phase_end ok
+
+  # The pull just refreshed the upstream ref. Any doubt (no upstream) still pushes.
+  phase_begin "${label}_push"
+  if [[ $(git -C "$repo" rev-list --count '@{u}..HEAD' 2>/dev/null) == 0 ]]; then
+    phase_end skipped
+    return 0
   fi
+  run_captured git -C "$repo" push
   status=$?
   if (( status != 0 )); then
+    phase_end failed
     printf 'Failed to sync %s during push (exit %d)\n' "$repo" "$status" >&2
     return "$status"
   fi
+  phase_end ok
 }
 
 sync_llm_skill_links() {
-  [[ "$notes_only" == 1 || "${DOTS_SYNC_SKIP_LLM_LINKS:-0}" == 1 ]] && return 0
-  [[ -f "$dots_repo/setup/llm.sh" && -d "$notes_repo" ]] || return 0
+  phase_begin links
+  if [[ "$notes_only" == 1 || "${DOTS_SYNC_SKIP_LLM_LINKS:-0}" == 1 ]] ||
+    [[ ! -f "$dots_repo/setup/llm.sh" || ! -d "$notes_repo" ]]; then
+    phase_end skipped
+    return 0
+  fi
 
   local command=(env DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" DOTS_SETUP_ENV_ONLY=1 LLM_LINK_ONLY=1 bash "$dots_repo/setup/llm.sh")
   local status
 
-  if [[ $quiet -eq 1 ]]; then
-    "${command[@]}" >/dev/null
-  else
-    printf 'Reapplying configured agent skill links\n'
-    "${command[@]}"
-  fi
+  progress 'Reapplying configured agent skill links'
+  run_captured "${command[@]}"
   status=$?
   if (( status != 0 )); then
+    phase_end failed
     printf 'Failed to reapply configured agent skill links (exit %d)\n' "$status" >&2
     return "$status"
   fi
+  phase_end ok
 }
 
 dots_head_before=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
 notes_head_before=$(git -C "$notes_repo" rev-parse HEAD 2>/dev/null || :)
 sync_status=0
 if [[ "$notes_only" != 1 ]]; then
-  set_phase dots_sync
-  sync_repo "$dots_repo" || sync_status=$?
+  sync_repo "$dots_repo" rebase 0 dots || sync_status=$?
 fi
 notes_status=0
-set_phase notes_sync
-sync_repo "$notes_repo" rebase 1 || notes_status=$?
+sync_repo "$notes_repo" rebase 1 notes || notes_status=$?
 (( notes_status == 0 )) || sync_status=$notes_status
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.
 notes_task="$dots_repo/bin/notes-task.py"
-set_phase prune
 if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; then
+  phase_begin prune
   if [[ "$no_prune" -eq 1 ]]; then
     printf 'Notes task pruning skipped (--no-prune); retained resources are unchanged by cleanup\n' >&2
+    phase_end skipped
   elif [[ "${NOTES_TASK_ENABLE_PRUNE:-}" != 1 ]]; then
     printf 'notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)\n' >&2
-  elif [[ $quiet -eq 1 ]]; then
-    NOTES_REPO="$notes_repo" python3 "$notes_task" prune >/dev/null || printf 'Notes task prune incomplete (exit %d)\n' "$?" >&2
+    phase_end held
   else
-    NOTES_REPO="$notes_repo" python3 "$notes_task" prune || printf 'Notes task prune skipped (exit %d)\n' "$?" >&2
+    # Stdout is reserved for the sync result; retained leftovers and errors stay on stderr.
+    if [[ $quiet -eq 1 ]]; then
+      NOTES_REPO="$notes_repo" python3 "$notes_task" prune >/dev/null
+    else
+      NOTES_REPO="$notes_repo" python3 "$notes_task" prune >&2
+    fi
+    prune_status=$?
+    if (( prune_status != 0 )); then
+      printf 'Notes task prune incomplete (exit %d)\n' "$prune_status" >&2
+      phase_end incomplete
+    else
+      phase_end ok
+    fi
   fi
 fi
-set_phase links
 sync_llm_skill_links || sync_status=$?
 
 dots_head_after=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
@@ -415,8 +488,19 @@ if (( sync_status == 0 )); then
   fi
 fi
 
+warmup=not_needed
 if (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 ]]; then
+  warmup=started
   warmup_log="$state_dir/warmup.log"
   nohup "$dots_repo/bin/dots-sync.sh" --warmup-child >> "$warmup_log" 2>&1 </dev/null &
+fi
+
+result=ok
+(( sync_status == 0 )) || result=failed
+printf 'sync:\n  result: %s\n  elapsed_s: %s\n  warmup: %s\n' "$result" "$(seconds_since "$sync_started")" "$warmup"
+printf 'phases[%d]{name,status,seconds}:\n' "${#phase_rows[@]}"
+printf '  %s\n' "${phase_rows[@]}"
+if (( ${#failed_phases[@]} > 0 )); then
+  printf 'help: fix the failure shown above (%s), then rerun `syncdots --verbose` for full output\n' "${failed_phases[*]}"
 fi
 exit "$sync_status"

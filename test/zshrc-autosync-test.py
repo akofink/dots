@@ -40,7 +40,7 @@ class AutosyncTest(unittest.TestCase):
         }
         # Only these real utilities are available. In particular no real git,
         # provider, setup, or login-shell command can be reached through PATH.
-        for name in ("awk", "mkdir", "mv", "rm", "rmdir", "date", "env"):
+        for name in ("awk", "cat", "mkdir", "mv", "rm", "rmdir", "date", "env"):
             (self.bin / name).symlink_to(shutil.which(name))
         (self.bin / "bash").symlink_to(BASH)
         (self.bin / "python3").symlink_to(sys.executable)
@@ -56,6 +56,8 @@ with (home/'git.jsonl').open('a') as log:
     log.write(json.dumps(args) + '\\n')
 if command == ['rev-parse', 'HEAD']:
     print('fixed-head')
+elif command == ['rev-list', '--count', '@{u}..HEAD']:
+    print('1')
 elif command not in (['status', '--short', '--untracked-files=no'],
                      ['-c', 'rebase.autoStash=false', 'pull', '--rebase'],
                      ['-c', 'rebase.autoStash=false', 'pull', '--no-rebase', '--no-edit'],

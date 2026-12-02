@@ -77,6 +77,41 @@ wait "$lock_holder"
 rg -q -- '/notes .*pull --rebase' "$git_log"
 ! rg -q -- '/notes .*pull --no-rebase' "$git_log"
 
+# Nothing outgoing: no push is attempted, Git text stays hidden, and the result is on stdout.
+: > "$git_log"
+quiet_run() {
+  PATH="$git_wrapper_dir:$PATH" REAL_GIT="$real_git" GIT_STARTED_FILE="$git_started" GIT_LOG_FILE="$git_log" \
+    XDG_STATE_HOME="$state_home" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" "$@" 2>"$tmpdir/stderr"
+}
+idle_output=$(quiet_run)
+! rg -q -- ' push$' "$git_log"
+[[ "$idle_output" == $'sync:\n  result: ok\n  elapsed_s: '* && "$idle_output" == *'warmup: not_needed'* ]]
+[[ "$idle_output" == *'phases[6]{name,status,seconds}:'* ]]
+for row in lock_wait,ok dots_pull,ok dots_push,skipped notes_pull,ok notes_push,skipped links,ok; do
+  [[ "$idle_output" == *"  $row,"* ]]
+done
+! rg -q 'Already up to date' "$tmpdir/stderr"
+rg -q 'Syncing ' "$tmpdir/stderr"
+quiet_run --quiet >/dev/null
+[[ ! -s "$tmpdir/stderr" ]] || ! rg -q 'Syncing |Already up to date' "$tmpdir/stderr"
+quiet_run --verbose >/dev/null
+rg -q 'Already up to date' "$tmpdir/stderr"
+
+# A rejected push is still reported, with Git's own text.
+printf 'rejected notes\n' >> "$notes_repo/README"
+git -C "$notes_repo" commit -qam 'rejected notes'
+printf '#!/bin/sh\necho rejected-by-remote >&2\nexit 1\n' > "$tmpdir/notes.git/hooks/pre-receive"
+chmod +x "$tmpdir/notes.git/hooks/pre-receive"
+if rejected_output=$(quiet_run --quiet); then
+  echo 'a rejected push was reported as success' >&2; exit 1
+fi
+[[ "$rejected_output" == *'result: failed'* && "$rejected_output" == *'  notes_push,failed,'* ]]
+rg -q 'rejected-by-remote' "$tmpdir/stderr"
+rg -q 'Failed to sync .* during push' "$tmpdir/stderr"
+rm "$tmpdir/notes.git/hooks/pre-receive"
+quiet_run --quiet >/dev/null
+[[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]]
+
 # Notes-only publication does not push dots, refresh operator skill links, or start warmup.
 printf 'local-only dots\n' >> "$dots_repo/README"
 git -C "$dots_repo" commit -am 'local-only dots' >/dev/null

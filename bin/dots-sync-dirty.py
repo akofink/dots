@@ -35,7 +35,7 @@ def check_overlap(repo, old, new):
                 raise RuntimeError("incoming/rebased changes overlap local edits: " + os.fsdecode(b))
 
 
-def advance(repo, branch, old, new, remote, remote_ref):
+def advance(repo, branch, old, new, remote, remote_ref, outgoing=True):
     """Hold Git's index and ref locks across validation, push, and checkout.
 
     Two-tree read-tree carries unrelated staged and unstaged edits forward.
@@ -69,7 +69,8 @@ def advance(repo, branch, old, new, remote, remote_ref):
         check_overlap(repo, old, new)
         # Explicit source and destination; never force-push or depend on
         # push.default. Rejection leaves the original checkout untouched.
-        git(repo, "push", remote, f"{new}:{remote_ref}")
+        if outgoing:
+            git(repo, "push", remote, f"{new}:{remote_ref}")
         if old != new:
             checkout_started = True
             git(repo, "read-tree", "-m", "-u", old, new,
@@ -132,7 +133,7 @@ def sync(repo, scratch_root, mode="rebase"):
         # rebase was necessary. Signing failures never reach the push.
         for commit in text(worktree, "rev-list", f"{upstream}..{new}").splitlines():
             git(worktree, "verify-commit", commit)
-        advance(repo, branch, old, new, remote, remote_ref)
+        advance(repo, branch, old, new, remote, remote_ref, outgoing=new != upstream)
     finally:
         if worktree.exists():
             # Only our isolated rebase scratch, never the shared checkout.

@@ -144,7 +144,8 @@ proxy default, run `bin/pi-work-proxy-link off`.
 
 #### Repository sync
 
-`syncdots` pulls with rebase and pushes the dots and notes repositories.
+`syncdots` pulls with rebase and pushes the dots and notes repositories, skipping the push when nothing is outgoing.
+It prints a short result with per-phase timings on stdout and progress on stderr; Git and link-setup output appears only on failure or with `--verbose`.
 With tracked edits, it rebases committed history in an isolated temporary worktree, signs and verifies outgoing commits, and preserves unrelated staged, unstaged, and untracked files.
 The shared index and branch are locked during the final checks, push, and checkout advance; concurrent commits, overlapping edits, conflicts, and signing/push failures defer synchronization rather than stash or discard work.
 This dirty-checkout path requires Python 3. A deferred sync returns nonzero but still tries the other repository and reapplies skill links.

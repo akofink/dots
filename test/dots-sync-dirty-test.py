@@ -120,6 +120,16 @@ class DirtySyncTest(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertEqual(self.g(self.repo, "rev-parse", "HEAD"), self.g(self.remote, "rev-parse", "main"))
 
+    def test_nothing_outgoing_skips_the_push(self):
+        (self.peer / "incoming").write_text("remote work\n")
+        self.commit(self.peer, "remote work")
+        self.g(self.peer, "push")
+        self.g(self.repo, "remote", "set-url", "--push", "origin", str(self.root / "unpushable.git"))
+        before = self.dirty()
+        self.sync()
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.g(self.repo, "rev-parse", "HEAD"), self.g(self.remote, "rev-parse", "main"))
+
     def test_overlapping_dirty_path_defers_without_push_or_checkout(self):
         self.diverge()
         before = self.dirty()
