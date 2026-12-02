@@ -12,7 +12,8 @@ cd "$tmp/r"
 mkdir bin
 cp -R "$repo_root/.githooks" .githooks
 cp "$repo_root/bin/install-git-hooks.sh" "$repo_root/bin/lint-shell.sh" bin/
-printf 'check:\n\t@true\n' > Makefile
+# pre-push must run the shared target, with the hook's Git variables removed.
+printf 'verify:\n\t@test -z "$$GIT_DIR" && : > verified\n' > Makefile
 PATH="$tmp/nopip:$PATH" bash bin/install-git-hooks.sh "$tmp/r" >/dev/null
 [[ "$(git config core.hooksPath)" == .githooks ]]
 
@@ -24,6 +25,10 @@ fi
 printf '#!/usr/bin/env bash\necho hi\n' > bad.sh
 git add bad.sh
 git commit -qm good
+GIT_DIR="$tmp/r/.git" bash .githooks/pre-push </dev/null
+[[ -f verified ]]
+grep -qx 'verify: check test' "$repo_root/Makefile"
+grep -q 'run: make verify' "$repo_root/.github/workflows/check.yml"
 # The parallel lint still fails when any one file has a finding.
 printf '#!/usr/bin/env bash\nx= echo hi\n' > worse.sh
 if bash bin/lint-shell.sh >/dev/null 2>&1; then

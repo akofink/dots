@@ -5,11 +5,14 @@ on:
     branches: [main]
 
 jobs:
-  shellcheck:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
-      - name: Lint
-        run: make check
+      - name: Install tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y gettext-base lsof ripgrep shellcheck tmux zsh
+          npm install -g @openai/codex@0.173.0
+      - name: Verify (same target as the pre-push hook)
+        run: make verify

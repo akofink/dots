@@ -1,38 +1,28 @@
 IMAGE ?= debian
 
+
 .PHONY: default
 default:
 	cat Makefile
+
+# `verify` is what the pre-push hook and the GitHub `check` workflow both run; add new
+# gates to it (or to what it depends on), never to only one of the two.
+.PHONY: verify
+verify: check test
 
 .PHONY: check
 check:
 	bash bin/lint-shell.sh
 
+# Runs every test/*-test.{sh,py,rb} in parallel with a scratch HOME (see test/run.py).
 .PHONY: test
 test:
-	python3 test/op-setup-policy-test.py
-	bash test/akupdate-test.sh
-	bash test/dots-warmup-test.sh
-	bash test/setup-modules-test.sh
-	bash test/akagent-test.sh
-	bash test/pi-settings-test.sh
-	python3 test/agent-workflow-defaults-test.py
-	bash test/pi-managed-install-test.sh
-	bash test/zshenv-nvm-default-test.sh
-	python3 test/pi-mcp-config-test.py
-	bash test/codex-rules-test.sh
-	python3 test/claude-work-settings-test.py
-	python3 test/windows-claude-setup-test.py
-	bash test/dots-backups-test.sh
-	bash test/cloud-closeout-test.sh
-	bash test/git-hooks-test.sh
-	bash test/cloud-scratch-test.sh
-	bash test/dots-sync-test.sh
-	python3 test/notes-task-test.py
-	bash test/llm-skills-test.sh
-	bash test/tmuxinator-acli-test.sh
-	ruby test/tmuxinator-ai-test.rb
-	bash test/util-backups-test.sh
+	python3 test/run.py
+
+# Excluded from `test`: needs an installed managed Pi launcher.
+.PHONY: test-pi-proxy
+test-pi-proxy:
+	python3 test/pi-work-proxy-test.py "$(PI)"
 
 .PHONY: clean
 clean:

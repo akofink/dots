@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Point this dots checkout at the tracked hooks in .githooks so commits and pushes run ShellCheck
-# like CI does (worktrees of the checkout share the setting). Installs shellcheck with pip when it
+# Point this dots checkout at the tracked hooks in .githooks so commits lint and pushes run
+# `make verify` like CI does (worktrees of the checkout share the setting). Installs shellcheck with pip when it
 # is missing and pip exists. Idempotent. Usage: install-git-hooks.sh [dots-repo]
 set -uo pipefail
 repo=${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
