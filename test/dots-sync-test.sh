@@ -3,6 +3,8 @@
 set -euo pipefail
 unset NOTES_TASK_ENABLE_PRUNE
 export DOTS_SYNC_LOCK_WAIT=3
+# Do not depend on the caller's init.defaultBranch (a CI runner has none).
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=main
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 script="$repo_root/bin/dots-sync.sh"

@@ -11,6 +11,9 @@ import time
 import unittest
 
 TOOL = Path(__file__).resolve().parents[1] / "bin/notes-task.py"
+# Hermetic: settings in the caller's shell must not steer the tool or Git under test.
+for key in [k for k in os.environ if k.startswith(("NOTES_", "GIT_", "AKAGENT_"))]:
+    del os.environ[key]
 
 
 class NotesTaskTest(unittest.TestCase):
@@ -1212,8 +1215,11 @@ os.execv({real!r}, [{real!r}, *args])
         third = self.root / "third"
         subprocess.run(["git", "clone", "-q", str(self.notes), str(third)], check=True)
         foreign = self.wt_root / "foreign"
-        subprocess.run(["git", "-C", str(third), "worktree", "add", "-q", "--relative-paths", "-b", "other",
+        subprocess.run(["git", "-C", str(third), "worktree", "add", "-q", "-b", "other",
                         str(foreign), "origin/main"], check=True)
+        # Write the pointer relative by hand: `worktree add --relative-paths` needs Git 2.48.
+        admin = (foreign / ".git").read_text().split(":", 1)[1].strip()
+        (foreign / ".git").write_text(f"gitdir: {os.path.relpath(admin, foreign)}\n")
         self.assertFalse(Path((foreign / ".git").read_text().split(":", 1)[1].strip()).is_absolute())
         odd = self.orphan("odd-pointer", {"README.md": "notes\n"})
         (odd / ".git").write_text("unreadable pointer\n")

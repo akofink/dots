@@ -51,20 +51,22 @@ class IsolatedTmux
     command.include?("ai-quota-layout.rb --socket ") && command.include?(@name)
   end
 
-  def server?(ppid, command)
-    ppid == 1 && command.match?(/\A(?:\S*\/)?tmux(?:\s|:)/) && command.include?(@name)
+  def server?(command)
+    # No parent-PID test: a daemon reparents to PID 1 or to a subreaper (WSL,
+    # containers). The random private socket name is the ownership proof.
+    command.match?(/\A(?:\S*\/)?tmux(?:\s|:)/) && command.include?(@name)
   end
 
   def cleanup
     raw("kill-server") rescue Timeout::Error
     # A stalled server may not service kill-server. Only signal a daemon
     # whose freshly verified command names this unique private socket.
-    owned = processes.select { |_pid, ppid, cmd| server?(ppid, cmd) || helper?(cmd) }
+    owned = processes.select { |_pid, ppid, cmd| server?(cmd) || helper?(cmd) }
     owned.each { |pid, _ppid, _cmd| Process.kill("TERM", pid) rescue nil }
     sleep 0.1 unless owned.empty?
     processes.each do |pid, ppid, cmd|
       next unless owned.any? { |old_pid, _, _| old_pid == pid }
-      Process.kill("KILL", pid) if server?(ppid, cmd) || helper?(cmd)
+      Process.kill("KILL", pid) if server?(cmd) || helper?(cmd)
     rescue Errno::ESRCH
       nil
     end

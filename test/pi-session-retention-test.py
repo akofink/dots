@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bin/pi-session-retention"
+os.umask(0o022)  # The tool refuses group-writable state, which a umask of 002 would create.
 loader = importlib.machinery.SourceFileLoader("retention", str(SCRIPT))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 retention = importlib.util.module_from_spec(spec)
