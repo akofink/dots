@@ -26,36 +26,54 @@ EXCLUDED = {
 SHARDS = {"notes-task-test.py": 12, "dots-sync-dirty-test.py": 4}
 SLOWEST_FIRST = ("notes-task", "dots-sync", "llm-skills", "dots-warmup", "tmuxinator-ai-cleanup")
 RUNNERS = {".sh": "bash", ".py": "python3", ".rb": "ruby"}
-# A missing tool would make some tests skip themselves, so require them all up front.
-REQUIRED = ("bash", "envsubst", "git", "jq", "lsof", "make", "rg", "ruby", "shellcheck", "ssh-keygen", "tmux", "zsh")
-# Tools not every machine that pushes has (cloud sessions, for one). CI must have them; elsewhere
-# the test that needs one is reported as NOT RUN.
-OPTIONAL = {"codex-rules-test.sh": ("codex", "node")}
+# Needed by `make verify` itself: always fail without them.
+REQUIRED = ("bash", "git", "make", "shellcheck")
+# Tools each test needs beyond those. CI must have every one; elsewhere (cloud sessions, for one)
+# a test with a missing tool is reported as NOT RUN and does not block the commit.
+NEEDS = {
+    "codex-rules-test.sh": ("codex", "jq", "node"),
+    "dots-sync-dirty-test.py": ("ssh-keygen",),
+    "dots-sync-test.sh": ("rg",),
+    "llm-skills-test.sh": ("envsubst", "jq", "rg"),
+    "machine-class-test.sh": ("zsh",),
+    "pi-managed-install-test.sh": ("rg",),
+    "pi-session-retention-test.py": ("lsof",),
+    "pi-settings-test.sh": ("rg",),
+    "setup-modules-test.sh": ("rg",),
+    "tmuxinator-ai-cleanup-test.rb": ("ruby", "tmux"),
+    "tmuxinator-ai-layout-test.rb": ("ruby", "tmux"),
+    "tmuxinator-ai-reentrancy-test.rb": ("ruby", "tmux"),
+    "tmuxinator-ai-test.rb": ("ruby",),
+    "zshenv-nvm-default-test.sh": ("zsh",),
+    "zshrc-autosync-test.py": ("zsh",),
+}
 INHERITED = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELLCHECK_JOBS")
 TIMEOUT = 150
 
 
+def not_run_tests(which=shutil.which, ci=None):
+    """{test file: [missing tools]} to leave out; exits when a tool must not be missing."""
+    ci = os.environ.get("CI") if ci is None else ci
+    absent = {name for needs in NEEDS.values() for name in needs if not which(name)}
+    fatal = [name for name in REQUIRED if not which(name)] + (sorted(absent) if ci else [])
+    if fatal:
+        sys.exit(f"test/run.py: missing required tools: {', '.join(fatal)}")
+    return {test: sorted(absent.intersection(needs)) for test, needs in sorted(NEEDS.items())
+            if absent.intersection(needs)}
+
+
 def tool_path(base):
     """PATH with the resolved tools first and nothing from the real HOME."""
-    wanted = list(REQUIRED)
-    missing = [name for name in REQUIRED if not shutil.which(name)]
-    for test, needs in OPTIONAL.items():
-        absent = [name for name in needs if not shutil.which(name)]
-        if not absent:
-            wanted += needs
-        elif os.environ.get("CI"):
-            missing += absent
-        else:
-            EXCLUDED[test] = f"NOT RUN: {', '.join(absent)} not on PATH (GitHub Actions still runs it)"
-    if missing:
-        sys.exit(f"test/run.py: missing required tools: {', '.join(missing)}")
     home = os.path.expanduser("~") + os.sep
     outside = [entry for entry in os.environ["PATH"].split(os.pathsep)
                if entry and not (entry + os.sep).startswith(home)]
+    names = set(REQUIRED).union(*NEEDS.values())
+    tools = {name: found for name in names if (found := shutil.which(name))}
     # Version-manager shims need the real HOME to pick a version: link the interpreters themselves.
-    ruby = subprocess.check_output(["ruby", "-e", "require 'rbconfig'; print RbConfig.ruby"], text=True)
-    tools = {name: shutil.which(name) for name in wanted}
-    tools.update(ruby=ruby, python3=sys.executable)
+    if "ruby" in tools:
+        tools["ruby"] = subprocess.check_output(
+            ["ruby", "-e", "require 'rbconfig'; print RbConfig.ruby"], text=True)
+    tools["python3"] = sys.executable
     bin_dir = base / "bin"
     bin_dir.mkdir()
     for name, target in tools.items():
@@ -79,9 +97,10 @@ def test_names(path):
             for method in loader.getTestCaseNames(case)]
 
 
-def jobs():
+def jobs(not_run):
     files = sorted(path for path in TEST.iterdir()
-                   if path.suffix in RUNNERS and path.stem.endswith("-test") and path.name not in EXCLUDED)
+                   if path.suffix in RUNNERS and path.stem.endswith("-test")
+                   and path.name not in EXCLUDED and path.name not in not_run)
     files.sort(key=lambda path: next((i for i, name in enumerate(SLOWEST_FIRST) if path.name.startswith(name)),
                                      len(SLOWEST_FIRST)))
     for path in files:
@@ -126,15 +145,18 @@ def main():
     # A short real path: tmux and test sockets live below it.
     base = Path(tempfile.mkdtemp(prefix="dt-", dir="/tmp")).resolve()
     failed, skipped = [], []
+    verbose = os.environ.get("CI") or os.environ.get("TEST_VERBOSE")
     try:
+        not_run = not_run_tests()
         search_path = tool_path(base)
-        queue = list(jobs())
+        queue = list(jobs(not_run))
         workers = int(os.environ.get("TEST_JOBS") or max(4, min(16, os.cpu_count() or 4)))
         with ThreadPoolExecutor(workers) as pool:
             results = pool.map(lambda item: run(base, search_path, item[0], *item[1]), enumerate(queue))
             for name, status, seconds, output in results:
                 ok = status == 0
-                print(f"{'ok  ' if ok else 'FAIL'} {seconds:6.1f}s {name}", flush=True)
+                if verbose or not ok:
+                    print(f"{'ok  ' if ok else 'FAIL'} {seconds:6.1f}s {name}", flush=True)
                 if not ok:
                     failed.append(name)
                     print(f"----- {name} (exit {status}) -----\n{output}\n-----", flush=True)
@@ -147,8 +169,11 @@ def main():
         print(f"excluded: {name}: {reason}")
     for line in skipped:
         print(f"skipped: {line}")
+    for name, missing in not_run.items():
+        print(f"NOT RUN: {', '.join(missing)} missing: {name}")
     print(f"tests: {len(queue) - len(failed)}/{len(queue)} jobs passed in {time.monotonic() - started:.1f}s "
-          f"({workers} workers){'; FAILED: ' + ', '.join(failed) if failed else ''}")
+          f"({workers} workers); {len(not_run)} test file(s) NOT RUN"
+          f"{'; FAILED: ' + ', '.join(failed) if failed else ''}")
     return 1 if failed else 0
 
 

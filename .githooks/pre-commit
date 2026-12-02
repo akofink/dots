@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Tracked pre-commit hook (enabled with `git config core.hooksPath .githooks`, see bin/install-git-hooks.sh).
-# The fast subset of `make verify`: lints only staged scripts, through the same bin/lint-shell.sh.
-# Uses the pre-commit framework when installed (see .pre-commit-config.yaml, which also calls
-# bin/lint-shell.sh and regenerates bootstrap.sh); otherwise does the same directly.
+# Runs bin/verify-staged.sh (`make verify` on the staged content, as GitHub Actions does) and
+# regenerates bootstrap.sh when a setup script is staged. Uses the pre-commit framework when
+# installed (.pre-commit-config.yaml does the same two things); otherwise does them directly.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 if command -v pre-commit >/dev/null 2>&1 && [[ -f .pre-commit-config.yaml ]]; then
   exec pre-commit run
 fi
-staged=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.sh$' || true)
-[[ -n "$staged" ]] || exit 0
-# shellcheck disable=SC2086 # word splitting of the file list is intended
-bash bin/lint-shell.sh $staged
-if grep -q '^setup/' <<<"$staged"; then
-  ./create_bootstrap.sh >/dev/null
+if git diff --cached --name-only --diff-filter=ACM | grep -q '^setup/.*\.sh$'; then
+  # Generate from the index, so unstaged setup edits stay out of the commit.
+  staged=$(mktemp -d)
+  trap 'rm -rf "$staged"' EXIT
+  git checkout-index --all --prefix="$staged/"
+  bash "$staged/create_bootstrap.sh" >/dev/null
+  cp "$staged/bootstrap.sh" bootstrap.sh
   git add bootstrap.sh
 fi
+bash bin/verify-staged.sh

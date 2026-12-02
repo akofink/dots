@@ -5,7 +5,7 @@ IMAGE ?= debian
 default:
 	cat Makefile
 
-# `verify` is what the pre-push hook and the GitHub `check` workflow both run; add new
+# `verify` is what the pre-commit hook and the GitHub `check` workflow both run; add new
 # gates to it (or to what it depends on), never to only one of the two.
 .PHONY: verify
 verify: check test

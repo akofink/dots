@@ -7,32 +7,36 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 
+fail() { echo "git-hooks-test: $*" >&2; exit 1; }
+# Without any pre-commit framework: shellcheck's directory plus the system ones.
+commit() { PATH="$(dirname "$(command -v shellcheck)"):/usr/bin:/bin" git commit -qm "$1" >"$tmp/out" 2>&1; }
+
 git init -q "$tmp/r"
 cd "$tmp/r"
+git config commit.gpgsign false
 mkdir bin
 cp -R "$repo_root/.githooks" .githooks
-cp "$repo_root/bin/install-git-hooks.sh" "$repo_root/bin/lint-shell.sh" bin/
-# pre-push must run the shared target, with the hook's Git variables removed.
-printf 'verify:\n\t@test -z "$$GIT_DIR" && : > verified\n' > Makefile
+cp "$repo_root"/bin/{install-git-hooks,lint-shell,verify-staged}.sh bin/
+# The shared target runs on a copy of the index, with the hook's Git variables removed.
+# shellcheck disable=SC2016 # expanded by make and its shell
+printf 'verify:\n\t@bash bin/lint-shell.sh\n\t@test -z "$$GIT_DIR$$GIT_INDEX_FILE"\n\t@test ! -e untracked\n' > Makefile
 PATH="$tmp/nopip:$PATH" bash bin/install-git-hooks.sh "$tmp/r" >/dev/null
 [[ "$(git config core.hooksPath)" == .githooks ]]
+git add -A
 
-printf '#!/usr/bin/env bash\nx= echo hi\n' > bad.sh   # SC1007
-git add bad.sh
-if PATH="$(dirname "$(command -v shellcheck)"):/usr/bin:/bin" git commit -qm bad 2>/dev/null; then
-  echo 'pre-commit accepted a script with a ShellCheck warning' >&2; exit 1
-fi
-printf '#!/usr/bin/env bash\necho hi\n' > bad.sh
-git add bad.sh
-git commit -qm good
-GIT_DIR="$tmp/r/.git" bash .githooks/pre-push </dev/null
-[[ -f verified ]]
+bad() { printf '#!/usr/bin/env bash\nx= echo hi\n' > a.sh; }   # SC1007
+good() { printf '#!/usr/bin/env bash\necho hi\n' > a.sh; }
+bad; git add a.sh; good
+if commit bad; then fail 'unstaged fix let a staged ShellCheck warning through'; fi
+good; git add a.sh; bad
+touch untracked
+commit good || { cat "$tmp/out" >&2; fail 'unstaged or untracked files failed a clean commit'; }
+grep -qx 'x= echo hi' a.sh || fail 'the hook changed an unstaged edit'
+
+# One command everywhere: no pre-push check, and each caller runs the same target.
+[[ ! -e "$repo_root/.githooks/pre-push" ]]
 grep -qx 'verify: check test' "$repo_root/Makefile"
 grep -q 'run: make verify' "$repo_root/.github/workflows/check.yml"
-# The parallel lint still fails when any one file has a finding.
-printf '#!/usr/bin/env bash\nx= echo hi\n' > worse.sh
-if bash bin/lint-shell.sh >/dev/null 2>&1; then
-  echo 'lint-shell passed a script with a ShellCheck warning' >&2; exit 1
-fi
-rm worse.sh
+grep -q 'entry: ./bin/verify-staged.sh' "$repo_root/.pre-commit-config.yaml"
+grep -q 'make -C "$snapshot" --no-print-directory verify' "$repo_root/bin/verify-staged.sh"
 printf 'git-hooks-test: ok\n'

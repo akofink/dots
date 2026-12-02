@@ -418,7 +418,7 @@ Do not edit it directly.
 The pre-commit hook regenerates and stages it when a staged `setup/*.sh` change affects the generated bootstrap.
 
 `make verify` (`make check` plus `make test`) runs on every push to `main` in GitHub Actions
-(`.github/workflows/check.yml`) and locally in the pre-push hook. Cross-distribution Docker testing is manual.
+(`.github/workflows/check.yml`) and locally in the pre-commit hook. Cross-distribution Docker testing is manual.
 
 ### Backup audit and pruning
 
@@ -505,7 +505,7 @@ make check
 # Run all tests in parallel with a scratch HOME
 make test
 
-# Both: exactly what pre-push and GitHub Actions run
+# Both: exactly what pre-commit and GitHub Actions run
 make verify
 ```
 
@@ -513,10 +513,11 @@ The `make check` target requires [`shellcheck`](https://www.shellcheck.net/) to 
 environment. It runs ShellCheck with `--severity=warning` so you see actionable warnings and errors
 without the noisier informational suggestions. Each file is checked on its own by `bin/lint-shell.sh`.
 
-`make test` (`test/run.py`) runs every `test/*-test.{sh,py,rb}` and requires `bash`, `envsubst`, `git`, `jq`,
-`lsof`, `make`, `rg`, `ruby`, `shellcheck`, `ssh-keygen`, `tmux` and `zsh`. The Codex rules test also needs
-`codex`: CI requires it, and a machine without it reports the test as not run. The Pi work proxy test needs a
-managed Pi launcher and runs only through `make test-pi-proxy PI=/path`.
+`make test` (`test/run.py`) runs every `test/*-test.{sh,py,rb}`. Tests use `envsubst`, `jq`, `lsof`, `rg`,
+`ruby`, `ssh-keygen`, `tmux`, `zsh`, and for the Codex rules, `codex` and `node`. CI (`CI` set) fails when one is
+missing; elsewhere each test needing it is reported as `NOT RUN`, with a final count, and does not block the
+commit. A missing `shellcheck` always fails. The Pi work proxy test needs a managed Pi launcher and runs only
+through `make test-pi-proxy PI=/path`.
 
 #### Cloud environment setup script
 
@@ -526,10 +527,10 @@ managed Pi launcher and runs only through `make test-pi-proxy PI=/path`.
 
 #### pre-commit hooks
 
-Tracked hooks in `.githooks` (enabled by `bin/install-git-hooks.sh`, which `setup/git.sh` and the cloud session setup run) run ShellCheck on staged scripts at commit and `make verify` before every push, so a push to `main` runs the same commands as CI first. They defer to the pre-commit framework below when it is installed and configured.
+The tracked pre-commit hook in `.githooks` (enabled by `bin/install-git-hooks.sh`, which `setup/git.sh` and the cloud session setup run) runs `make verify` on a copy of the staged content, so unstaged and untracked files do not affect the result, and regenerates `bootstrap.sh`. There is no pre-push check. Rebases (including the one `syncdots` performs), merges and cherry-picks do not run pre-commit; GitHub Actions checks those after the push. It uses the pre-commit framework below when installed and configured.
 
-This repository ships with a [pre-commit](https://pre-commit.com/) configuration that runs ShellCheck
-before each commit. Enable it locally with:
+This repository ships with a [pre-commit](https://pre-commit.com/) configuration that runs the same
+verification before each commit. Enable it locally with:
 
 ```sh
 pip install pre-commit

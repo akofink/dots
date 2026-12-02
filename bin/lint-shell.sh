@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ShellCheck the given scripts (default: every *.sh in the repository), one process per file in
-# parallel. The one lint command for `make check`, both pre-commit paths, pre-push and CI.
+# parallel. The one lint command: `make check`, and so `make verify` in pre-commit and CI.
 # Overrides: SHELLCHECK, SHELLCHECK_ARGS, SHELLCHECK_JOBS.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
