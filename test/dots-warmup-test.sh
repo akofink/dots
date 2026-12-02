@@ -39,6 +39,15 @@ fi
 DOTS_WARMUP_LOCKED=1 DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp/locked-state" \
   bash "$repo/setup.sh" --changed --dry-run > "$tmp/locked-child.out"
 grep -q 'Would run setup modules:' "$tmp/locked-child.out"
+# A live warmup lock also holds off manual setup; a dead owner does not.
+mkdir -p "$tmp/warming-state/dots-sync/warmup-lock"
+printf '%s\thost\tstart\n' "$$" > "$tmp/warming-state/dots-sync/warmup-lock/owner"
+if DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp/warming-state" bash "$repo/setup.sh" --changed --dry-run > "$tmp/warming.out" 2>&1; then
+  echo 'setup overlapped a running warmup' >&2; exit 1
+fi
+grep -q 'Dots warmup is running' "$tmp/warming.out"
+printf '999999999\thost\tstart\n' > "$tmp/warming-state/dots-sync/warmup-lock/owner"
+DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp/warming-state" bash "$repo/setup.sh" --changed --dry-run >/dev/null
 
 # A successful fake module refreshes its stamp; a failed run preserves it.
 fake_repo="$tmp/fake-repo"

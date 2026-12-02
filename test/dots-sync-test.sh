@@ -248,46 +248,75 @@ set -e
 [[ $failure_status -ne 0 ]]
 [[ $failure_output == *'Deferred dirty-checkout synchronization'* ]]
 
-# A fast-forward launches a detached warmup that retains the sync lock.
+# A fast-forward launches a detached warmup that holds the sync lock only for setup.
 advance_repo=$(setup_repo advance)
 advance_notes=$(setup_repo advance-notes)
 mkdir -p "$advance_repo/bin"
 cp "$script" "$advance_repo/bin/dots-sync.sh"
 cat > "$advance_repo/bin/dots-warmup.sh" <<'EOF'
 #!/usr/bin/env bash
-printf started > "$WARMUP_MARKER"
-sleep 10
-printf done > "$WARMUP_MARKER"
+case "$1" in
+  setup)
+    [[ -r "$XDG_STATE_HOME/dots-sync/lock/owner" ]] && printf 'setup-locked\n' >> "$WARMUP_MARKER"
+    ;;
+  update)
+    printf 'update-start\n' >> "$WARMUP_MARKER"
+    while [[ ! -e "$WARMUP_RELEASE" ]]; do sleep 0.1; done
+    printf 'update-end\n' >> "$WARMUP_MARKER"
+    ;;
+esac
 EOF
 chmod +x "$advance_repo/bin/dots-warmup.sh"
 external="$tmpdir/external"
 git clone "$tmpdir/advance.git" "$external" >/dev/null 2>&1
 git -C "$external" config user.email test@example.com
 git -C "$external" config user.name test
-printf 'incoming\n' >> "$external/README"
-git -C "$external" commit -am incoming >/dev/null
-git -C "$external" push >/dev/null
+push_incoming() {
+  printf '%s\n' "$1" >> "$external/README"
+  git -C "$external" commit -am "$1" >/dev/null
+  git -C "$external" push >/dev/null
+}
 advance_state="$tmpdir/advance-state"
-WARMUP_MARKER="$tmpdir/warmup-marker" XDG_STATE_HOME="$advance_state" DOTS_REPO="$advance_repo" NOTES_REPO="$advance_notes" "$script" --quiet
-[[ -d "$advance_state/dots-sync/lock" ]]
-for _ in {1..60}; do
-  [[ -e "$tmpdir/warmup-marker" ]] && break
-  sleep 0.1
-done
-[[ $(<"$tmpdir/warmup-marker") == started ]]
-if WARMUP_MARKER="$tmpdir/warmup-marker" XDG_STATE_HOME="$advance_state" DOTS_REPO="$advance_repo" NOTES_REPO="$advance_notes" "$script" --quiet >/dev/null 2>&1; then
-  echo 'second sync overlapped the warmup child' >&2; exit 1
-fi
-for _ in {1..120}; do
-  [[ $(<"$tmpdir/warmup-marker") == 'done' ]] && break
-  sleep 0.1
-done
-[[ $(<"$tmpdir/warmup-marker") == 'done' ]]
-for _ in {1..50}; do
-  [[ ! -e "$advance_state/dots-sync/lock" ]] && break
-  sleep 0.1
-done
+export WARMUP_MARKER="$tmpdir/warmup-marker" WARMUP_RELEASE="$tmpdir/warmup-release"
+: > "$WARMUP_MARKER"
+advance_sync() {
+  XDG_STATE_HOME="$advance_state" DOTS_REPO="$advance_repo" NOTES_REPO="$advance_notes" "$script" "$@"
+}
+wait_for() {
+  for _ in {1..100}; do
+    eval "$1" && return 0
+    sleep 0.1
+  done
+  printf 'timed out waiting for: %s\n' "$1" >&2
+  return 1
+}
+push_incoming incoming
+advance_sync --quiet
+wait_for 'rg -q update-start "$WARMUP_MARKER"'
+[[ -r "$advance_state/dots-sync/warmup-lock/owner" ]]
 [[ ! -e "$advance_state/dots-sync/lock" ]]
+# Another sync proceeds during the updates; its warmup queues behind the first.
+push_incoming more
+DOTS_SYNC_LOCK_WAIT=0 advance_sync --quiet
+sleep 1
+[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start' ]]
+: > "$WARMUP_RELEASE"
+wait_for '[[ $(rg -c update-end "$WARMUP_MARKER") == 2 ]]'
+[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start\nupdate-end\nsetup-locked\nupdate-start\nupdate-end' ]]
+wait_for '[[ ! -e "$advance_state/dots-sync/warmup-lock" && ! -e "$advance_state/dots-sync/lock" ]]'
+
+# A child that was handed the sync lock by an older parent adopts it instead of waiting on itself.
+legacy_state="$tmpdir/legacy-state"
+mkdir -p "$legacy_state/dots-sync/lock"
+: > "$WARMUP_MARKER"
+XDG_STATE_HOME="$legacy_state" DOTS_REPO="$advance_repo" NOTES_REPO="$advance_notes" DOTS_SYNC_LOCK_WAIT=2 \
+  LEGACY_HOST="$(hostname)" bash -c '
+  start=$(ps -p "$$" -o lstart= | awk "{\$1 = \$1; print}")
+  printf "%s\t%s\t%s\n" "$$" "$LEGACY_HOST" "$start" > "$XDG_STATE_HOME/dots-sync/lock/owner"
+  exec "$0" --warmup-child' "$script"
+[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start\nupdate-end' ]]
+[[ ! -e "$legacy_state/dots-sync/lock" && ! -e "$legacy_state/dots-sync/warmup-lock" ]]
+unset WARMUP_MARKER WARMUP_RELEASE
 
 # A conflicting upstream notes rebase is aborted cleanly so publication can be retried.
 conflict_notes=$(setup_repo conflict-notes)

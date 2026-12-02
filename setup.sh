@@ -76,6 +76,16 @@ if [[ -d "$sync_lock_dir" && "${DOTS_WARMUP_LOCKED:-0}" != 1 ]]; then
   echo "Dots setup is already synchronized/warming; refusing to overlap lock: $sync_lock_dir" >&2
   exit 1
 fi
+# Warmup updates run without the sync lock; do not install over them either.
+warmup_lock_dir="${sync_lock_dir%/lock}/warmup-lock"
+warmup_pid=''
+if [[ -r "$warmup_lock_dir/owner" && "${DOTS_WARMUP_LOCKED:-0}" != 1 ]]; then
+  IFS=$'\t' read -r warmup_pid _ < "$warmup_lock_dir/owner" || :
+  if [[ "$warmup_pid" =~ ^[0-9]+$ ]] && kill -0 "$warmup_pid" 2>/dev/null; then
+    echo "Dots warmup is running (pid $warmup_pid); refusing to overlap lock: $warmup_lock_dir" >&2
+    exit 1
+  fi
+fi
 
 module_fingerprint() {
   python3 "$DOTS_REPO/bin/dots-setup-state.py" "$1" "$DOTS_REPO" "$NOTES_REPO"

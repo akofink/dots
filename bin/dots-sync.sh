@@ -33,14 +33,20 @@ dots_repo=${DOTS_REPO:-"${DEV_REPOS:-"$HOME/dev/repos"}/dots"}
 notes_repo=${NOTES_REPO:-"${DEV_REPOS:-"$HOME/dev/repos"}/notes"}
 notes_only=${DOTS_SYNC_NOTES_ONLY:-0}
 state_dir=${XDG_STATE_HOME:-"$HOME/.local/state"}/dots-sync
-lock_dir="$state_dir/lock"
+# The sync lock covers Git and link writes; the warmup lock serializes warmups.
+# lock_dir and lock_label select which one the lock functions act on.
+sync_lock_dir="$state_dir/lock"
+warmup_lock_dir="$state_dir/warmup-lock"
+lock_dir=$sync_lock_dir
+lock_label=sync
 lock_wait_seconds=${DOTS_SYNC_LOCK_WAIT:-180}
+warmup_lock_wait_seconds=${DOTS_WARMUP_LOCK_WAIT:-900}
 lock_max_delay_seconds=5
 lock_report_interval_seconds=30
 lock_ownerless_grace_seconds=30
 lock_hostname=$(hostname)
-if [[ ! "$lock_wait_seconds" =~ ^[0-9]+$ ]]; then
-  printf 'DOTS_SYNC_LOCK_WAIT must be a whole number of seconds\n' >&2
+if [[ ! "$lock_wait_seconds" =~ ^[0-9]+$ || ! "$warmup_lock_wait_seconds" =~ ^[0-9]+$ ]]; then
+  printf 'DOTS_SYNC_LOCK_WAIT and DOTS_WARMUP_LOCK_WAIT must be whole numbers of seconds\n' >&2
   exit 2
 fi
 
@@ -128,14 +134,24 @@ describe_holder() {
   holder_phase=${holder_phase:-unknown}
 }
 
+lock_owned_by_me() {
+  local owner_pid owner_host owner_start
+  [[ -r "$lock_dir/owner" ]] || return 1
+  IFS=$'\t' read -r owner_pid owner_host owner_start 2>/dev/null < "$lock_dir/owner" || :
+  [[ "$owner_pid" == "$$" && "$owner_host" == "$lock_hostname" && "$owner_start" == "$(process_start_time "$$")" ]]
+}
+
 acquire_lock() {
   local started=$SECONDS waited delay=1 pause reported='' next_report=0 stale_lock observed_identity reclaim_identity reclaim_claim
 
   while ! mkdir "$lock_dir" 2>/dev/null; do
     if [[ ! -d "$lock_dir" ]]; then
-      printf 'Unable to acquire dots sync lock: %s\n' "$lock_dir" >&2
+      printf 'Unable to acquire dots %s lock: %s\n' "$lock_label" "$lock_dir" >&2
       return 1
     fi
+
+    # A sync from before the separate warmup lock hands its lock to the child.
+    lock_owned_by_me && break
 
     observed_identity=$(path_identity "$lock_dir")
     if [[ -n "$observed_identity" ]] && lock_is_stale; then
@@ -149,7 +165,7 @@ acquire_lock() {
             stale_lock="$state_dir/lock.stale.$$.${RANDOM}.$(date +%s)"
             if mv "$lock_dir" "$stale_lock" 2>/dev/null; then
               rm -rf "$stale_lock"
-              printf 'Reclaimed stale dots sync lock: %s\n' "$lock_dir" >&2
+              printf 'Reclaimed stale dots %s lock: %s\n' "$lock_label" "$lock_dir" >&2
               continue
             fi
           else
@@ -163,7 +179,7 @@ acquire_lock() {
           stale_lock="$state_dir/lock.stale.$$.${RANDOM}.$(date +%s)"
           if mv "$lock_dir" "$stale_lock" 2>/dev/null; then
             rm -rf "$stale_lock"
-            printf 'Reclaimed stale dots sync lock: %s\n' "$lock_dir" >&2
+            printf 'Reclaimed stale dots %s lock: %s\n' "$lock_label" "$lock_dir" >&2
             continue
           else
             rmdir "$lock_dir/reclaim" 2>/dev/null || :
@@ -177,16 +193,16 @@ acquire_lock() {
     waited=$(( SECONDS - started ))
     describe_holder
     if (( waited >= lock_wait_seconds )); then
-      printf 'error: dots sync lock held\nlock:\n  holder_pid: %s\n  phase: %s\n  age_s: %s\n  waited_s: %s\n' \
-        "$holder_pid" "$holder_phase" "$holder_age" "$waited"
+      printf 'error: dots %s lock held\nlock:\n  holder_pid: %s\n  phase: %s\n  age_s: %s\n  waited_s: %s\n' \
+        "$lock_label" "$holder_pid" "$holder_phase" "$holder_age" "$waited"
       printf 'help: rerun `syncdots` after the holder finishes, or set DOTS_SYNC_LOCK_WAIT=<seconds> to wait longer\n'
       return 1
     fi
 
     # Report on the first wait, when the holder or its phase changes, and periodically.
     if [[ "$reported" != "$holder_pid/$holder_phase" ]] || (( waited >= next_report )); then
-      printf 'dots sync lock held by pid %s (phase %s, age %ss); waited %ss of %ss\n' \
-        "$holder_pid" "$holder_phase" "$holder_age" "$waited" "$lock_wait_seconds" >&2
+      printf 'dots %s lock held by pid %s (phase %s, age %ss); waited %ss of %ss\n' \
+        "$lock_label" "$holder_pid" "$holder_phase" "$holder_age" "$waited" "$lock_wait_seconds" >&2
       reported="$holder_pid/$holder_phase"
       next_report=$(( waited + lock_report_interval_seconds ))
     fi
@@ -195,13 +211,13 @@ acquire_lock() {
     delay=$(( delay * 2 ))
     (( delay > lock_max_delay_seconds )) && delay=$lock_max_delay_seconds
     if ! sleep "$pause"; then
-      printf 'Interrupted while waiting for dots sync lock: %s\n' "$lock_dir" >&2
+      printf 'Interrupted while waiting for dots %s lock: %s\n' "$lock_label" "$lock_dir" >&2
       return 1
     fi
   done
 
   if ! write_lock_owner; then
-    printf 'Unable to record dots sync lock owner: %s\n' "$lock_dir" >&2
+    printf 'Unable to record dots %s lock owner: %s\n' "$lock_label" "$lock_dir" >&2
     rmdir "$lock_dir" 2>/dev/null || :
     return 1
   fi
@@ -209,41 +225,54 @@ acquire_lock() {
   set_phase start
 }
 
-if [[ "$warmup_child" -eq 0 ]] && ! acquire_lock; then
-  exit 1
-fi
-# Invoked indirectly by the EXIT trap.
-# shellcheck disable=SC2329
-cleanup_lock() {
-  local owner_pid owner_host owner_start current_start
-  if [[ -r "$lock_dir/owner" ]]; then
-    IFS=$'\t' read -r owner_pid owner_host owner_start < "$lock_dir/owner" || :
-    current_start=$(process_start_time "$$")
-    if [[ "$owner_pid" == "$$" && "$owner_host" == "$lock_hostname" && "$owner_start" == "$current_start" ]]; then
-      rm -f "$lock_dir/status" "$lock_dir/owner"
-      rmdir "$lock_dir" 2>/dev/null || :
-    fi
+use_sync_lock() { lock_dir=$sync_lock_dir; lock_label=sync; }
+use_warmup_lock() { lock_dir=$warmup_lock_dir; lock_label=warmup; }
+# Releases the selected lock only if this process owns it.
+release_lock() {
+  if lock_owned_by_me; then
+    rm -f "$lock_dir/status" "$lock_dir/owner"
+    rmdir "$lock_dir" 2>/dev/null || :
   fi
 }
-trap cleanup_lock EXIT
+# Invoked indirectly by the EXIT trap.
+# shellcheck disable=SC2329
+cleanup_locks() {
+  use_sync_lock
+  release_lock
+  use_warmup_lock
+  release_lock
+}
+trap cleanup_locks EXIT
 
+# Setup reads both checkouts and writes links, so it holds the sync lock. The
+# long updates hold only the warmup lock and never block a sync.
 if [[ "$warmup_child" -eq 1 ]]; then
-  child_start=$(process_start_time "$$")
-  for _ in {1..100}; do
-    if [[ -r "$lock_dir/owner" ]]; then
-      IFS=$'\t' read -r child_pid child_host recorded_start < "$lock_dir/owner" || :
-      if [[ "$child_pid" == "$$" && "$child_host" == "$lock_hostname" && "$recorded_start" == "$child_start" ]]; then
-        break
-      fi
-    fi
-    sleep 0.05
-  done
-  if [[ "${child_pid:-}" != "$$" || "${recorded_start:-}" != "$child_start" ]]; then
-    printf 'Warmup child failed to adopt dots sync lock\n' >&2
-    exit 1
+  warmup_status=0
+  sync_wait_seconds=$lock_wait_seconds
+  use_warmup_lock
+  lock_wait_seconds=$warmup_lock_wait_seconds
+  acquire_lock || exit 1
+  warmup_since=$lock_since
+  set_phase setup
+  use_sync_lock
+  lock_wait_seconds=$sync_wait_seconds
+  if acquire_lock; then
+    set_phase warmup_setup
+    DOTS_WARMUP_LOCKED=1 "$dots_repo/bin/dots-warmup.sh" setup || warmup_status=1
+    release_lock
+  else
+    warmup_status=1
+    warmup_state="${XDG_STATE_HOME:-"$HOME/.local/state"}/dots-warmup"
+    mkdir -p "$warmup_state" && printf 'Warmup setup skipped: sync lock unavailable\n' > "$warmup_state/failure"
   fi
-  DOTS_WARMUP_LOCKED=1 "$dots_repo/bin/dots-warmup.sh"
-  exit $?
+  use_warmup_lock
+  set_phase update "$warmup_since"
+  DOTS_WARMUP_LOCKED=1 "$dots_repo/bin/dots-warmup.sh" update || warmup_status=1
+  exit "$warmup_status"
+fi
+
+if ! acquire_lock; then
+  exit 1
 fi
 
 if [[ $quiet -eq 1 ]]; then
@@ -389,21 +418,5 @@ fi
 if (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 ]]; then
   warmup_log="$state_dir/warmup.log"
   nohup "$dots_repo/bin/dots-sync.sh" --warmup-child >> "$warmup_log" 2>&1 </dev/null &
-  child_pid=$!
-  child_start=$(process_start_time "$child_pid")
-  if [[ -n "$child_start" ]]; then
-    owner_tmp="$lock_dir/owner.warmup.$child_pid"
-    if printf '%s\t%s\t%s\n' "$child_pid" "$lock_hostname" "$child_start" > "$owner_tmp" && mv -f "$owner_tmp" "$lock_dir/owner"; then
-      # The warmup child now owns the existing synchronization lock.
-      set_phase warmup "$(date +%s)"
-    else
-      rm -f "$owner_tmp"
-      kill "$child_pid" 2>/dev/null || :
-      printf 'Unable to transfer dots sync lock to warmup child\n' >&2
-    fi
-  else
-    kill "$child_pid" 2>/dev/null || :
-    printf 'Unable to identify dots warmup child; lock remains with sync parent\n' >&2
-  fi
 fi
 exit "$sync_status"
