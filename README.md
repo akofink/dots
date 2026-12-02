@@ -130,6 +130,11 @@ through `~/.local/bin/pi` to GPT-6.2 Sol via OpenAI Responses. The managed Pi bi
 and running sessions are not changed. An explicit Sol selection from an existing Codex-based
 launch template is also routed to the proxy.
 
+Pi runs the official helper for each model request, not at startup or when listing models.
+Credential acquisition has an eight-second total deadline and retries once for recognized DNS,
+connection, or transport timeout failures. Cancellation stops credential acquisition, and failed
+acquisition sends no model request. This does not retry model requests.
+
 Proxy sessions have their own history and never retry against a direct provider. If you select an
 unsupported model in the interactive picker, Pi closes the session and prints a `pi --direct`
 command for reopening the exact saved session. Use that command, not Pi's generic resume line,

@@ -171,7 +171,7 @@ def main(real_pi):
         script(helper, f'''#!/bin/sh
 [ "$1" = --base-url ] && [ "$2" = "{origin}" ] || exit 1
 printf '.\\n' >> "$HOME/mints"
-printf 'fixture-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
+printf 'fixture-key-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
 ''')
         (managed.parent.parent / "models.json").write_text(json.dumps({
             "providers": {"direct-fixture": {
@@ -190,7 +190,7 @@ printf 'fixture-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
         expect_success(invoke(shim, *flags), "fixture-ok")
         expect_success(invoke(shim, "--provider", "openai-codex", "--model", MODEL, *flags), "fixture-ok")
         def expected(n):
-            return ("/v1/responses", MODEL, f"Bearer fixture-token-{n}", "low")
+            return ("/v1/responses", MODEL, f"Bearer fixture-key-token-{n}", "low")
 
         assert server.requests == [expected(1), expected(2)], server.requests
         switch = home / "switch-model.ts"
@@ -210,15 +210,61 @@ printf 'fixture-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
         result = run(*flags)
         assert result.returncode and "fixture rejected request" in result.stderr, result
         assert server.requests == [expected(1), expected(2), expected(3)], server.requests
-        script(helper, "#!/bin/sh\nexit 19\n")
-        assert run(*flags).returncode != 0
-        assert len(server.requests) == 3, server.requests
+        server.reject = False
+        attempts = home / "attempts"
+        curl_failure = "printf 'curl: (6) Could not resolve host: fixture-private-host\\n' >&2"
+        leak_markers = ("fixture-private-host", "fixture-private-diagnostic", "fixture-key-")
+
+        def no_echo(output):
+            assert all(marker not in output for marker in leak_markers)
+
+        def set_helper(body):
+            attempts.unlink(missing_ok=True)
+            script(helper, f'''#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = --base-url ] && [ "$2" = "{origin}" ] || exit 99
+printf '.\\n' >> "$HOME/attempts"
+{body}
+''')
+
+        set_helper(f'''if [ "$(wc -l < "$HOME/attempts")" -eq 1 ]; then
+  {curl_failure}
+  printf '[internal-ai-proxy-api-key-helper] Error: failed to mint a token through SLAuth\n' >&2
+  exit 1
+fi
+printf 'fixture-key-recovered\\n'
+''')
+        expect_success(run("--list-models", *safe_flags), MODEL)
+        assert not attempts.exists(), "Listing models must not mint credentials"
+        result = run(*flags)
+        expect_success(result, "fixture-ok")
+        no_echo(result.stdout + result.stderr)
+        assert attempts.read_text().splitlines() == [".", "."]
+        assert server.requests[3:] == [("/v1/responses", MODEL, "Bearer fixture-key-recovered", "low")]
+        baseline = list(server.requests)
+
+        for body, count in (
+            (f"{curl_failure}\nexit 1", 2),  # Exhausted transport failure.
+            ("printf 'curl: (22) The requested URL returned error: 403\\n' >&2\nexit 1", 1),
+            (f"{curl_failure}\nprintf 'fixture-private-diagnostic\\n' >&2\nexit 1", 1),
+            ("exit 1", 1),  # Unknown/configuration failure.
+            (f"{curl_failure}\nprintf 'fixture-key-malformed\\nextra\\n'", 1),
+            ("trap '' TERM\n(sleep 60) &\nwait", 1),  # Deadline includes a hanging helper.
+        ):
+            start = time.monotonic()
+            set_helper(body)
+            result = run(*flags)
+            assert result.returncode and "API key auth failed" in result.stderr, result
+            no_echo(result.stdout + result.stderr)
+            assert attempts.read_text().splitlines() == ["."] * count
+            assert server.requests == baseline, server.requests
+            assert time.monotonic() - start < 13, "Credential acquisition exceeded its deadline"
+
         auth = home / ".pi/agent/auth.json"
-        assert not auth.exists() or "fixture-token" not in auth.read_text()
+        if auth.exists():
+            no_echo(auth.read_text())
         sessions = home / ".pi/agent/work-proxy-sessions"
         assert not sessions.exists()
-        server.reject = False
-        script(helper, '#!/bin/sh\nprintf "fixture-interactive\\n"\n')
+        script(helper, '#!/bin/sh\nprintf "fixture-key-interactive\\n"\n')
         fixture = home / "observe.ts"
         fixture.write_text('''import { appendFileSync } from "node:fs";
 export default function (pi) {
@@ -239,6 +285,46 @@ export default function (pi) {
 }
 ''')
         interactive = (shim, *safe_flags, "-e", str(fixture))
+        set_helper('''trap '' TERM
+sleep 60 &
+printf '%s\\n' "$!" > "$HOME/helper-child"
+printf 'fixture-key-canceled\\n'
+wait''')
+        with Terminal([*interactive, "--no-session", "fixture cancel auth"], home, env) as tty:
+            deadline = time.monotonic() + 5
+            child = home / "helper-child"
+            while not child.exists() or not child.stat().st_size:
+                assert time.monotonic() < deadline, tty.transcript()
+                tty.read(0.05)
+            pid = int(child.read_text())
+            try:
+                start = time.monotonic()
+                tty.send("\x1b")  # The interactive abort binding (Escape).
+                tty.expect("fixture-settled")
+                assert time.monotonic() - start < 4, "Cancel waited for the credential deadline"
+                no_echo(tty.transcript())
+                assert attempts.read_text().splitlines() == ["."]
+                assert server.requests == baseline, server.requests
+                tty.send("\x04")
+                no_echo(tty.finish())
+                (home / "shutdowns").unlink()
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                           text=True, capture_output=True).stdout.strip()
+                    if not state or state.startswith("Z"):
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("Credential helper descendant survived cancellation")
+            finally:
+                # Avoid leaving fixture processes running if an assertion fails.
+                try:
+                    os.kill(pid, 9)
+                except ProcessLookupError:
+                    pass
+
+        script(helper, '#!/bin/sh\nprintf "fixture-key-interactive\\n"\n')
         with Terminal([*interactive, "fixture proxy prompt"], home, env) as tty:
             tty.expect("fixture-settled")
             tty.expect("fixture-ok")
@@ -256,7 +342,9 @@ export default function (pi) {
         assert ROUTE_ERROR in output and f"To resume session {session_id}" in output, output
         (resume,) = [line for line in output.splitlines() if line.startswith("pi --direct ")]
         assert shlex.split(resume)[-2:] == ["--session", str(session)], resume
-        assert server.requests[3:] == [("/v1/responses", MODEL, "Bearer fixture-interactive", "low")]
+        assert server.requests == [*baseline, ("/v1/responses", MODEL, "Bearer fixture-key-interactive", "low")]
+        no_echo(output)
+        no_echo(session.read_text())
 
         # Execute the printed command exactly as shell text. Append only fixture
         # safety flags and a local direct prompt to verify which session opens.
