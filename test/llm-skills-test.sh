@@ -31,7 +31,7 @@ mkdir -p "$notes_repo/agents/pi-agents"
 printf 'bounded profile\n' > "$notes_repo/agents/pi-agents/bounded-investigator.md"
 
 common_skills=(agent-feedback-guidance akagent agent-orchestrator coding-workflow delegating-work durable-work-notes pr-review quota-axi skills-via-dots-notes task-self-cleanup tmux)
-work_skills=(atlas-updates bbc-conversion-cohort-ops confluence-work-blog creating-switcheroo-gates elbow-pits-oncall email-pr-review-triage jira-ticket-authoring preprod-asap-testing querying-bbc-core-reporting-db reading-non-hello-jira sfx-token-refresh slack-mcp work-agent-orchestrator work-coding-workflow work-identity work-investigation-tools work-pr-review)
+work_skills=(atlas-updates bbc-conversion-cohort-ops confluence-work-blog creating-switcheroo-gates elbow-pits-oncall email-pr-review-triage frontend-engineer-roster jira-ticket-authoring preprod-asap-testing querying-bbc-core-reporting-db reading-non-hello-jira sfx-token-refresh slack-mcp work-agent-orchestrator work-coding-workflow work-identity work-investigation-tools work-pr-review)
 # Use a real retired skill source so an accidental surviving symlink cannot
 # pass an absence check merely because its target is missing.
 for skill_name in "${common_skills[@]}" "${work_skills[@]}" managing-1password-cli; do
@@ -209,7 +209,7 @@ for retired_helper in liaison-relay liaison-replace; do
   test ! -L "$home/.local/bin/$retired_helper"
 done
 for root in .agents/skills .claude/skills .codex/skills .pi/agent/skills .rovodev/skills dev/.rovodev/skills; do
-  for skill in sfx-token-refresh work-investigation-tools work-agent-orchestrator work-coding-workflow work-pr-review; do
+  for skill in frontend-engineer-roster sfx-token-refresh work-investigation-tools work-agent-orchestrator work-coding-workflow work-pr-review; do
     test "$(readlink "$home/$root/$skill")" = "$notes_repo/agents/skills/$skill"
   done
 done
@@ -244,7 +244,8 @@ for skill_root in .claude/skills .codex/skills .pi/agent/skills; do
 done
 test ! -L "$home/.pi/agent/skills/twg-old"
 for root in .agents/skills .claude/skills .codex/skills .pi/agent/skills .rovodev/skills dev/.rovodev/skills; do
-  for skill in sfx-token-refresh work-investigation-tools work-agent-orchestrator work-coding-workflow work-pr-review; do
+  for skill in frontend-engineer-roster sfx-token-refresh work-investigation-tools work-agent-orchestrator work-coding-workflow work-pr-review; do
+    test ! -L "$home/$root/$skill"
     test ! -e "$home/$root/$skill"
   done
 done
