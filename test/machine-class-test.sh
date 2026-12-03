@@ -57,6 +57,9 @@ zsh_value=$(env -i \
   HOME="$home" \
   PATH="/usr/bin:/bin" \
   "$zsh_bin" -dfc 'source "$1/templates/.zshenv"; print -r -- "$MACHINE_CLASS"' zsh "$repo_root")
-[[ "$zsh_value" == personal ]]
+# Without a machine env file the zsh fallback detects Jamf, so the expectation depends on the host.
+expected_fallback=personal
+if [[ -d /usr/local/jamf || -x /usr/local/bin/jamf ]]; then expected_fallback=work; fi
+[[ "$zsh_value" == "$expected_fallback" ]]
 
 printf 'machine-class-test: ok\n'

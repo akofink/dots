@@ -351,9 +351,9 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             helper.read_nofollow(link / "config.toml")
 
     def test_diagnostics_do_not_quote_keys(self):
-        self.config.write_text('[hooks.state."/private/key"]\n[hooks.state."/private/key"]\n')
+        self.config.write_text('[hooks.state."/sentinel/key"]\n[hooks.state."/sentinel/key"]\n')
         result = self.run_functions("render_codex_config; sync_codex_agent_inbox")
-        self.assertNotIn("private", result.stderr)
+        self.assertNotIn("sentinel", result.stderr)
         self.assertIn("at line 2", result.stderr)
 
 
