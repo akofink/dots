@@ -805,26 +805,36 @@ sync_claude_agent_inbox() {
   fi
 }
 
-# Work hosts register the integrations-service remote MCP server for Claude Code at user scope,
-# generated from the same Pi template so the two cannot drift. Headers keep the ${VAR} references
-# (Claude Code expands them at connect time); no credential value is written to ~/.claude.json.
-# On other hosts only an entry identical to the generated one is removed.
-claude_integrations_service_config() {
-  jq -c '.mcpServers["integrations-service"] | {type: "http", url, headers}' "$DOTS_REPO/templates/dot_pi/agent/mcp.json"
+# Work hosts register the Pi template's MCP servers for Claude Code at user scope, generated from
+# the same template so the two cannot drift. Remote servers become type http and command servers
+# become type stdio. Headers, args and env keep their ${VAR} references (Claude Code expands them at
+# connect time); no credential value is written to ~/.claude.json. On other hosts only an entry
+# identical to the generated one is removed. atlassian-remote is intentionally not registered: it
+# needs an interactive browser OAuth flow (see the note in the work notes), so it stays a manual step.
+claude_pi_mcp_server_config() {
+  jq -ce --arg n "$1" '.mcpServers[$n] | if has("url") then {type: "http", url, headers}
+    else {type: "stdio", command, args} + (if .env then {env} else {} end) end' "$DOTS_REPO/templates/dot_pi/agent/mcp.json"
 }
 
-sync_claude_integrations_service() {
-  local want have
+sync_claude_pi_mcp_server() {
+  local name=$1 want have
   command -v claude > /dev/null || return 0
-  want=$(claude_integrations_service_config) || fatal "Failed to generate integrations-service Claude config"
-  have=$(jq -c '.mcpServers["integrations-service"] // empty' "$HOME/.claude.json" 2> /dev/null || :)
+  want=$(claude_pi_mcp_server_config "$name") || fatal "Failed to generate $name Claude config"
+  have=$(jq -c --arg n "$name" '.mcpServers[$n] // empty' "$HOME/.claude.json" 2> /dev/null || :)
   if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
     [[ "$have" == "$want" ]] && return 0
-    [[ -n "$have" ]] && { claude mcp remove --scope user integrations-service > /dev/null || fatal "Failed to replace integrations-service MCP server"; }
-    claude mcp add-json --scope user integrations-service "$want" > /dev/null || fatal "Failed to add integrations-service MCP server"
+    [[ -n "$have" ]] && { claude mcp remove --scope user "$name" > /dev/null || fatal "Failed to replace $name MCP server"; }
+    claude mcp add-json --scope user "$name" "$want" > /dev/null || fatal "Failed to add $name MCP server"
   elif [[ -n "$have" && "$have" == "$want" ]]; then
-    claude mcp remove --scope user integrations-service > /dev/null || fatal "Failed to remove integrations-service MCP server"
+    claude mcp remove --scope user "$name" > /dev/null || fatal "Failed to remove $name MCP server"
   fi
+}
+
+sync_claude_pi_mcp_servers() {
+  local name
+  for name in integrations-service ops-sherpa code-navigator-mcp; do
+    sync_claude_pi_mcp_server "$name"
+  done
 }
 
 # The file or its directory is a symlink, so it may belong to another host.
@@ -1087,7 +1097,7 @@ sync_claude_work_settings
 sync_claude_personal_settings
 sync_work_ai_proxy_settings || fatal "Failed to synchronize work AI proxy settings"
 sync_claude_agent_inbox
-sync_claude_integrations_service
+sync_claude_pi_mcp_servers
 
 if [[ $has_notes_agents -eq 1 ]]; then
   install_symlink "$agents_template" "$HOME/.agents/AGENTS.md"
