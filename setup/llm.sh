@@ -805,6 +805,28 @@ sync_claude_agent_inbox() {
   fi
 }
 
+# Work hosts register the integrations-service remote MCP server for Claude Code at user scope,
+# generated from the same Pi template so the two cannot drift. Headers keep the ${VAR} references
+# (Claude Code expands them at connect time); no credential value is written to ~/.claude.json.
+# On other hosts only an entry identical to the generated one is removed.
+claude_integrations_service_config() {
+  jq -c '.mcpServers["integrations-service"] | {type: "http", url, headers}' "$DOTS_REPO/templates/dot_pi/agent/mcp.json"
+}
+
+sync_claude_integrations_service() {
+  local want have
+  command -v claude > /dev/null || return 0
+  want=$(claude_integrations_service_config) || fatal "Failed to generate integrations-service Claude config"
+  have=$(jq -c '.mcpServers["integrations-service"] // empty' "$HOME/.claude.json" 2> /dev/null || :)
+  if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
+    [[ "$have" == "$want" ]] && return 0
+    [[ -n "$have" ]] && { claude mcp remove --scope user integrations-service > /dev/null || fatal "Failed to replace integrations-service MCP server"; }
+    claude mcp add-json --scope user integrations-service "$want" > /dev/null || fatal "Failed to add integrations-service MCP server"
+  elif [[ -n "$have" && "$have" == "$want" ]]; then
+    claude mcp remove --scope user integrations-service > /dev/null || fatal "Failed to remove integrations-service MCP server"
+  fi
+}
+
 # The file or its directory is a symlink, so it may belong to another host.
 codex_config_symlinked() {
   [[ -L "$1" || -L "${1%/*}" ]]
@@ -1065,6 +1087,7 @@ sync_claude_work_settings
 sync_claude_personal_settings
 sync_work_ai_proxy_settings || fatal "Failed to synchronize work AI proxy settings"
 sync_claude_agent_inbox
+sync_claude_integrations_service
 
 if [[ $has_notes_agents -eq 1 ]]; then
   install_symlink "$agents_template" "$HOME/.agents/AGENTS.md"
