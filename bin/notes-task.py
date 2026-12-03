@@ -674,12 +674,16 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
         else:
             integrate_linear(branch, path)
 
-    sync_env = None
-    if NOTES == AGENT_NOTES:
-        sync_env = {**os.environ, "NOTES_REPO": str(NOTES), "DOTS_SYNC_NOTES_ONLY": "1"}
+    # Publish syncs only the owning notes clone; dots, skill links and warmup wait for `syncdots`.
+    sync_env = {**os.environ, "NOTES_REPO": str(NOTES), "DOTS_SYNC_NOTES_ONLY": "1"}
     sync_command = [SYNCDOTS, "--quiet"]
     if no_prune:
         sync_command.append("--no-prune")
+    if NOTES != AGENT_NOTES:
+        # Incoming guidance changes reach this checkout here, so a later syncdots would not see them.
+        sync_env["DOTS_SYNC_GUIDANCE_MARKER"] = "1"
+    else:
+        sync_env.pop("DOTS_SYNC_GUIDANCE_MARKER", None)
     record_holder(descriptor, "sync")
     try:
         result = subprocess.run(sync_command, env=sync_env, timeout=SYNC_TIMEOUT)

@@ -65,7 +65,7 @@ if sys.argv[1:] == ["--help"]:
     sys.exit(0)
 open({str(self.sync_args)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")
 repo = os.environ["NOTES_REPO"]
-open({str(self.sync_calls)!r}, "a").write(repo + "\\t" + os.environ.get("DOTS_SYNC_NOTES_ONLY", "0") + "\\n")
+open({str(self.sync_calls)!r}, "a").write(repo + "\\t" + os.environ.get("DOTS_SYNC_NOTES_ONLY", "0") + "\\t" + os.environ.get("DOTS_SYNC_GUIDANCE_MARKER", "0") + "\\n")
 fail_once = os.environ.get("FAKE_SYNCDOTS_FAIL_ONCE")
 if fail_once and not os.path.exists(fail_once):
     open(fail_once, "w").close()
@@ -414,6 +414,10 @@ else:
                              ["--quiet", "--no-prune"])
             self.tool("publish", task)
             self.assertEqual(json.loads(self.sync_args.read_text().splitlines()[-1]), ["--quiet"])
+            # Both lanes are notes-only; only the canonical lane records guidance changes.
+            repo = self.operator_notes if legacy else self.notes
+            self.assertEqual(self.sync_calls.read_text().splitlines()[-1],
+                             f"{repo.resolve()}\t1\t{int(legacy)}")
 
     def test_publish_no_prune_refuses_old_sync_before_integration(self):
         self.open_and_commit("old-sync")
@@ -541,7 +545,7 @@ else:
         self.assertEqual(self.git(self.remote, "rev-list", "--count", f"{initial}..{remote_head}"), "1")
         self.assertNotIn("operator-untracked.md", self.git(self.remote, "ls-tree", "-r", "--name-only", remote_head))
         calls = self.sync_calls.read_text().splitlines()
-        self.assertEqual(calls, [f"{self.notes.resolve()}\t1"])
+        self.assertEqual(calls, [f"{self.notes.resolve()}\t1\t0"])
 
     def test_publish_lock_refuses_without_merging_and_can_be_retried(self):
         self.open_and_commit("locked")

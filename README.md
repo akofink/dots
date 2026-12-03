@@ -160,6 +160,7 @@ On `MACHINE_CLASS=work`, this automatic invocation passes `--no-prune` to preser
 Missing repositories remain harmless no-ops, but Git, lock, and skill-link failures are reported.
 If another sync holds the lock, `syncdots` waits with backoff for up to 180 seconds (`DOTS_SYNC_LOCK_WAIT=<seconds>`), printing the holder PID, phase and lock age while it waits and on timeout.
 After a sync that pulled changes, a background warmup holds the sync lock only while it runs `setup.sh --changed`; its daily and weekly updates hold a separate `warmup-lock`, so they no longer block later syncs.
+`notes-task publish` syncs only the notes clone that owns the task worktree (agent or canonical); run `syncdots` to sync dots, relink skills and start the warmup.
 `notes-task publish` likewise waits for another publication and for checkout operations for up to 420 seconds (`NOTES_TASK_LOCK_WAIT`). Run either in the background when a caller has a short command timeout.
 
 Use `syncdots --no-prune` when task resources or ignored evidence must remain in place.

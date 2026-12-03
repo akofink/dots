@@ -135,6 +135,20 @@ DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$notes_only_state" DOTS_REPO="$dots_repo"
 [[ $(git -C "$notes_repo" show HEAD:README) == *'incoming notes'* ]]
 [[ ! -e "$notes_repo/.sync-linked" ]]
 [[ ! -e "$notes_only_state/dots-sync/warmup.log" ]]
+[[ ! -e "$notes_only_state/dots-sync/guidance-changed" ]]
+
+# A canonical notes-only publication still records incoming guidance changes.
+mkdir -p "$external_notes/agents"
+printf 'guidance\n' > "$external_notes/agents/new.md"
+git -C "$external_notes" add agents/new.md
+git -C "$external_notes" commit -qm 'incoming guidance'
+git -C "$external_notes" push -q
+mkdir -p "$dots_repo/bin"
+cp "$repo_root/bin/dots-guidance-marker.py" "$dots_repo/bin/"
+DOTS_SYNC_NOTES_ONLY=1 DOTS_SYNC_GUIDANCE_MARKER=1 XDG_STATE_HOME="$notes_only_state" \
+  DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet >/dev/null
+[[ -e "$notes_only_state/dots-sync/guidance-changed" ]]
+[[ ! -e "$notes_only_state/dots-sync/warmup.log" ]]
 
 # Explicit preservation skips only pruning, regardless of flag order or notes-only lane.
 mkdir -p "$dots_repo/bin"

@@ -136,8 +136,9 @@ def main(real_pi):
         }
 
         def invoke(executable, *args, **overrides):
+            # Pi -p reads piped stdin to EOF; never inherit the caller's.
             return subprocess.run([executable, *args], cwd=home, env=env | overrides,
-                                  text=True, capture_output=True, timeout=30)
+                                  stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
 
         def run(*args, **overrides):
             return invoke(launcher, *args, **overrides)
