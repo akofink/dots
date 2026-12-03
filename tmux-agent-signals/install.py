@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Install tmux-only provider hooks without replacing other integrations."""
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shlex
 import sys
+import tempfile
 
 
 def link(source, target):
@@ -15,6 +17,45 @@ def link(source, target):
         print(f"Keeping existing provider hook: {target}", file=sys.stderr)
         return
     target.symlink_to(source)
+
+
+def add_codex_notify(config, script):
+    """Prepend `notify` to Codex config.toml, leaving every existing byte as it is.
+
+    The file holds the operator's hook trust, so it is replaced atomically, and only after the
+    shared helper confirms the result is valid TOML with the same hooks.state.
+    """
+    helper = Path(__file__).resolve().parent.parent / "bin/codex-hooks-state.py"
+    spec = importlib.util.spec_from_file_location("codex_hooks_state", helper)
+    state = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(state)
+    if state.symlinked(config):
+        print(f"{config} left unchanged: it or its directory is a symlink", file=sys.stderr)
+        return
+    if not config.exists():
+        return
+    original = state.read_nofollow(config)
+    # Codex has one notify command. Never displace an existing owner of that slot.
+    if any(line.strip().startswith(b"notify =") for line in original.split(b"\n")):
+        print("Codex notify already configured; leave it unchanged", file=sys.stderr)
+        return
+    command = json.dumps([sys.executable, str(script)])
+    updated = f"notify = {command}\n".encode() + original
+    try:
+        state.check(original.decode(), updated.decode())
+    except (state.CarryError, UnicodeError) as exc:
+        print(f"{config} left unchanged: {exc}", file=sys.stderr)
+        return
+    with tempfile.NamedTemporaryFile(dir=config.parent, delete=False) as temp:
+        try:
+            temp.write(updated)
+            temp.close()
+            if state.symlinked(config) or state.read_nofollow(config) != original:
+                print(f"{config} left unchanged: it changed during the update", file=sys.stderr)
+                return
+            os.replace(temp.name, config)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
 
 
 def unsandboxed_agent_commands(home):
@@ -104,15 +145,7 @@ def main():
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         print(f"Codex hook setup skipped: {exc}", file=sys.stderr)
 
-    # Codex has one notify command. Never displace an existing owner of that slot.
-    config = home / ".codex/config.toml"
-    if config.exists():
-        content = config.read_text()
-        if any(line.strip().startswith("notify =") for line in content.splitlines()):
-            print("Codex notify already configured; leave it unchanged", file=sys.stderr)
-        else:
-            cmd = json.dumps([sys.executable, str(home / ".codex/tmux-agent-state.py")])
-            config.write_text(f"notify = {cmd}\n" + content)
+    add_codex_notify(home / ".codex/config.toml", home / ".codex/tmux-agent-state.py")
 
 
 if __name__ == "__main__":

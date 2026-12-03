@@ -805,10 +805,112 @@ sync_claude_agent_inbox() {
   fi
 }
 
+# The file or its directory is a symlink, so it may belong to another host.
+codex_config_symlinked() {
+  [[ -L "$1" || -L "${1%/*}" ]]
+}
+
+# Replace a Codex config with a prepared file, atomically, unless it changed since the snapshot
+# was read (Codex may record or revoke trust at any time).
+install_codex_config() {
+  local staged="$1" snapshot="$2" config="$3" next
+  next=$(mktemp "${config}.XXXXXX") || fatal "Failed to create Codex config temp file"
+  cat "$staged" > "$next" || fatal "Failed to stage $config"
+  chmod 600 "$next"
+  if codex_config_symlinked "$config" || ! cmp -s "$snapshot" "$config"; then
+    rm -f "$next"
+    warn "Leaving $config unchanged: it changed during the update"
+    return 0
+  fi
+  mv -f "$next" "$config" || fatal "Failed to replace $config"
+}
+
+# Create a missing Codex config, never over one that appears meanwhile (ln does not clobber).
+create_codex_config() {
+  local staged="$1" config="$2" next
+  next=$(mktemp "${config}.XXXXXX") || fatal "Failed to create Codex config temp file"
+  cat "$staged" > "$next" || fatal "Failed to stage $config"
+  if codex_config_symlinked "$config" || ! ln "$next" "$config" 2> /dev/null; then
+    warn "Leaving $config unchanged: it appeared during the update"
+  fi
+  rm -f "$next"
+}
+
+# Copy (never move) the snapshot into the backups, unless an independent file there already holds
+# the same bytes. Never overwrites: a taken name moves to the next stamp, which stays in the
+# 12-digit form dots-backups.sh recognizes.
+backup_codex_config() {
+  local snapshot="$1" config="$2" backup prefix stamp partial
+  prefix=$(backup_path_prefix "$config") || fatal "Failed to determine backup path for $config"
+  # Compare the snapshot, not the live file, which may have changed since it was read.
+  for backup in "$prefix".old.*; do
+    [[ -f "$backup" && ! -L "$backup" ]] && cmp -s "$snapshot" "$backup" && return 0
+  done
+  mkdir -p "$(dirname -- "$prefix")"
+  stamp=$(date +%y%m%d%H%M%S) || fatal "Failed to generate backup timestamp"
+  backup="$prefix.old.$stamp"
+  # Complete a private copy first; ln then publishes it only where nothing exists.
+  partial=$(mktemp "${prefix}.partial.XXXXXX") || fatal "Failed to back up $config"
+  if ! cat "$snapshot" > "$partial"; then
+    rm -f "$partial"
+    fatal "Failed to back up $config"
+  fi
+  # A directory in the way would make ln create inside it, so skip any existing name first.
+  until [[ ! -e "$backup" && ! -L "$backup" ]] && ln "$partial" "$backup" 2> /dev/null; do
+    if [[ ! -e "$backup" && ! -L "$backup" ]]; then
+      rm -f "$partial"
+      fatal "Failed to back up $config"
+    fi
+    stamp=$((10#$stamp + 1))
+    backup="$prefix.old.$stamp"
+  done
+  rm -f "$partial"
+}
+
+# Render config.toml over the existing file, keeping only Codex's hooks.state (the operator's hook
+# trust). If the file is unparseable (it is then also backed up), its trust cannot be carried, it or
+# its directory is a symlink, or python3 cannot validate TOML (no tomllib), it is left alone, and a
+# missing one is not created.
+render_codex_config() {
+  local config="$HOME/.codex/config.toml" staged snapshot status=0
+  if codex_config_symlinked "$config"; then
+    warn "Leaving $config unchanged: it or its directory is a symlink"
+    return 0
+  fi
+  staged=$(mktemp) || fatal "Failed to create Codex config temp file"
+  snapshot=$(mktemp) || fatal "Failed to create Codex config temp file"
+  envsubst < "$DOTS_REPO/templates/dot_codex/config.toml" > "$staged" || fatal "Failed to render Codex config"
+  if [[ ! -e "$config" ]]; then
+    # Nothing to preserve; still never install unvalidated TOML or a trust entry.
+    python3 "$DOTS_REPO/bin/codex-hooks-state.py" --check /dev/null "$staged" || status=$?
+    if [[ "$status" == 0 ]]; then
+      create_codex_config "$staged" "$config"
+    else
+      warn "Not creating $config: the rendered template could not be validated"
+    fi
+  else
+    python3 "$DOTS_REPO/bin/codex-hooks-state.py" --read "$config" > "$snapshot" || fatal "Failed to read $config"
+    python3 "$DOTS_REPO/bin/codex-hooks-state.py" "$snapshot" "$staged" || status=$?
+    if [[ "$status" != 0 ]]; then
+      # Fail safe: the live file stays. An unparseable one also gets a backup before it is fixed.
+      [[ "$status" != 2 ]] || backup_codex_config "$snapshot" "$config"
+      warn "Leaving $config unchanged"
+    elif ! cmp -s "$staged" "$snapshot"; then
+      backup_codex_config "$snapshot" "$config"
+      install_codex_config "$staged" "$snapshot" "$config"
+    fi
+  fi
+  rm -f "$staged" "$snapshot"
+}
+
 # Codex config.toml: one marker-delimited block, rendered from the adapter's own per-launch entries.
 sync_codex_agent_inbox() {
   local config="$HOME/.codex/config.toml" begin='# BEGIN agent-inbox (dots; host switch agent-workflow/direct-cli.json)'
-  local end='# END agent-inbox' block='' tmp
+  local end='# END agent-inbox' block='' tmp snapshot
+  if codex_config_symlinked "$config"; then
+    warn "Leaving $config unchanged: it or its directory is a symlink"
+    return 0
+  fi
   [[ -f "$config" ]] || return 0
   if agent_inbox_attended_enabled; then
     block=$("$(agent_inbox_adapter)" config --cli codex --mode auto |
@@ -816,21 +918,37 @@ sync_codex_agent_inbox() {
       fatal "Failed to generate agent-inbox Codex config"
   fi
   tmp=$(mktemp "${config}.XXXXXX") || fatal "Failed to create Codex config temp file"
-  awk -v b="$begin" -v e="$end" '$0 == b { skip = 1; next } $0 == e { skip = 0; next } !skip' "$config" > "$tmp"
+  snapshot=$(mktemp) || fatal "Failed to create Codex config temp file"
+  python3 "$DOTS_REPO/bin/codex-hooks-state.py" --read "$config" > "$snapshot" || fatal "Failed to read $config"
+  if ! LC_ALL=C awk -v b="$begin" -v e="$end" '$0 == b { skip = 1; next } $0 == e { skip = 0; next } !skip' "$snapshot" > "$tmp"; then
+    rm -f "$tmp" "$snapshot"
+    warn "Leaving $config unchanged: filtering it failed"
+    return 0
+  fi
+  # Codex writes new tables before a trailing comment, so its hooks.state can sit inside the block.
+  if ! python3 "$DOTS_REPO/bin/codex-hooks-state.py" "$snapshot" "$tmp"; then
+    rm -f "$tmp" "$snapshot"
+    warn "Leaving $config unchanged"
+    return 0
+  fi
   if [[ -n "$block" ]]; then
-    if grep -q '^\[mcp_servers\.agent-inbox\]' "$tmp"; then
-      rm -f "$tmp"
+    if LC_ALL=C grep -q '^\[mcp_servers\.agent-inbox\]' "$tmp"; then
+      rm -f "$tmp" "$snapshot"
       printf 'Skipping agent-inbox Codex block: an unmanaged [mcp_servers.agent-inbox] exists in %s\n' "$config" >&2
       return 0
     fi
-    printf '%s\n%s\n%s\n' "$begin" "$block" "$end" >> "$tmp"
+    if ! printf '%s\n%s\n%s\n' "$begin" "$block" "$end" >> "$tmp"; then
+      rm -f "$tmp" "$snapshot"
+      warn "Leaving $config unchanged: writing the new block failed"
+      return 0
+    fi
   fi
-  if cmp -s "$tmp" "$config"; then
-    rm -f "$tmp"
-  else
-    chmod 600 "$tmp"
-    mv -f "$tmp" "$config"
+  if ! python3 "$DOTS_REPO/bin/codex-hooks-state.py" --check "$snapshot" "$tmp"; then
+    warn "Leaving $config unchanged"
+  elif ! cmp -s "$tmp" "$snapshot"; then
+    install_codex_config "$tmp" "$snapshot" "$config"
   fi
+  rm -f "$tmp" "$snapshot"
 }
 
 if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
@@ -913,7 +1031,7 @@ mkdir -p \
 
 sync_codex_work_rules
 
-eval_template "$DOTS_REPO/templates/dot_codex/config.toml" "$HOME/.codex/config.toml"
+render_codex_config
 sync_codex_agent_inbox
 eval_template "$DOTS_REPO/templates/dot_codex/rules/dots.rules" "$HOME/.codex/rules/dots.rules" ''
 # Pi settings contain user-managed providers, model lists, and UI preferences.
