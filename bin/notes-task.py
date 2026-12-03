@@ -6,6 +6,7 @@ Agents call this instead of running git worktree or git branch in the notes repo
   notes-task open <task-id>      create or reuse ~/dev/worktrees/notes/<task-id> on docs/<task-id>
   notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync
   notes-task prune [--dry-run]   retire published idle task worktrees into recovery (syncdots runs this)
+  notes-task retired [--json]   read-only list of recovery checkouts with age and size
   notes-task park <name> --reason <text>
                                  retire an idle, unowned, unpublished worktree; keep its branch and pin
                                  refs/notes-task/parked/<name> (--checkpoint-dirty commits edits first)
@@ -1171,6 +1172,54 @@ def prune_repo(args, owned, cutoff, stats):
     return failed
 
 
+def retired_checkouts():
+    """Read-only view of the recovery checkouts: age since retirement, size, branch and clone."""
+    global NOTES
+    registered, original = {}, NOTES
+    try:
+        for repo in configured_repos():
+            NOTES = repo
+            for entry in worktrees():
+                registered[Path(entry["worktree"])] = (repo, entry.get("branch", "").removeprefix("refs/heads/"))
+    finally:
+        NOTES = original
+    base = ROOT / ".notes-task-retired"
+    if base.is_symlink() or not base.is_dir():
+        return []
+    items = []
+    for container in sorted(base.iterdir()):
+        if container.is_symlink() or not container.is_dir():
+            continue
+        for path in sorted(container.iterdir()):
+            repo, branch = registered.get(path, ("", ""))
+            size = 0
+            for directory, dirs, files in os.walk(path):
+                for name in [*dirs, *files]:
+                    try:
+                        info = (Path(directory) / name).lstat()
+                    except OSError:
+                        continue
+                    size += getattr(info, "st_blocks", 0) * 512 or info.st_size
+            # The container's mtime is the retirement time.
+            items.append({"name": path.name, "path": str(path), "repository": str(repo), "branch": branch,
+                          "age_days": round((time.time() - container.stat().st_mtime) / 86400, 1),
+                          "bytes": size})
+    return items
+
+
+def cmd_retired(args):
+    items = retired_checkouts()
+    if args.json:
+        print(json.dumps({"schema": 1, "items": items}))
+        return 0
+    for item in sorted(items, key=lambda i: -i["age_days"]):
+        print(f"{item['age_days']:6.1f}d  {item['bytes'] / 2**20:8.1f}M  {item['name']}  "
+              f"{item['branch'] or '(unregistered)'}")
+    print(f"notes-task: {len(items)} retired checkouts, {sum(i['bytes'] for i in items) / 2**30:.2f}G "
+          "(read-only; nothing expires them)")
+    return 0
+
+
 class HardStop(BaseException):
     """Raised by the prune alarm; not an Exception so per-repo handlers cannot swallow it."""
 
@@ -1369,6 +1418,8 @@ def main():
     p.add_argument("--task-id", action="append", default=[])
     p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
                    help="idle window in hours (default %(default)s)")
+    p = sub.add_parser("retired", help="Read-only list of recovery checkouts with age and size")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("park", help="Remove an idle unowned worktree, keeping its branch and a pinned parked ref")
     p.add_argument("name", help="worktree directory name under the notes worktree root")
     p.add_argument("--reason", required=True)
@@ -1385,7 +1436,7 @@ def main():
         with retirement_lock(phase=args.command):
             return {"open": cmd_open, "park": cmd_park, "prune": cmd_prune}[args.command](args)
     return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
-            "inventory": cmd_inventory, "park": cmd_park}[args.command](args)
+            "inventory": cmd_inventory, "park": cmd_park, "retired": cmd_retired}[args.command](args)
 
 
 if __name__ == "__main__":

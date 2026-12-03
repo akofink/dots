@@ -938,6 +938,17 @@ else:
                           "'worktree', 'remove'", "'update-ref', '-d'"):
             self.assertNotIn(operation, source)
 
+    def test_retired_lists_recovery_checkouts_without_changing_them(self):
+        path = self.open_and_commit("listed")
+        self.tool("publish", "listed")
+        self.tool("prune", "--idle-hours", "0")
+        self.assertFalse(path.exists())
+        [item] = json.loads(self.tool("retired", "--json").stdout)["items"]
+        self.assertEqual((item["name"], item["branch"]), ("listed", "docs/listed"))
+        self.assertGreater(item["bytes"], 0)
+        self.assertTrue((Path(item["path"]) / "listed.md").exists())
+        self.assertIn("1 retired checkouts", self.tool("retired").stdout)
+
     def git_metadata(self):
         snapshot = {}
         for clone in (self.notes, self.operator_notes):
