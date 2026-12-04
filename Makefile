@@ -23,6 +23,7 @@ test:
 .PHONY: test-pi-proxy
 test-pi-proxy:
 	python3 test/pi-work-proxy-test.py "$(PI)"
+	python3 test/pi-work-proxy-budget.py "$(PI)"
 
 .PHONY: clean
 clean:

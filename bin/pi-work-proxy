@@ -78,5 +78,6 @@ extension="${launcher%/*}/../pi/work-responses-proxy.ts"
 export PI_WORK_PROXY_ORIGIN="$proxy_url" PI_WORK_PROXY_HELPER="$helper"
 # Keep existing work histories discoverable after a provider switch.
 proxy_sessions="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/work-proxy-sessions"
+# macOS Bash 3 treats an empty array as unset under nounset.
 exec "$pi" -e "$extension" --provider "$provider" --model "$model" \
-  --session-dir "$proxy_sessions" "${args[@]}"
+  --session-dir "$proxy_sessions" ${args[@]+"${args[@]}"}

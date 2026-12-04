@@ -90,6 +90,73 @@ async function mintKey(helper: string, origin: string, requestSignal: AbortSigna
   }
 }
 
+function interactiveResponses(pi: ExtensionAPI) {
+  const native = openAIResponsesApi();
+  let budget: { ms: number; bytes: number; ctx: ExtensionContext } | undefined;
+  const describe = () => budget
+    ? `Work proxy budget: ${budget.ms || "unlimited"} ms, ${budget.bytes || "unlimited"} event bytes.`
+    : "Work proxy budget off.";
+
+  pi.registerCommand("proxy-budget", {
+    description: "Show or set interactive work proxy response limits: <ms> <event-bytes> (0 = unlimited), or off",
+    handler: async (args, ctx) => {
+      if (ctx.mode !== "tui" || !ctx.isIdle()) {
+        ctx.ui.notify("Set the work proxy budget in an idle interactive session.", "warning");
+        return;
+      }
+      const input = args.trim();
+      if (input === "off") budget = undefined;
+      else if (input) {
+        const match = /^(\d+)\s+(\d+)$/.exec(input);
+        const ms = Number(match?.[1]);
+        const bytes = Number(match?.[2]);
+        if (!match || ms > 2_147_483_647 || !Number.isSafeInteger(bytes)) {
+          ctx.ui.notify("Use /proxy-budget <ms> <event-bytes> or /proxy-budget off. Use 0 for unlimited.", "warning");
+          return;
+        }
+        budget = ms || bytes ? { ms, bytes, ctx } : undefined;
+      }
+      ctx.ui.notify(describe(), "info");
+    },
+  });
+  pi.on("session_shutdown", () => { budget = undefined; });
+
+  const api: typeof native = {
+    ...native,
+    streamSimple(model, context, options) {
+      const current = budget;
+      const signal = options?.signal;
+      // Only a foreground session request shares both the run signal and session ID.
+      if (!current || !signal || signal !== current.ctx.signal ||
+          options?.sessionId !== current.ctx.sessionManager.getSessionId()) {
+        return native.streamSimple(model, context, options);
+      }
+      const { ms, bytes, ctx } = current;
+      const deadline = ms ? performance.now() + ms : Infinity;
+      let received = 0;
+      const cancel = (reason: string) => {
+        if (budget !== current || signal.aborted || ctx.signal !== signal) return;
+        ctx.abort(); // Pi restores queued input to the editor on an interactive abort.
+        ctx.ui.notify(`Work proxy response stopped at the ${reason} limit.`, "warning");
+      };
+      const timer = ms ? setTimeout(() => cancel(`${ms} ms`), ms) : undefined;
+      const response = native.streamSimple(model, context, {
+        ...options,
+        async onProviderStreamEvent(event, requestModel) {
+          if (bytes) received += Buffer.byteLength(JSON.stringify(event));
+          if (performance.now() >= deadline) cancel(`${ms} ms`);
+          else if (bytes && received > bytes) cancel(`${bytes} event-byte`);
+          signal.throwIfAborted();
+          await options?.onProviderStreamEvent?.(event, requestModel);
+        },
+      });
+      void response.result().then(() => clearTimeout(timer));
+      return response;
+    },
+  };
+  return api;
+}
+
 export default function (pi: ExtensionAPI) {
   const origin = process.env.PI_WORK_PROXY_ORIGIN;
   const helper = process.env.PI_WORK_PROXY_HELPER;
@@ -99,7 +166,7 @@ export default function (pi: ExtensionAPI) {
     id: provider,
     name: "Work proxy",
     baseUrl,
-    api: openAIResponsesApi(),
+    api: interactiveResponses(pi),
     auth: {
       apiKey: {
         name: "Work proxy credential helper",

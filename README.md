@@ -142,6 +142,16 @@ Credential acquisition has an eight-second total deadline and retries once for r
 connection, or transport timeout failures. Cancellation stops credential acquisition, and failed
 acquisition sends no model request. This does not retry model requests.
 
+In the interactive editor, `/proxy-budget <milliseconds> <event-bytes>` sets optional limits
+for each foreground proxy response. Use `0` for either unlimited value, `/proxy-budget` to
+inspect the limits, or `/proxy-budget off` to clear them. Each session starts with limits off.
+The clock starts after authentication and includes provider retry waits. The byte limit counts
+the UTF-8 size of each parsed Responses event serialized as compact JSON, including tool
+arguments, metadata and repeated final items. Pi checks it as each event arrives. On reaching
+the deadline or exceeding the byte limit, Pi aborts the run and restores queued messages and
+your draft to the editor. Press Enter when ready to submit. Direct models, tool execution and
+background compaction keep their usual behavior.
+
 Sessions launched through the work shim use the existing work history directory. A failed
 proxy request stays on the proxy route.
 
