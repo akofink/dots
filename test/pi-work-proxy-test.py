@@ -18,6 +18,7 @@ import tempfile
 import termios
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -33,6 +34,7 @@ class Responses(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.inputs.append(data["input"])
         self.server.requests.append((self.path, data["model"], self.headers["Authorization"],
                                      data.get("reasoning", {}).get("effort")))
         if self.server.reject:
@@ -49,7 +51,7 @@ class Responses(BaseHTTPRequestHandler):
         for event in (
             {"type": "response.created", "response": {"id": "resp_fixture"}},
             {"type": "response.output_item.done", "output_index": 0, "item": item},
-            {"type": "response.completed", "response": {"status": "completed", "model": MODEL}},
+            {"type": "response.completed", "response": {"status": "completed", "model": data["model"]}},
         ):
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 
@@ -111,14 +113,22 @@ class Terminal:
         return self.output.decode(errors="replace").replace("\r", "")
 
 
-def main(real_pi):
-    # Exercise shell quoting in the direct resume command as well as startup.
-    with tempfile.TemporaryDirectory(prefix="pi work's proxy.") as tmp, HTTPServer(
-        ("127.0.0.1", 0), Responses
-    ) as server:
-        server.requests, server.reject = [], False
+@contextmanager
+def endpoint():
+    with HTTPServer(("127.0.0.1", 0), Responses) as server:
+        server.requests, server.inputs, server.reject = [], [], False
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def main(real_pi):
+    # Exercise shell quoting in the direct resume command as well as startup.
+    with tempfile.TemporaryDirectory(prefix="pi work's proxy.") as tmp, endpoint() as server, endpoint() as direct:
         home = Path(tmp)
         managed = home / ".pi/agent/bin/pi"
         helper = home / ".local/bin/internal-ai-proxy-api-key-helper"
@@ -156,7 +166,7 @@ def main(real_pi):
         expect_success(run("--model", "other", MACHINE_CLASS="personal"), "direct:other")
         expect_success(run("arg", MACHINE_CLASS=""), "direct:arg")
         assert "only supports" in run("--model", "other").stderr
-        assert "other providers" in run("--provider", "openai", "--model", MODEL).stderr
+        assert "use --model openai-codex/" in run("--provider", "openai-codex", "--model", DIRECT_MODEL).stderr
         assert "endpoint is not configured" in run().stderr
         assert "not supported" in run("--session", "direct.jsonl").stderr
         assert "not supported" in run("--api-key", "synthetic").stderr
@@ -167,6 +177,11 @@ def main(real_pi):
         provision.write_text(origin + "\n")
         assert "helper is missing" in run().stderr
         assert "HTTPS origin" in run(INTERNAL_AI_PROXY_URL="https://fake.test@other.test").stderr
+        script(helper, "#!/bin/sh\nexit 1\n")
+        # The fully qualified spelling can select direct Sol despite the legacy alias.
+        args = run("--model", f"openai-codex/{MODEL}").stdout.splitlines()
+        start = args.index("direct:--provider")
+        assert args[start + 1:start + 4] == ["direct:openai-codex", "direct:--model", f"direct:{MODEL}"]
         managed.unlink()
         managed.symlink_to(real_pi)
         script(helper, f'''#!/bin/sh
@@ -176,7 +191,7 @@ printf 'fixture-key-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
 ''')
         (managed.parent.parent / "models.json").write_text(json.dumps({
             "providers": {"direct-fixture": {
-                "baseUrl": origin + "/unexpected-route",
+                "baseUrl": f"http://127.0.0.1:{direct.server_port}/v1",
                 "api": "openai-responses",
                 "apiKey": "synthetic-direct",
                 "models": [{"id": DIRECT_MODEL, "name": "Astra Fixture"}],
@@ -203,8 +218,13 @@ printf 'fixture-key-token-%s\\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
 }
 ''')
         result = invoke(shim, "-e", str(switch), *flags)
-        assert result.returncode == 2 and ROUTE_ERROR in result.stderr, result
-        assert "No saved session to resume" in result.stderr and "pi --direct" in result.stderr
+        expect_success(result, "fixture-ok")
+        for selection in (("--model", f"direct-fixture/{DIRECT_MODEL}"),
+                          ("--provider", "direct-fixture", "--model", DIRECT_MODEL)):
+            expect_success(invoke(shim, *selection, *flags), "fixture-ok")
+        direct_request = ("/v1/responses", DIRECT_MODEL, "Bearer synthetic-direct")
+        assert [r[:3] for r in direct.requests] == [direct_request] * 3
+        assert len((home / "mints").read_text().splitlines()) == 2
         assert server.requests == [expected(1), expected(2)], server.requests
 
         server.reject = True
@@ -269,8 +289,9 @@ printf 'fixture-key-recovered\\n'
         fixture = home / "observe.ts"
         fixture.write_text('''import { appendFileSync } from "node:fs";
 export default function (pi) {
+  let settled = 0;
   pi.on("resources_discover", (_event, ctx) => ctx.ui.setStatus("fixture", "fixture-ready"));
-  pi.on("agent_settled", (_event, ctx) => ctx.ui.setStatus("fixture", "fixture-settled"));
+  pi.on("agent_settled", (_event, ctx) => ctx.ui.setStatus("fixture", "fixture-settled-" + ++settled));
   pi.on("session_shutdown", (event, ctx) => {
     appendFileSync(process.env.HOME + "/shutdowns", `${event.reason} ${ctx.sessionManager.getSessionId()}\\n`);
   });
@@ -325,15 +346,28 @@ wait''')
                 except ProcessLookupError:
                     pass
 
-        script(helper, '#!/bin/sh\nprintf "fixture-key-interactive\\n"\n')
+        set_helper("printf 'fixture-key-interactive\\n'")
         with Terminal([*interactive, "fixture proxy prompt"], home, env) as tty:
-            tty.expect("fixture-settled")
+            tty.expect("fixture-settled-1")
             tty.expect("fixture-ok")
-            tty.send(f"/model direct-fixture/{DIRECT_MODEL}\r")
-            tty.expect("No matching models")  # The picker opens in scoped mode.
-            tty.send("\t")  # Show all authenticated models.
+            tty.send("/model Astra Fixture\r")
+            tty.expect("Only showing models from configured providers")
             tty.expect("Astra Fixture")
             tty.send("\r")
+            tty.expect(f"Model: {DIRECT_MODEL}")
+            tty.send("fixture direct prompt\r")
+            tty.expect("fixture-settled-2")
+            assert attempts.read_text().splitlines() == ["."]
+            tty.send(f"/model work-responses-proxy/{MODEL}\r")
+            tty.expect(f"Model: {MODEL}")
+            tty.send("fixture switched back\r")
+            tty.expect("fixture-settled-3")
+            assert attempts.read_text().splitlines() == [".", "."]
+
+            # A broken proxy registration must still stop before another request.
+            tty.send("/fixture-remove-route\r")
+            tty.expect("fixture-route-removed")
+            tty.send("must not send\r")
             output = tty.finish()
 
         (session,) = sessions.glob("*.jsonl")
@@ -343,18 +377,24 @@ wait''')
         assert ROUTE_ERROR in output and f"To resume session {session_id}" in output, output
         (resume,) = [line for line in output.splitlines() if line.startswith("pi --direct ")]
         assert shlex.split(resume)[-2:] == ["--session", str(session)], resume
-        assert server.requests == [*baseline, ("/v1/responses", MODEL, "Bearer fixture-key-interactive", "low")]
+        proxy_request = ("/v1/responses", MODEL, "Bearer fixture-key-interactive", "low")
+        assert server.requests == [*baseline, proxy_request, proxy_request]
+        assert [r[:3] for r in direct.requests] == [direct_request] * 4
+        assert "fixture proxy prompt" in json.dumps(direct.inputs[-1])
+        assert "fixture direct prompt" in json.dumps(server.inputs[-1])
+        entries = [json.loads(line) for line in session.read_text().splitlines()]
+        replies = [e["message"] for e in entries if e["type"] == "message" and e["message"]["role"] == "assistant"]
+        assert [msg["provider"] for msg in replies] == ["work-responses-proxy", "direct-fixture", "work-responses-proxy"]
         no_echo(output)
         no_echo(session.read_text())
 
-        # Execute the printed command exactly as shell text. Append only fixture
-        # safety flags and a local direct prompt to verify which session opens.
-        direct_args = (*safe_flags, "--mode", "json", "fixture explicit direct resume")
+        # Execute the printed command with the fixture's explicit direct model.
+        direct_args = (*safe_flags, "--model", f"direct-fixture/{DIRECT_MODEL}", "--mode", "json", "fixture explicit direct resume")
         result = invoke("/bin/bash", "-c", f"exec {resume} {shlex.join(direct_args)}")
         expect_success(result, "fixture-ok")
         assert json.loads(result.stdout.splitlines()[0])["id"] == session_id, result.stdout
         assert "fixture proxy prompt" in session.read_text() and "fixture explicit direct resume" in session.read_text()
-        assert server.requests[-1][:3] == ("/unexpected-route/responses", DIRECT_MODEL, "Bearer synthetic-direct")
+        assert [r[:3] for r in direct.requests] == [direct_request] * 5
 
         before = list(server.requests)
         with Terminal([*interactive, "--no-session"], home, env) as tty:
@@ -370,13 +410,12 @@ wait''')
             output = tty.finish()
         assert ROUTE_ERROR in output and "No saved session to resume" in output, output
         assert server.requests == before, server.requests
+        assert len(direct.requests) == 5
 
         assert invoke(link, "off").returncode == 0 and shim.readlink() == managed
         shim.unlink()
         script(shim, "#!/bin/sh\\nexit 99\\n")
         assert invoke(link, "on").returncode and shim.is_file() and not shim.is_symlink()
-        server.shutdown()
-        thread.join()
     print("pi-work-proxy-test: ok")
 
 

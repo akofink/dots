@@ -97,6 +97,7 @@ export default function (pi: ExtensionAPI) {
   const baseUrl = `${origin}/v1`;
   pi.registerProvider(createProvider({
     id: provider,
+    name: "Work proxy",
     baseUrl,
     api: openAIResponsesApi(),
     auth: {
@@ -104,7 +105,7 @@ export default function (pi: ExtensionAPI) {
         name: "Work proxy credential helper",
         // Startup and the model picker must not mint a credential.
         async check() { return { type: "api_key", source: "Work proxy credential helper" }; },
-        async resolve({ signal }) { return { auth: { apiKey: await mintKey(helper, origin, signal) } }; },
+        async resolve({ signal }) { return { auth: { apiKey: await mintKey(helper, origin, signal), baseUrl } }; },
       },
     },
     models: [{
@@ -126,8 +127,11 @@ export default function (pi: ExtensionAPI) {
   const isProxy = (model: ExtensionContext["model"]) =>
     model?.provider === provider && model.id === id && model.api === api && model.baseUrl === baseUrl;
   let stopping = false;
-  const routeIsValid = (ctx: ExtensionContext) =>
-    !stopping && isProxy(ctx.model) && isProxy(ctx.modelRegistry.find(provider, id));
+  function routeIsValid(ctx: ExtensionContext) {
+    if (stopping || !ctx.model) return false;
+    if (ctx.model.provider !== provider) return true;
+    return isProxy(ctx.model) && isProxy(ctx.modelRegistry.find(provider, id));
+  }
 
   function explainStop(ctx: ExtensionContext) {
     const file = ctx.sessionManager.getSessionFile();
@@ -142,8 +146,6 @@ export default function (pi: ExtensionAPI) {
   function stop(ctx: ExtensionContext) {
     if (ctx.mode !== "tui") hardStop(ctx);
     if (stopping) return;
-    // Pi emits model_select after applying the selection. Throwing does not
-    // veto it, and an asynchronous rollback could race a provider request.
     stopping = true;
     if (!ctx.isIdle()) ctx.abort();
     ctx.shutdown();
@@ -160,7 +162,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", (_event, ctx) => { if (!routeIsValid(ctx)) stop(ctx); });
-  pi.on("model_select", (event, ctx) => { if (!isProxy(event.model) || !routeIsValid(ctx)) stop(ctx); });
+  pi.on("model_select", (_event, ctx) => { if (!routeIsValid(ctx)) stop(ctx); });
   pi.on("input", (_event, ctx) => {
     if (routeIsValid(ctx)) return;
     stop(ctx);

@@ -130,15 +130,20 @@ through `~/.local/bin/pi` to GPT-6.2 Sol via OpenAI Responses. The managed Pi bi
 and running sessions are not changed. An explicit Sol selection from an existing Codex-based
 launch template is also routed to the proxy.
 
-Pi runs the official helper for each model request, not at startup or when listing models.
+In a work session, open `/model` to choose among your configured providers. Choose
+`work-responses-proxy/gpt-6.2-sol` to switch back to the proxy. The next prompt uses the
+selected provider with the current conversation history. To start on a direct model with
+the proxy still in the picker, use `pi --model <provider>/<model>`.
+In a work-proxy session opened before this change, run `/reload` once at idle. Its original
+model scope still applies, so press Tab in the picker to show all configured models.
+
+Pi runs the official helper for each proxy request. Other providers use their own authentication.
 Credential acquisition has an eight-second total deadline and retries once for recognized DNS,
 connection, or transport timeout failures. Cancellation stops credential acquisition, and failed
 acquisition sends no model request. This does not retry model requests.
 
-Proxy sessions have their own history and never retry against a direct provider. If you select an
-unsupported model in the interactive picker, Pi closes the session and prints a `pi --direct`
-command for reopening the exact saved session. Use that command, not Pi's generic resume line,
-if you want to proceed on another route. Unsaved sessions cannot be resumed.
+Sessions launched through the work shim use the existing work history directory. A failed
+proxy request stays on the proxy route.
 
 Use `pi --direct` (first argument) or `PI_DIRECT=1 pi` to opt out when starting Pi. To undo the
 proxy default, run `bin/pi-work-proxy-link off`.

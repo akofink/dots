@@ -29,22 +29,30 @@ while (( $# )); do
       (( $# )) || fail "$arg requires a value"
       if [[ "$arg" == --provider ]]; then requested_provider=$1; else requested_model=$1; fi
       shift ;;
-    --provider=*|--model=*|--models|--models=*|--api-key*|--session-dir*|--session|--session=*|--fork|--fork=*)
+    --provider=*|--model=*|--api-key*|--session-dir*|--session|--session=*|--fork|--fork=*)
       fail "$arg is not supported in work proxy mode; use pi --direct for the original arguments" ;;
     *) args+=("$arg") ;;
   esac
 done
-case "$requested_model" in
-  ''|"$model"|"$provider/$model") ;;
-  *) fail "work proxy mode only supports $model; use pi --direct for other models" ;;
-esac
-case "$requested_provider" in
-  ''|"$provider") ;;
-  # Existing Sol dispatch templates name the direct Codex provider. Route
-  # those launches to the work proxy unless the caller explicitly opts out.
-  openai-codex) [[ "$requested_model" == "$model" ]] || fail "use pi --direct for openai-codex" ;;
-  *) fail "use pi --direct for other providers" ;;
-esac
+# A provider-qualified --model explicitly selects the route. Older launch
+# templates use the two-flag Codex form to request a model through the proxy.
+if [[ -z "$requested_provider" && "$requested_model" == */* ]]; then
+  requested_provider=${requested_model%%/*}
+  requested_model=${requested_model#*/}
+elif [[ "$requested_provider" == openai-codex ]]; then
+  [[ "$requested_model" == "$model" ]] || fail "use --model openai-codex/<model> to start on a direct Codex model"
+  requested_provider=$provider
+fi
+if [[ -z "$requested_provider" || "$requested_provider" == "$provider" ]]; then
+  case "$requested_model" in
+    ''|"$model"|"$provider/$model") ;;
+    *) fail "work proxy mode only supports $model; select another provider with --model provider/model" ;;
+  esac
+else
+  [[ -n "$requested_model" ]] || fail "--provider requires --model"
+  provider=$requested_provider
+  model=$requested_model
+fi
 
 proxy_url="${INTERNAL_AI_PROXY_URL:-}"
 if [[ -z "$proxy_url" ]]; then
@@ -68,8 +76,7 @@ done
 extension="${launcher%/*}/../pi/work-responses-proxy.ts"
 [[ -r "$extension" ]] || fail 'work proxy extension is missing'
 export PI_WORK_PROXY_ORIGIN="$proxy_url" PI_WORK_PROXY_HELPER="$helper"
-# Never mix direct and proxy session history. Leave the usual Pi profile's
-# work tools, guidance, and MCP configuration available in either launch mode.
+# Keep existing work histories discoverable after a provider switch.
 proxy_sessions="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/work-proxy-sessions"
 exec "$pi" -e "$extension" --provider "$provider" --model "$model" \
-  --models "$provider/$model" --session-dir "$proxy_sessions" "${args[@]}"
+  --session-dir "$proxy_sessions" "${args[@]}"
