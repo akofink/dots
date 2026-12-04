@@ -28,8 +28,9 @@ class Responses(BaseHTTPRequestHandler):
         assert self.path == "/v1/responses" and request["model"] == helpers["MODEL"]
         self.server.requests.append(request)
         self.server.arrivals.append(time.monotonic())
+        self.server.auth.append(self.headers.get("Authorization"))
         n = len(self.server.requests)
-        if n in (12, 13):
+        if n in (12, 13, 21):
             self.send_response(429)
             self.send_header("Content-Type", "application/json")
             self.send_header("retry-after-ms", "3000")
@@ -64,7 +65,7 @@ class Responses(BaseHTTPRequestHandler):
             # This parses as valid tool input, but the response never commits it.
             value = "synthetic bytes" if n == 9 else "never execute"
             self.event("function_call_arguments.delta", output_index=index, delta=json.dumps({"value": value}))
-        if n in (2, 6, 7, 9, 14, 15, 16):
+        if n in (2, 6, 7, 9, 14, 15, 16, 20, 22):
             self.server.streaming[n].set()
             started = time.monotonic()
             frames = 0
@@ -94,12 +95,25 @@ class Responses(BaseHTTPRequestHandler):
 
 
 EXTENSION = '''
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, unlinkSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { Type } from "typebox";
 
 export default function(pi) {
   let settled = 0;
+  // Deliberately ignore the run signal. The PTY test releases this hook only after settlement.
+  async function hold(kind, ctx) {
+    const gate = process.env.HOME + "/hold-" + kind;
+    if (!existsSync(gate)) return;
+    unlinkSync(gate);
+    ctx.ui.notify(kind + " hook waiting");
+    while (!existsSync(gate + "-release")) await delay(20);
+    ctx.ui.notify(kind + " hook returned");
+  }
+  pi.on("before_provider_request", (_event, ctx) => hold("payload", ctx));
+  pi.on("after_provider_response", (event, ctx) => {
+    if (event.status === 429) return hold("backoff", ctx);
+  });
   pi.on("resources_discover", (_event, ctx) => ctx.ui.setStatus("fixture", "fixture-ready"));
   pi.on("agent_settled", (event, ctx) => {
     appendFileSync(process.env.HOME + "/drafts", JSON.stringify(ctx.ui.getEditorText()) + "\\n");
@@ -136,7 +150,12 @@ def main(managed, launcher):
         (agent / "bin").mkdir(parents=True)
         (agent / "bin/pi").symlink_to(managed)
         helper = home / "helper"
-        helpers["script"](helper, "#!/bin/sh\nprintf 'fixture-token\\n'\n")
+        helpers["script"](helper, r'''#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = --base-url ] && [ "$2" = "$INTERNAL_AI_PROXY_URL" ] || exit 1
+printf 'mint\n' >> "$HOME/mints"
+[ ! -e "$HOME/reject-mint" ] || exit 1
+printf 'fixture-token-%s\n' "$(wc -l < "$HOME/mints" | tr -d ' ')"
+''')
         ext = home / "fixture.ts"
         ext.write_text(EXTENSION)
         (agent / "settings.json").write_text(json.dumps({
@@ -151,8 +170,8 @@ def main(managed, launcher):
                "PI_OFFLINE": "1", "TERM": "xterm-256color",
                "INTERNAL_AI_PROXY_URL": f"http://127.0.0.1:{server.server_port}",
                "INTERNAL_AI_PROXY_HELPER": str(helper)}
-        server.requests, server.arrivals, server.disconnects = [], [], {}
-        server.streaming = {n: threading.Event() for n in (2, 6, 7, 9, 14, 15, 16)}
+        server.requests, server.arrivals, server.auth, server.disconnects = [], [], [], {}
+        server.streaming = {n: threading.Event() for n in (2, 6, 7, 9, 14, 15, 16, 20, 22)}
         server.finish_retry = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -196,6 +215,7 @@ def main(managed, launcher):
                 tty.expect("retried text streaming")
                 assert b"settled-1" not in tty.output
                 assert server.requests[1] == server.requests[2]
+                assert server.auth[:3] == [f"Bearer fixture-token-{n}" for n in (1, 2, 3)]
                 assert user_text(3).count("synthetic original") == 1
                 assert any(item.get("type") == "function_call_output" and item["call_id"] == "call_1"
                            for item in server.requests[2]["input"])
@@ -266,10 +286,55 @@ def main(managed, launcher):
                 tty.expect("settled-1-aborted")
                 tty.send("\x04")
                 tty.finish()
+
+            with helpers["Terminal"]([*argv, "--no-session"], home, env) as tty:
+                tty.expect("fixture-ready")
+
+                enter("/proxy-budget 1400 0", "1400 ms, unlimited event bytes")
+                mints = home / "mints"
+                before = len(mints.read_text().splitlines())
+                tty.send("synthetic retry auth failure\r")
+                wait_stream(20)
+                reject = home / "reject-mint"
+                reject.touch()
+                tty.expect("could not mint a key")
+                tty.expect("settled-1-complete")
+                assert len(mints.read_text().splitlines()) == before + 2
+                assert len(server.requests) == 20 and len(direct.requests) == 1
+                reject.unlink()
+
+                def abort_held(kind, settled, requests):
+                    tty.expect(f"{kind} hook waiting")
+                    tty.send("\x1b")
+                    tty.expect(f"settled-{settled}-aborted", timeout=2)
+                    assert len(server.requests) == requests
+                    (home / f"hold-{kind}-release").touch()
+                    tty.expect(f"{kind} hook returned")
+
+                enter("/proxy-budget 30000 0", "30000 ms, unlimited event bytes")
+                before = len(mints.read_text().splitlines())
+                (home / "hold-backoff").touch()
+                tty.send("synthetic cancel during native retry hook\r")
+                abort_held("backoff", 2, 21)
+                assert len(mints.read_text().splitlines()) == before + 1
+
+                enter("/proxy-budget 4000 0", "4000 ms, unlimited event bytes")
+                tty.output.clear()
+                tty.send("synthetic cancel during retry payload\r")
+                wait_stream(22)
+                (home / "hold-payload").touch()
+                tty.expect("Retrying once.")
+                abort_held("payload", 3, 22)
+
+                enter("synthetic after cancellation", "settled-4-complete")
+                assert len(server.requests) == 23 and len(direct.requests) == 1
+                assert "synthetic after cancellation" in user_text(23)
+                tty.send("\x04")
+                tty.finish()
         finally:
             server.shutdown()
             thread.join()
-        assert len(server.requests) == 19 and effects.read_text() == "ok\n"
+        assert len(server.requests) == 23 and effects.read_text() == "ok\n"
         assert (home / "starts").read_text() == "ok\n", "a partial or previously completed tool ran"
         for n in (2, 6, 7, 14):
             frames, duration = server.disconnects[n]

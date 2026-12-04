@@ -89,8 +89,8 @@ class Terminal:
                 if err.errno != errno.EIO:
                     raise
 
-    def expect(self, text):
-        deadline = time.monotonic() + 15
+    def expect(self, text, timeout=15):
+        deadline = time.monotonic() + timeout
         while text.encode() not in self.output:
             assert self.process.poll() is None and time.monotonic() < deadline, self.transcript()
             self.read(0.1)

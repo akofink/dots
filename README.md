@@ -137,11 +137,11 @@ the proxy still in the picker, use `pi --model <provider>/<model>`.
 In a work-proxy session opened before this change, run `/reload` once at idle. Its original
 model scope still applies, so press Tab in the picker to show all configured models.
 
-Pi uses the official helper for proxy authentication. A deadline retry uses the same resolved
-credential and route. Other providers use their own authentication. Credential acquisition
-has an eight-second total deadline and retries once for recognized DNS,
-connection, or transport timeout failures. Cancellation stops credential acquisition, and failed
-acquisition sends no model request.
+Pi uses the official helper for proxy authentication. A deadline retry obtains a fresh
+short-lived credential for the same validated route. Other providers use their own
+authentication. Credential acquisition has an eight-second total deadline and retries once for
+recognized DNS, connection, or transport timeout failures. Cancellation stops credential
+acquisition, and a failed acquisition sends no model request for that attempt.
 
 In the interactive editor, `/proxy-budget <milliseconds> <event-bytes>` sets optional limits
 for each foreground proxy response. The defaults are five minutes per attempt and 32 MiB total
@@ -159,8 +159,10 @@ visible until the retry updates or finishes, but the timed-out output is not sav
 The byte limit counts the UTF-8 size of each parsed Responses event serialized as compact JSON,
 across both attempts, including tool arguments, metadata, and repeated final items. If the byte
 limit is exceeded or both attempts reach their deadline, Pi stops and restores queued messages
-and your draft to the editor. Press Enter when ready to submit. Canceling with Escape does not
-trigger a retry. Direct models, tool execution, and background compaction keep their usual behavior.
+and your draft to the editor. Press Enter when ready to submit. With a response budget enabled,
+Escape cancels promptly even if a provider hook is still waiting. It does not trigger a retry,
+and the abandoned attempt cannot send another request or run a tool. Direct models, tool
+execution, and background compaction keep their usual behavior.
 
 Sessions launched through the work shim use the existing work history directory. A failed
 proxy request stays on the proxy route.
