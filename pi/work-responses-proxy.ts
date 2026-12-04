@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, writeSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { createAssistantMessageEventStream, type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createProvider, openAIResponsesApi } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -90,11 +91,15 @@ async function mintKey(helper: string, origin: string, requestSignal: AbortSigna
   }
 }
 
-function interactiveResponses(pi: ExtensionAPI) {
+function interactiveResponses(
+  pi: ExtensionAPI,
+  isProxy: (model: ExtensionContext["model"]) => boolean,
+  routeIsValid: (ctx: ExtensionContext) => boolean,
+) {
   const native = openAIResponsesApi();
   let budget: { ms: number; bytes: number; ctx: ExtensionContext } | undefined;
   pi.on("session_start", (_event, ctx) => {
-    if (ctx.mode === "tui") budget = { ms: 15 * 60_000, bytes: 32 * 1024 * 1024, ctx };
+    if (ctx.mode === "tui") budget = { ms: 5 * 60_000, bytes: 32 * 1024 * 1024, ctx };
   });
   const describe = () => budget
     ? `Work proxy budget: ${budget.ms || "unlimited"} ms, ${budget.bytes || "unlimited"} event bytes.`
@@ -130,30 +135,114 @@ function interactiveResponses(pi: ExtensionAPI) {
       const current = budget;
       const signal = options?.signal;
       // Only a foreground session request shares both the run signal and session ID.
-      if (!current || !signal || signal !== current.ctx.signal ||
+      if (!current || !isProxy(model) || !signal || signal !== current.ctx.signal ||
           options?.sessionId !== current.ctx.sessionManager.getSessionId()) {
         return native.streamSimple(model, context, options);
       }
       const { ms, bytes, ctx } = current;
-      const deadline = ms ? performance.now() + ms : Infinity;
-      let received = 0;
-      const cancel = (reason: string) => {
-        if (budget !== current || signal.aborted || ctx.signal !== signal) return;
+      let received = 0; // One byte budget for the foreground response, including any retry.
+      const isActive = () => budget === current && !signal.aborted && ctx.signal === signal;
+      const cancel = (notice: string) => {
+        if (!isActive()) return;
         ctx.abort(); // Pi restores queued input to the editor on an interactive abort.
-        ctx.ui.notify(`Work proxy response stopped at the ${reason} limit.`, "warning");
+        ctx.ui.notify(notice, "warning");
       };
-      const timer = ms ? setTimeout(() => cancel(`${ms} ms`), ms) : undefined;
-      const response = native.streamSimple(model, context, {
+      const start = (requestSignal: AbortSignal, check?: () => void) => native.streamSimple(model, context, {
         ...options,
+        signal: requestSignal,
+        onPayload: check ? async (payload, requestModel) => {
+          check();
+          const replacement = await options.onPayload?.(payload, requestModel);
+          check(); // A request hook may have been awaiting when the attempt expired.
+          return replacement;
+        } : options.onPayload,
         async onProviderStreamEvent(event, requestModel) {
-          if (bytes) received += Buffer.byteLength(JSON.stringify(event));
-          if (performance.now() >= deadline) cancel(`${ms} ms`);
-          else if (bytes && received > bytes) cancel(`${bytes} event-byte`);
-          signal.throwIfAborted();
-          await options?.onProviderStreamEvent?.(event, requestModel);
+          check?.();
+          if (bytes) {
+            received += Buffer.byteLength(JSON.stringify(event));
+            check?.();
+          }
+          if (bytes && received > bytes) cancel(`Work proxy response stopped at the ${bytes} event-byte limit.`);
+          requestSignal.throwIfAborted();
+          await options.onProviderStreamEvent?.(event, requestModel);
         },
       });
-      void response.result().then(() => clearTimeout(timer));
+      if (!ms) return start(signal);
+
+      const response = createAssistantMessageEventStream();
+      type Terminal = Extract<AssistantMessageEvent, { type: "done" | "error" }>;
+      const stopped = (reason: "aborted" | "error", errorMessage: string): Terminal => ({
+        type: "error", reason,
+        error: {
+          role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
+          timestamp: Date.now(), stopReason: reason, errorMessage,
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        },
+      });
+      let started = false;
+      const generate = async (): Promise<Terminal> => {
+        for (let attempt = 0; ; attempt++) {
+          const expiry = new AbortController();
+          const requestSignal = AbortSignal.any([signal, expiry.signal]);
+          const deadline = performance.now() + ms;
+          const expire = () => expiry.abort();
+          const timer = setTimeout(expire, ms);
+          const elapsed = new Promise<undefined>(resolve => {
+            expiry.signal.addEventListener("abort", () => resolve(undefined), { once: true });
+          });
+          const checkDeadline = () => {
+            if (!signal.aborted && performance.now() >= deadline) expire();
+          };
+          const pump = async (): Promise<Terminal | undefined> => {
+            let hideUpdates = false;
+            const source = start(requestSignal, () => { checkDeadline(); requestSignal.throwIfAborted(); });
+            for await (const event of source) {
+              checkDeadline();
+              if (expiry.signal.aborted) return;
+              if (event.type === "done" || event.type === "error") return event;
+              if (signal.aborted) continue;
+              if (event.type === "start") {
+                // Pi inserts one assistant slot on start. A retry replaces that slot on update/end.
+                if (!started) response.push({ ...event, partial: { ...event.partial, content: [] } });
+                started = true;
+              } else {
+                // Pi cannot retract pending tool previews. Stream text/thinking up to the
+                // first tool call, then let the final response commit the remaining content.
+                hideUpdates ||= event.type.startsWith("toolcall_");
+                if (!hideUpdates) response.push({ ...event, partial: {
+                  ...event.partial, content: event.partial.content.slice(0, event.contentIndex + 1),
+                } });
+              }
+            }
+            throw new Error("Work proxy response closed without a terminal event.");
+          };
+          try {
+            // Bound even a native backoff or an extension hook that has not returned yet.
+            const terminal = await Promise.race([pump(), elapsed]);
+            if (terminal?.type === "done" && signal.aborted) {
+              return stopped("aborted", "Work proxy response was canceled.");
+            }
+            if (terminal) return terminal;
+          } finally {
+            clearTimeout(timer);
+          }
+          if (!isActive() || !isProxy(ctx.model) || !routeIsValid(ctx)) {
+            return stopped("aborted", "Work proxy response was canceled.");
+          }
+          if (attempt === 1) {
+            const notice = `Work proxy response stopped: both attempts reached the ${ms} ms limit.`;
+            cancel(notice);
+            return stopped("aborted", notice);
+          }
+          ctx.ui.notify(`Work proxy response reached the ${ms} ms limit. Retrying once.`, "warning");
+        }
+      };
+      void generate().catch(error => stopped(signal.aborted ? "aborted" : "error",
+        error instanceof Error ? error.message : String(error))).then(event => {
+        response.push(event);
+        response.end();
+      });
       return response;
     },
   };
@@ -165,11 +254,21 @@ export default function (pi: ExtensionAPI) {
   const helper = process.env.PI_WORK_PROXY_HELPER;
   if (!origin || !helper) throw new Error("Use the work proxy launcher to configure the provider.");
   const baseUrl = `${origin}/v1`;
+  let stopping = false;
+  function isProxy(model: ExtensionContext["model"]) {
+    return model?.provider === provider && model.id === id && model.api === api && model.baseUrl === baseUrl;
+  }
+  function routeIsValid(ctx: ExtensionContext) {
+    if (stopping || !ctx.model) return false;
+    if (ctx.model.provider !== provider) return true;
+    return isProxy(ctx.model) && isProxy(ctx.modelRegistry.find(provider, id));
+  }
+
   pi.registerProvider(createProvider({
     id: provider,
     name: "Work proxy",
     baseUrl,
-    api: interactiveResponses(pi),
+    api: interactiveResponses(pi, isProxy, routeIsValid),
     auth: {
       apiKey: {
         name: "Work proxy credential helper",
@@ -193,15 +292,6 @@ export default function (pi: ExtensionAPI) {
       baseUrl,
     }],
   }));
-
-  const isProxy = (model: ExtensionContext["model"]) =>
-    model?.provider === provider && model.id === id && model.api === api && model.baseUrl === baseUrl;
-  let stopping = false;
-  function routeIsValid(ctx: ExtensionContext) {
-    if (stopping || !ctx.model) return false;
-    if (ctx.model.provider !== provider) return true;
-    return isProxy(ctx.model) && isProxy(ctx.modelRegistry.find(provider, id));
-  }
 
   function explainStop(ctx: ExtensionContext) {
     const file = ctx.sessionManager.getSessionFile();

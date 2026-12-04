@@ -137,21 +137,30 @@ the proxy still in the picker, use `pi --model <provider>/<model>`.
 In a work-proxy session opened before this change, run `/reload` once at idle. Its original
 model scope still applies, so press Tab in the picker to show all configured models.
 
-Pi runs the official helper for each proxy request. Other providers use their own authentication.
-Credential acquisition has an eight-second total deadline and retries once for recognized DNS,
+Pi uses the official helper for proxy authentication. A deadline retry uses the same resolved
+credential and route. Other providers use their own authentication. Credential acquisition
+has an eight-second total deadline and retries once for recognized DNS,
 connection, or transport timeout failures. Cancellation stops credential acquisition, and failed
-acquisition sends no model request. This does not retry model requests.
+acquisition sends no model request.
 
 In the interactive editor, `/proxy-budget <milliseconds> <event-bytes>` sets optional limits
-for each foreground proxy response. Interactive sessions start with a 15-minute deadline and
-a 32 MiB event limit. Use `0` for either unlimited value, `/proxy-budget` to inspect the
-limits, or `/proxy-budget off` to clear them for the current session.
-The clock starts after authentication and includes provider retry waits. The byte limit counts
-the UTF-8 size of each parsed Responses event serialized as compact JSON, including tool
-arguments, metadata and repeated final items. Pi checks it as each event arrives. On reaching
-the deadline or exceeding the byte limit, Pi aborts the run and restores queued messages and
-your draft to the editor. Press Enter when ready to submit. Direct models, tool execution and
-background compaction keep their usual behavior.
+for each foreground proxy response. The defaults are five minutes per attempt and 32 MiB total
+per response. Use `0` for either unlimited value, `/proxy-budget` to inspect the limits, or
+`/proxy-budget off` to clear them for the current session. Existing sessions can adopt the new
+defaults with `/reload` at idle; this also clears session overrides.
+
+The clock starts after authentication and includes provider retry waits. If the local deadline
+expires, Pi retries that response once on the same route with the same conversation and a fresh
+deadline. You do not need to resubmit your prompt. Previously completed tools are not rerun.
+Text and thinking stream until the first tool call. When the deadline is enabled, tool previews
+wait until the response is finalized. Text already shown for a timed-out attempt may remain
+visible until the retry updates or finishes, but the timed-out output is not saved to chat history.
+
+The byte limit counts the UTF-8 size of each parsed Responses event serialized as compact JSON,
+across both attempts, including tool arguments, metadata, and repeated final items. If the byte
+limit is exceeded or both attempts reach their deadline, Pi stops and restores queued messages
+and your draft to the editor. Press Enter when ready to submit. Canceling with Escape does not
+trigger a retry. Direct models, tool execution, and background compaction keep their usual behavior.
 
 Sessions launched through the work shim use the existing work history directory. A failed
 proxy request stays on the proxy route.
