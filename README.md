@@ -143,8 +143,9 @@ connection, or transport timeout failures. Cancellation stops credential acquisi
 acquisition sends no model request. This does not retry model requests.
 
 In the interactive editor, `/proxy-budget <milliseconds> <event-bytes>` sets optional limits
-for each foreground proxy response. Use `0` for either unlimited value, `/proxy-budget` to
-inspect the limits, or `/proxy-budget off` to clear them. Each session starts with limits off.
+for each foreground proxy response. Interactive sessions start with a 15-minute deadline and
+a 32 MiB event limit. Use `0` for either unlimited value, `/proxy-budget` to inspect the
+limits, or `/proxy-budget off` to clear them for the current session.
 The clock starts after authentication and includes provider retry waits. The byte limit counts
 the UTF-8 size of each parsed Responses event serialized as compact JSON, including tool
 arguments, metadata and repeated final items. Pi checks it as each event arrives. On reaching

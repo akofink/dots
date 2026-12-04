@@ -93,6 +93,9 @@ async function mintKey(helper: string, origin: string, requestSignal: AbortSigna
 function interactiveResponses(pi: ExtensionAPI) {
   const native = openAIResponsesApi();
   let budget: { ms: number; bytes: number; ctx: ExtensionContext } | undefined;
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode === "tui") budget = { ms: 15 * 60_000, bytes: 32 * 1024 * 1024, ctx };
+  });
   const describe = () => budget
     ? `Work proxy budget: ${budget.ms || "unlimited"} ms, ${budget.bytes || "unlimited"} event bytes.`
     : "Work proxy budget off.";

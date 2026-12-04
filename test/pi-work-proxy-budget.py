@@ -39,6 +39,14 @@ class Responses(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         self.event("created", response={"id": f"resp_{n}"})
+        if n in (9, 10):
+            # Cross the real default without filling the editor or journal with generated text.
+            response = {"id": f"resp_{n}", "status": "in_progress", "padding": "x" * (256 * 1024)}
+            try:
+                for _ in range(129):
+                    self.event("in_progress", response=response)
+            except (BrokenPipeError, ConnectionResetError):
+                return
         call = {"type": "function_call", "name": "fixture_marker", "arguments": "",
                 "id": f"fc_{n}", "call_id": f"call_{n}"}
         args = '{"value":"ok"}'
@@ -136,7 +144,7 @@ def main(managed):
                     tty.send(text + "\r")
                     tty.expect(expect)
 
-                enter("/proxy-budget", "Work proxy budget off.")
+                enter("/proxy-budget", "900000 ms, 33554432 event bytes")
                 enter("/proxy-budget 2147483648 0", "Use /proxy-budget")
                 enter("/proxy-budget 1400 0", "1400 ms, unlimited event bytes")
                 tty.send("synthetic deadline\r")
@@ -181,10 +189,16 @@ def main(managed):
                 enter("synthetic recovery", "settled-8-complete")
                 tty.send("\x04")
                 tty.finish()
+            # A fresh session applies the default to its first prompt without a command.
+            with helpers["Terminal"]([*argv, "--no-session", "synthetic default"], home, env) as tty:
+                tty.expect("33554432 event-byte limit")
+                tty.expect("settled-1-aborted")
+                tty.send("\x04")
+                tty.finish()
         finally:
             server.shutdown()
             thread.join()
-        assert len(server.requests) == 9 and effects.read_text() == "ok\n"
+        assert len(server.requests) == 10 and effects.read_text() == "ok\n"
         assert set(server.disconnects) == {1, 3}, server.disconnects
         frames, duration = server.disconnects[1]
         assert frames >= 8 and 0.5 < duration < 3, (frames, duration)
