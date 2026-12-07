@@ -26,11 +26,13 @@ if "$closeout" "$tmp/root" >/dev/null; then echo 'unmerged branch passed' >&2; e
 # Deliver to main, then closeout purges the merged branch and lands on main.
 git push -q origin HEAD:main
 "$closeout" --check "$tmp/root" >/dev/null && { echo 'check passed off main' >&2; exit 1; }
-"$closeout" "$tmp/root" | grep -q 'deleted merged branch claude/slug'
+out=$("$closeout" "$tmp/root")
+grep -q 'deleted merged branch claude/slug' <<<"$out"
 [[ "$(git branch --show-current)" == main ]]
 [[ -z "$(git branch --list claude/slug)" ]]
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]]
-"$closeout" --check "$tmp/root" | grep -q 'ok (main at origin/main)'
+out=$("$closeout" --check "$tmp/root")
+grep -q 'ok (main at origin/main)' <<<"$out"
 
 # Dirty tree and unpushed main are reported and left alone.
 printf c >> a
@@ -42,7 +44,8 @@ if "$closeout" "$tmp/root" >/dev/null; then echo 'unpushed main passed' >&2; exi
 # Non-Claude providers retain the harness branch and never switch or delete it.
 git reset -q --hard origin/main
 git checkout -q -b work
-CLOUD_PROVIDER=codex "$closeout" "$tmp/root" | grep -q 'harness branch work retained'
+out=$(CLOUD_PROVIDER=codex "$closeout" "$tmp/root")
+grep -q 'harness branch work retained' <<<"$out"
 [[ "$(git branch --show-current)" == work ]]
 [[ -n "$(git branch --list work)" ]]
 printf 'x' > x && git add x && git commit -qm x

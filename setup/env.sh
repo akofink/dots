@@ -90,7 +90,7 @@ then
   PKG_MGR=(brew)
   PKG_INDEX_UPDATE_SUBCOMMAND=(update)
   PKG_INSTALL_SUBCOMMAND=(install -q)
-  ENVSUBST_PKG=gettext
+  ENVSUBST_PKG="gettext"
   # shellcheck disable=SC2034
   VIM_BUILD_DEPS=(gcc make libtool)
   # shellcheck disable=SC2034
@@ -116,7 +116,7 @@ then
     PKG_MGR=("${SUDO[@]}" yum)
     PKG_INDEX_UPDATE_SUBCOMMAND=(check-update)
     PKG_INSTALL_SUBCOMMAND=(install -y)
-    ENVSUBST_PKG=gettext
+    ENVSUBST_PKG="gettext"
     # shellcheck disable=SC2034
     VIM_BUILD_DEPS=(gcc make clang libtool ncurses-devel)
     # shellcheck disable=SC2034
@@ -132,7 +132,7 @@ then
     PKG_MGR=("${SUDO[@]}" apt)
     PKG_INDEX_UPDATE_SUBCOMMAND=(update)
     PKG_INSTALL_SUBCOMMAND=(install -y)
-    ENVSUBST_PKG=gettext-base
+    ENVSUBST_PKG="gettext-base"
     # shellcheck disable=SC2034
     VIM_BUILD_DEPS=(autoconf g++ gcc make ncurses-dev)
     # shellcheck disable=SC2034
@@ -154,7 +154,7 @@ then
     TMUX_BUILD_DEPS=(autoconf automake bison build-essential libevent-dev libncurses-dev locales pkg-config)
     # shellcheck disable=SC2034
     RUBY_BUILD_DEPS=()
-    ENVSUBST_PKG=gettext
+    ENVSUBST_PKG="gettext"
     PKG_LIST=(bubblewrap shadow bash ripgrep)
     if [[ -n "$ENVSUBST_PKG" ]]; then
       PKG_LIST+=("$ENVSUBST_PKG")

@@ -13,7 +13,8 @@ CLOUD_SCRATCH="$tmp/scratch" HOME=/proc bash "$repo_root/bin/cloud-scratch-setup
 grep -q "NOTES_REPO='$tmp/root/notes'" "$tmp/scratch/env.sh"
 grep -q 'GIT_CONFIG_KEY_0=commit.gpgsign' "$tmp/scratch/env.sh"
 [[ -x "$tmp/scratch/bin/notes-task" ]]
-"$tmp/scratch/bin/notes-task" --help | grep -q 'usage: notes-task'
+out=$("$tmp/scratch/bin/notes-task" --help)
+grep -q 'usage: notes-task' <<<"$out"
 
 # Signing is off through the environment, not a config file.
 (source "$tmp/scratch/env.sh"; [[ "$(git config commit.gpgsign)" == false ]])

@@ -39,7 +39,7 @@ printf '%s\n' "$env_lines" > "$scratch/env.sh"
 source "$scratch/env.sh"
 
 # Go: a real toolchain under scratch when the resolved `go` is not Go.
-if [[ -d "$attach_root/akagent-cli" ]] && ! go version 2>/dev/null | grep -q '^go version go'; then
+if [[ -d "$attach_root/akagent-cli" ]] && ! grep -q '^go version go' < <(go version 2>/dev/null); then
   version=${GO_VERSION:-1.25.9}
   case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64 | arm64) arch=arm64 ;; *) arch= ;; esac
   if [[ -n "$arch" ]] && curl -fsSL "https://go.dev/dl/go${version}.linux-${arch}.tar.gz" | tar -xz -C "$scratch"; then
