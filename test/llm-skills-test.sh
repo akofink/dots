@@ -168,6 +168,7 @@ env \
   NOTES_REPO="$notes_repo" \
   ENV_SETUP_COMPLETE=1 \
   MACHINE_CLASS=work \
+  DOTS_WORK_AI_PROXY_DEFAULTS=1 \
   LLM_LINK_ONLY=1 \
   bash "$repo_root/setup/llm.sh"
 
@@ -180,6 +181,19 @@ jq -e --arg helper "$home/.local/bin/internal-ai-proxy-api-key-helper" '
 ' "$home/.claude/settings.json" >/dev/null
 rg -Fx 'model = "gpt-6.2-sol"' "$home/.codex/config.toml" >/dev/null
 rg -Fx 'model_provider = "internal-ai-proxy"' "$home/.codex/config.toml" >/dev/null
+
+# The proxy defaults are opt-in: a default work run converges them away and restores the model.
+env \
+  HOME="$home" \
+  DOTS_REPO="$repo_root" \
+  NOTES_REPO="$notes_repo" \
+  ENV_SETUP_COMPLETE=1 \
+  MACHINE_CLASS=work \
+  LLM_LINK_ONLY=1 \
+  bash "$repo_root/setup/llm.sh"
+jq -e 'has("apiKeyHelper") or has("model") or (.env.ANTHROPIC_BASE_URL? != null) | not' \
+  "$home/.claude/settings.json" >/dev/null
+test "$(cat "$home/.codex/config.toml")" = 'model = "previous-model"'
 jq -e '.sandbox.excludedCommands | index("tmux *")' "$home/.claude/settings.json" >/dev/null
 jq -e '(.sandbox.excludedCommands | index("liaison-relay *")) == null' "$home/.claude/settings.json" >/dev/null
 jq -e '.sandbox.filesystem.allowWrite | index("~/dev")' "$home/.claude/settings.json" >/dev/null

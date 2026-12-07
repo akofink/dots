@@ -695,12 +695,16 @@ sync_claude_personal_settings() {
     "$DOTS_REPO/templates/dot_claude/personal-settings.json" "$HOME/.claude/settings.json"
 }
 
-# Use the proxy on work hosts with the API-key helper provisioned.
+# Make the proxy the default Claude Code and Codex route on work hosts with the API-key helper
+# provisioned. Off by default for now, so the defaults converge away; set
+# DOTS_WORK_AI_PROXY_DEFAULTS=1 (or change the default below) to restore them. `ai-proxy claude|codex`
+# still routes a single launch through the proxy either way.
 sync_work_ai_proxy_settings() {
   local action=remove fragment status=0
+  local enabled="${DOTS_WORK_AI_PROXY_DEFAULTS:-0}"
   local url="${INTERNAL_AI_PROXY_URL:-https://internal-ai-proxy.us-east-1.prod.atl-paas.net}"
   local helper="${INTERNAL_AI_PROXY_HELPER:-$HOME/.local/bin/internal-ai-proxy-api-key-helper}"
-  if [[ "${MACHINE_CLASS:-personal}" == work && -x "$helper" ]]; then
+  if [[ "$enabled" == 1 && "${MACHINE_CLASS:-personal}" == work && -x "$helper" ]]; then
     action=apply
   fi
 
