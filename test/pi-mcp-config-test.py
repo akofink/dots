@@ -24,6 +24,10 @@ class PiMcpConfigTest(unittest.TestCase):
             self.assertTrue(server.get("enabled", True))
             self.assertEqual(server.get("exposure", "codemode"), "codemode")
 
+    def test_atlassian_uses_native_http_and_client_oauth(self):
+        self.assertEqual(self.config["mcpServers"]["atlassian-remote"],
+                         {"url": "https://mcp.atlassian.com/v2/mcp"})
+
     def test_code_navigator_expands_and_quotes_credentials_at_runtime(self):
         server = self.config["mcpServers"]["code-navigator-mcp"]
         with tempfile.TemporaryDirectory() as folder:

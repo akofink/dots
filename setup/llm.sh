@@ -813,8 +813,8 @@ sync_claude_agent_inbox() {
 # the same template so the two cannot drift. Remote servers become type http and command servers
 # become type stdio. Headers, args and env keep their ${VAR} references (Claude Code expands them at
 # connect time); no credential value is written to ~/.claude.json. On other hosts only an entry
-# identical to the generated one is removed. atlassian-remote is intentionally not registered: it
-# needs an interactive browser OAuth flow (see the note in the work notes), so it stays a manual step.
+# identical to the generated one is removed. Do not shadow Claude's authenticated claude.ai
+# Atlassian connector with a user-scope entry at the same URL (see README.md).
 claude_pi_mcp_server_config() {
   jq -ce --arg n "$1" '.mcpServers[$n] | if has("url") then {type: "http", url, headers}
     else {type: "stdio", command, args} + (if .env then {env} else {} end) end' "$DOTS_REPO/templates/dot_pi/agent/mcp.json"
@@ -916,6 +916,11 @@ render_codex_config() {
   staged=$(mktemp) || fatal "Failed to create Codex config temp file"
   snapshot=$(mktemp) || fatal "Failed to create Codex config temp file"
   envsubst < "$DOTS_REPO/templates/dot_codex/config.toml" > "$staged" || fatal "Failed to render Codex config"
+  if [[ "${MACHINE_CLASS:-personal}" == work ]]; then
+    # Use the same native HTTP endpoint as Pi. Do not start an OAuth flow during setup.
+    jq -er '.mcpServers["atlassian-remote"].url | strings | "\n[mcp_servers.atlassian-remote]\nurl = \(@json)"' \
+      "$DOTS_REPO/templates/dot_pi/agent/mcp.json" >> "$staged" || fatal "Failed to render Codex Atlassian MCP config"
+  fi
   if [[ ! -e "$config" ]]; then
     # Nothing to preserve; still never install unvalidated TOML or a trust entry.
     python3 "$DOTS_REPO/bin/codex-hooks-state.py" --check /dev/null "$staged" || status=$?

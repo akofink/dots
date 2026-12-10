@@ -219,6 +219,16 @@ agent_inbox_adapter() { printf '%s' "$HOME/adapter"; }
         self.assertEqual(self.config.read_text(), first)
         self.assertEqual(state(first), state(STATE))
 
+    def test_atlassian_mcp_is_work_only_and_preserves_hook_trust(self):
+        self.config.write_text(STATE)
+        for role in ("work", "work", "personal"):
+            self.run_functions(f"MACHINE_CLASS={role} render_codex_config")
+            config = tomllib.loads(self.config.read_text())
+            self.assertEqual(config["hooks"]["state"], state(STATE))
+            self.assertEqual(config.get("mcp_servers", {}), {"atlassian-remote": {
+                "url": "https://mcp.atlassian.com/v2/mcp",
+            }} if role == "work" else {})
+
     def test_sync_keeps_state_written_inside_the_block(self):
         self.config.write_text('model = "m"\n')
         self.run_functions("sync_codex_agent_inbox")

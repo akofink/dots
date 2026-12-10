@@ -22,8 +22,7 @@
       ]
     },
     "atlassian-remote": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote", "https://mcp.atlassian.com/v1/mcp"]
+      "url": "https://mcp.atlassian.com/v2/mcp"
     },
     "integrations-service": {
       "url": "https://api.atlassian.com/rovodev/v3/mcp/integrations",
