@@ -19,6 +19,9 @@ pushes. Running it is a side-effecting sync; --help only prints this text.
                   skip managed pruning for this invocation only.
   NOTES_TASK_ENABLE_PRUNE=1 opts in to managed pruning during the safety hold.
 
+  With --quiet or no terminal on stdin, credential prompts are disabled and each
+  network Git command is stopped after DOTS_SYNC_GIT_TIMEOUT seconds (120).
+
   --warmup-child  Internal: run the post-sync warmup child.
   -h, --help      Print this usage and exit without syncing.
 
@@ -53,6 +56,21 @@ lock_hostname=$(hostname)
 if [[ ! "$lock_wait_seconds" =~ ^[0-9]+$ || ! "$warmup_lock_wait_seconds" =~ ^[0-9]+$ ]]; then
   printf 'DOTS_SYNC_LOCK_WAIT and DOTS_WARMUP_LOCK_WAIT must be whole numbers of seconds\n' >&2
   exit 2
+fi
+
+# An unattended sync cannot answer a credential prompt, and a hung helper would
+# hold the sync lock indefinitely: forbid prompts and bound each network command.
+net_timeout=()
+unset DOTS_SYNC_NET_TIMEOUT
+if [[ $quiet -eq 1 || ! -t 0 ]]; then
+  export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
+  # Windows Git Credential Manager, called from WSL, only sees listed variables.
+  export WSLENV="${WSLENV:+$WSLENV:}GCM_INTERACTIVE"
+  timeout_bin=$(command -v timeout || command -v gtimeout)
+  if [[ -n "$timeout_bin" ]]; then
+    export DOTS_SYNC_NET_TIMEOUT=${DOTS_SYNC_GIT_TIMEOUT:-120}
+    net_timeout=("$timeout_bin" --kill-after=10 "$DOTS_SYNC_NET_TIMEOUT")
+  fi
 fi
 
 if ! mkdir -p "$state_dir"; then
@@ -375,7 +393,7 @@ sync_repo() {
 
   progress "Syncing $repo"
   phase_begin "${label}_pull"
-  run_captured git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
+  run_captured "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
   status=$?
   if (( status != 0 )); then
     phase_end failed
@@ -407,7 +425,7 @@ sync_repo() {
     phase_end skipped
     return 0
   fi
-  run_captured git -C "$repo" push
+  run_captured "${net_timeout[@]}" git -C "$repo" push
   status=$?
   if (( status != 0 )); then
     phase_end failed

@@ -188,6 +188,30 @@ help_output=$(XDG_STATE_HOME="$tmpdir/help-state" "$script" --no-prune --help)
 [[ "$help_output" == *'--no-prune'* && ! -e "$tmpdir/help-state" ]]
 rm "$dots_repo/bin/notes-task.py"
 
+# An unattended pull that hangs is stopped, with prompts disabled, and frees the lock.
+if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
+  mkdir "$tmpdir/hang-bin"
+  real_git=$(command -v git)
+  cat > "$tmpdir/hang-bin/git" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *' pull '* ]]; then
+  printf '%s %s\n' "\$GIT_TERMINAL_PROMPT" "\$GCM_INTERACTIVE" > "$tmpdir/hang-env"
+  exec sleep 60
+fi
+exec "$real_git" "\$@"
+EOF
+  chmod +x "$tmpdir/hang-bin/git"
+  hang_started=$SECONDS
+  if hang_output=$(PATH="$tmpdir/hang-bin:$PATH" DOTS_SYNC_GIT_TIMEOUT=1 DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/hang-state" \
+    DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1); then
+    echo 'hung pull was reported as success' >&2; exit 1
+  fi
+  (( SECONDS - hang_started < 30 ))
+  [[ "$hang_output" == *'during pull (exit 124)'* ]]
+  [[ $(<"$tmpdir/hang-env") == '0 never' ]]
+  [[ ! -e "$tmpdir/hang-state/dots-sync/lock" ]]
+fi
+
 lock_state="$tmpdir/lock-tests"
 lock_dir="$lock_state/dots-sync/lock"
 lock_host=$(hostname)

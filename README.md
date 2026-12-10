@@ -185,6 +185,8 @@ After synchronization, it reapplies the configured notes-backed agent skill link
 It is also launched asynchronously at most once every six hours when a managed zsh shell starts, so it never delays shell startup.
 On `MACHINE_CLASS=work`, this automatic invocation passes `--no-prune` to preserve task worktrees and ignored evidence.
 Missing repositories remain harmless no-ops, but Git, lock, and skill-link failures are reported.
+With `--quiet` or no terminal on stdin, `syncdots` disables credential prompts and stops each network Git command after 120 seconds (`DOTS_SYNC_GIT_TIMEOUT=<seconds>`), so a hung credential helper cannot hold the lock indefinitely.
+
 If another sync holds the lock, `syncdots` waits with backoff for up to 180 seconds (`DOTS_SYNC_LOCK_WAIT=<seconds>`), printing the holder PID, phase and lock age while it waits and on timeout.
 After a sync that pulled changes, a background warmup holds the sync lock only while it runs `setup.sh --changed`; its daily and weekly updates hold a separate `warmup-lock`, so they no longer block later syncs.
 `notes-task publish` syncs only the notes clone that owns the task worktree (agent or canonical); run `syncdots` to sync dots, relink skills and start the warmup.

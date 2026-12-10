@@ -9,7 +9,12 @@ import tempfile
 
 
 def git(repo, *args, env=None):
-    return subprocess.check_output(["git", "-C", str(repo), *args], env=env)
+    command = ["git", "-C", str(repo), *args]
+    limit = os.environ.get("DOTS_SYNC_NET_TIMEOUT")
+    if limit and args[0] in ("fetch", "push"):
+        # timeout(1) also stops credential helpers, which would hold the pipe open.
+        command = [shutil.which("timeout") or "gtimeout", "--kill-after=10", limit, *command]
+    return subprocess.check_output(command, env=env)
 
 
 def text(repo, *args):
