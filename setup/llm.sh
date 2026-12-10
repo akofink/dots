@@ -92,6 +92,10 @@ install_npm_cli() {
   fi
 }
 
+install_ccusage() {
+  install_npm_cli "ccusage" ccusage ccusage@20.1.3
+}
+
 install_pi_coding_agent() {
   local managed_marker="$HOME/.pi/agent/install/managed-install.json"
   local node_path npm_path install_script installer_bin
@@ -260,6 +264,7 @@ if [[ "${LLM_LINK_ONLY:-0}" != 1 && "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
   install_pi_coding_agent || true
   echo "→ Installing ACPX and Pi ACP adapter..."
   install_acpx || true
+  install_ccusage || true
   echo "→ Installing Pi web search..."
   install_pi_extension "Pi web search" "npm:pi-web-search@1.6.0" || true
   echo "→ Installing Pi event monitor..."
