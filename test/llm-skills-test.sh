@@ -21,6 +21,8 @@ cp "$home/.local/bin/op" "$tmpdir/op-original"
 export PATH="$home/.local/bin:$PATH"
 printf 'global instructions\n' > "$notes_repo/agents/global-personal.md"
 printf 'work instructions\n' > "$notes_repo/agents/global-work.md"
+printf 'agent instructions\n' > "$notes_repo/agents/global-agent.md"
+printf '# Standing directions\n\n## d-all123\n\n- scope: everywhere\n- text: Verify changes before delivery.\n' > "$notes_repo/agents/directions.md"
 printf 'personal development guidance\n' > "$notes_repo/agents/guidance/dev-root-personal.md"
 printf 'work development guidance\n' > "$notes_repo/agents/guidance/dev-root-work.md"
 printf 'Bitbucket Cloud core guidance\n' > "$notes_repo/agents/guidance/bitbucket-core.md"
@@ -98,6 +100,10 @@ run_verify() {
 
 run_setup
 run_verify
+for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do
+  test "$(readlink "$home/$instruction")" = "$home/.config/dots/agents/global-personal.md"
+  grep -Fq 'Verify changes before delivery.' "$home/$instruction"
+done
 test ! -e "$home/.codex/rules/work.rules"
 cmp "$tmpdir/op-original" "$home/.local/bin/op"
 test ! -e "$home/op-invoked"
@@ -127,7 +133,7 @@ for helper in "${helper_scripts[@]}"; do
   test "$(readlink "$home/.local/bin/${helper##*/}")" = "$notes_repo/agents/skills/$helper"
 done
 test "$(jq -r .customPiSetting "$home/.pi/agent/settings.json")" = preserve-me
-test "$(readlink "$home/.pi/agent/AGENTS.md")" = "$notes_repo/agents/global-personal.md"
+test "$(readlink "$home/.pi/agent/AGENTS.md")" = "$home/.config/dots/agents/global-personal.md"
 test "$(readlink "$home/.pi/agent/extensions/disable-animations.ts")" = "$notes_repo/agents/pi-extensions/disable-animations.ts"
 test "$(readlink "$home/.pi/agent/extensions/pi-event-monitor.ts")" = "$notes_repo/agents/pi-extensions/pi-event-monitor.ts"
 test "$(readlink "$home/.pi/agent/agents/bounded-investigator.md")" = "$notes_repo/agents/pi-agents/bounded-investigator.md"
@@ -174,6 +180,10 @@ env \
 
 cmp "$tmpdir/op-original" "$home/.local/bin/op"
 test ! -e "$home/op-invoked"
+for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md .rovodev/AGENTS.md .rovo/AGENTS.md; do
+  test "$(readlink "$home/$instruction")" = "$home/.config/dots/agents/global-work.md"
+  grep -Fq 'work instructions' "$home/$instruction"
+done
 cmp -s "$repo_root/templates/dot_codex/rules/work.rules" "$home/.codex/rules/work.rules"
 jq -e --arg helper "$home/.local/bin/internal-ai-proxy-api-key-helper" '
   .model == "claude-sonnet-5-5" and .apiKeyHelper == $helper and
@@ -263,7 +273,7 @@ for root in .agents/skills .claude/skills .codex/skills .pi/agent/skills .rovode
     test ! -e "$home/$root/$skill"
   done
 done
-test "$(readlink "$home/.pi/agent/AGENTS.md")" = "$notes_repo/agents/global-personal.md"
+test "$(readlink "$home/.pi/agent/AGENTS.md")" = "$home/.config/dots/agents/global-personal.md"
 test "$(readlink "$home/.pi/agent/extensions/disable-animations.ts")" = "$notes_repo/agents/pi-extensions/disable-animations.ts"
 test "$(readlink "$home/.pi/agent/extensions/pi-event-monitor.ts")" = "$notes_repo/agents/pi-extensions/pi-event-monitor.ts"
 
@@ -271,6 +281,12 @@ test "$(readlink "$home/.pi/agent/agents/bounded-investigator.md")" = "$notes_re
 test "$(jq -r .maxConcurrent "$home/.pi/agent/subagents.json")" = 7
 test "$(jq -r .customSetting "$home/.pi/agent/subagents.json")" = preserve-me
 
+env HOME="$home" DOTS_REPO="$repo_root" NOTES_REPO="$notes_repo" ENV_SETUP_COMPLETE=1 \
+  MACHINE_CLASS=agent LLM_LINK_ONLY=1 bash "$repo_root/setup/llm.sh"
+for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do
+  test "$(readlink "$home/$instruction")" = "$home/.config/dots/agents/global-agent.md"
+  grep -Fq 'agent instructions' "$home/$instruction"
+done
 echo 'role switch cleanup and Pi profile/settings preservation passed'
 
 python3 - "$repo_root/setup/llm.sh" <<'PY'

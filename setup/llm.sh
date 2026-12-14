@@ -295,14 +295,16 @@ if [[ "${MACHINE_CLASS:-personal}" == work && "${LLM_LINK_ONLY:-0}" != 1 && "${L
     MACHINE_CLASS=work bash "$work_tools_setup" || warn "Work investigation tool setup incomplete; see its output."
   fi
 fi
-agents_template="$notes_repo/agents/global-personal.md"
-if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
-  agents_template="$notes_repo/agents/global-work.md"
-fi
+machine_class="${MACHINE_CLASS:-personal}"
+agents_source="$notes_repo/agents/global-$machine_class.md"
+agents_template="$HOME/.config/dots/agents/global-$machine_class.md"
 has_notes_agents=1
-if [[ ! -f "$agents_template" ]]; then
+if [[ ! -f "$agents_source" ]]; then
   has_notes_agents=0
-  echo "Skipping notes-backed agent setup; missing $agents_template"
+  echo "Skipping notes-backed agent setup; missing $agents_source"
+elif [[ "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
+  python3 "$DOTS_REPO/bin/render-agent-guidance.py" --notes "$notes_repo" --class "$machine_class" ||
+    fatal "Failed to render agent guidance; existing guidance was not replaced"
 fi
 
 link_skill_set() {
@@ -505,6 +507,8 @@ unlink_notes_symlinks() {
   remove_symlink_if_points_to "$HOME/dev/AGENTS.dss.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovo/AGENTS.md" "$notes_repo"
+  remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$HOME/.config/dots/agents"
+  remove_symlink_if_points_to "$HOME/.rovo/AGENTS.md" "$HOME/.config/dots/agents"
 
   unlink_skill_set "$HOME/.agents/skills" "${common_skills[@]}" "${work_skills[@]}"
   unlink_skill_set "$HOME/.claude/skills" "${common_skills[@]}" "${work_skills[@]}"
@@ -1101,7 +1105,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
     if [[ "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
       unlink_notes_symlinks
     fi
-    echo "Skipping notes-backed agent skill verification; missing $agents_template"
+    echo "Skipping notes-backed agent skill verification; missing $agents_source"
   fi
   export LLM_SETUP_COMPLETE=1
   finish_llm_script "$status"
