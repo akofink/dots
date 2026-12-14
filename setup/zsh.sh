@@ -41,6 +41,8 @@ eval_template "$DOTS_REPO/templates/akofink.zsh-theme" "$HOME/.oh-my-zsh/custom/
 # into it or PATH/FPATH can retain stale Homebrew Cellar paths after upgrades.
 eval_template "$DOTS_REPO/templates/.zshenv" "$HOME/.zshenv" ''
 install_symlink "$DOTS_REPO/bin/dots-sync.sh" "$HOME/.local/bin/syncdots"
+install_symlink "$DOTS_REPO/bin/agent-board" "$HOME/.local/bin/agent-board"
+install_symlink "$DOTS_REPO/bin/card-open" "$HOME/.local/bin/card-open"
 install_symlink "$DOTS_REPO/bin/notes-task.py" "$HOME/.local/bin/notes-task"
 install_symlink "$DOTS_REPO/bin/akupdate.sh" "$HOME/.local/bin/akupdate"
 install_symlink "$DOTS_REPO/bin/dots-warmup-report.sh" "$HOME/.local/bin/dots-warmup-report"

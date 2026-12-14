@@ -292,6 +292,12 @@ A remote worker can install only the required public modules without cloning pri
 SETUP_NOTES_REPO=0 ./setup.sh --only tmux,zsh,go,akagent
 ```
 
+#### Agent board
+
+`agent-board` reads the local akagent task and operator lists and the notes checkout selected by `NOTES_REPO` (default `~/dev/repos/notes`). It shows task headers, open asks, scoped directions, this host's operator actions and the first five backlog items. `card-open <ask-id>` prints an open ask's attached card. Neither tool calls GitHub.
+
+Use `agent-board --watch` to refresh the terminal view. `agent-board --medium both --open` also writes and opens a static HTML page with card figures and answer commands; `--medium html` writes only the page. `--output <path>` selects its location. The page contains private runtime data and is written with owner-only permissions; remove it when finished. The output path is printed so it can be found. No web server is required. SVG figures with scripts, external references or unsupported active content are omitted.
+
 #### Ubuntu / WSL2 notes
 
 WSL2 system-level config is included as examples only:
