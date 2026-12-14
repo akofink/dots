@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Show the card attached to an open operator ask."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    if len(sys.argv) != 2:
+        print('usage: card-open <ask-id>', file=sys.stderr)
+        return 2
+    result = subprocess.run(['akagent', 'operator', 'list', '--format', 'json'], capture_output=True, text=True)
+    if result.returncode:
+        print(result.stderr, file=sys.stderr, end='')
+        return result.returncode
+    try:
+        ask = next(a for a in json.loads(result.stdout)['asks'] if a['id'] == sys.argv[1])
+        if not ask.get('artifact'):
+            raise ValueError('ask has no card file')
+        print(Path(ask['artifact']).expanduser().read_text(encoding='utf-8'), end='')
+    except (StopIteration, ValueError, OSError, KeyError) as error:
+        print(f'card-open: {error or "ask not found"}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

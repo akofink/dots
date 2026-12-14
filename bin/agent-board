@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Show the local akagent workflow without a server."""
+import argparse
+import html
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+
+def notes_root():
+    return Path(os.environ.get('NOTES_REPO', Path.home() / 'dev/repos/notes')).expanduser()
+
+
+def read(path):
+    try:
+        return path.read_text(encoding='utf-8')
+    except OSError:
+        return ''
+
+
+def inventory(kind):
+    p = subprocess.run(['akagent', kind, 'list', '--format', 'json'], capture_output=True, text=True)
+    if p.returncode:
+        raise RuntimeError(p.stderr.strip() or f'akagent {kind} list failed')
+    return json.loads(p.stdout)[{'task': 'tasks', 'operator': 'asks'}[kind]]
+
+
+def task_note(root, task_id):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', task_id):
+        return ''
+    candidates = sorted(root.glob(f'dated/**/dispatches/*/{task_id}/*.md'))
+    for candidate in candidates:
+        content = read(candidate)
+        if re.search(r'(?mi)^\s*(?:[-*]\s*)?kind:\s*(?:answer|change|operation|review)\s*$', content):
+            return content
+    return ''
+
+
+def fields(note):
+    result = []
+    for key in ('kind', 'parent', 'needs', 'found_from'):
+        match = re.search(r'^\s*(?:[-*]\s*)?' + key + r':\s*(.*)$', note, re.MULTILINE | re.IGNORECASE)
+        if match:
+            result.append(f'{key}: {match.group(1)}')
+    return ', '.join(result)
+
+
+def directions(root):
+    text = read(root / 'agents/directions.md')
+    groups = {}
+    for block in re.split(r'(?m)^## (?=d-[a-z0-9]+\s*$)', text)[1:]:
+        scope = re.search(r'(?m)^- scope:\s*(.+)$', block)
+        value = re.search(r'(?m)^- text:\s*(.+)$', block)
+        if scope and value:
+            groups.setdefault(scope.group(1), []).append(block.splitlines()[0] + ': ' + value.group(1))
+    return groups
+
+
+def actions(root):
+    host = (os.environ.get('PERSONAL_ACTION_HOST') or socket.gethostname()).split('.')[0]
+    text = read(root / 'reference/operator-action-list.md')
+    section = ''
+    target = False
+    found = []
+    for line in text.splitlines():
+        if line.startswith('## '):
+            section = line[3:] if line == '## Machine-wide actions (by host)' else ''
+            target = False
+        elif line.startswith('### '):
+            target = False
+            section = line[4:] if section and line == '### Operator actions' else ''
+        elif line.startswith('#### '):
+            target = section == 'Operator actions' and line[5:].strip() in (host, 'any host')
+        elif target and line.startswith('- [ ] '):
+            found.append(line[6:])
+    return found
+
+
+def backlog(root):
+    text = read(root / 'reference/workflow-backlog.md')
+    block = re.search(r'(?ms)^## Open\s*\n(.*?)(?=^## |\Z)', text)
+    return [x[2:] for x in block.group(1).splitlines() if x.startswith('- ')][:5] if block else []
+
+
+def card_path(ask):
+    value = ask.get('artifact', '')
+    return Path(value).expanduser() if value else None
+
+
+def answer(ask):
+    base = 'akagent operator '
+    ident = shlex.quote(ask['id'])
+    if ask.get('type') == 'ack':
+        return base + 'dismiss ' + ident
+    if ask.get('type') in ('text', 'provide'):
+        return base + 'answer ' + ident + ' --text ' + shlex.quote('<answer>')
+    if ask.get('type') == 'multi':
+        return base + 'answer ' + ident + ' --choices ' + shlex.quote('<key,key>')
+    return base + 'answer ' + ident + ' --choice ' + shlex.quote('<key>')
+
+
+def collect():
+    root = notes_root()
+    tasks = inventory('task')
+    asks = inventory('operator')
+    sections = [('Tasks', [f"{t.get('id', '')} | {t.get('title', '')} | {t.get('status', '')} | {fields(task_note(root, t.get('id', '')))}" for t in tasks]),
+                ('Operator asks', [f"{a['id']} | {a.get('title', '')} | card: {a.get('artifact') or '(none)'}\n  {answer(a)}" for a in asks])]
+    sections += [('Directions: ' + scope, entries) for scope, entries in directions(root).items()]
+    sections += [('Host operator actions', actions(root)), ('Workflow backlog', backlog(root))]
+    return sections, asks
+
+
+def text_board(sections):
+    return '\n\n'.join(title + '\n' + ('\n'.join('- ' + x for x in lines) if lines else '(none)') for title, lines in sections) + '\n'
+
+
+def svg_figure(card, filename):
+    path = (card.parent / filename).resolve()
+    if path.parent != card.parent.resolve() or path.suffix.lower() != '.svg':
+        return ''
+    source = read(path)
+    try:
+        root = ET.fromstring(source)
+    except ET.ParseError:
+        return ''
+    for node in root.iter():
+        if node.tag.rsplit('}', 1)[-1].lower() in ('script', 'foreignobject', 'iframe', 'style'):
+            return ''
+        for key, value in node.attrib.items():
+            if key.lower().startswith('on') or key.rsplit('}', 1)[-1].lower() in ('href', 'src') or 'url(' in value.lower():
+                return ''
+    return source if root.tag.rsplit('}', 1)[-1] == 'svg' else ''
+
+
+def html_card(ask):
+    path = card_path(ask)
+    if not path:
+        return '<p>No card file.</p>'
+    content = read(path)
+    if not content:
+        return '<p>Card file unavailable.</p>'
+    pieces = []
+    pattern = r'!\[([^\]]*)\]\(([^)]+\.svg)\)'
+    last = 0
+    for m in re.finditer(pattern, content, re.IGNORECASE):
+        pieces.append('<pre>' + html.escape(content[last:m.start()]) + '</pre>')
+        figure = svg_figure(path, m.group(2))
+        pieces.append('<figure>' + (figure or '<p>Figure unavailable or unsafe.</p>') + '<figcaption>' + html.escape(m.group(1)) + '</figcaption></figure>')
+        last = m.end()
+    pieces.append('<pre>' + html.escape(content[last:]) + '</pre>')
+    return ''.join(pieces)
+
+
+def html_board(sections, asks):
+    body = ['<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Agent board</title><style>body{font:16px system-ui;max-width:70rem;margin:auto;padding:1rem}section,article{border:1px solid #888;border-radius:.5rem;padding:1rem;margin:1rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}svg{max-width:100%;height:auto}code{overflow-wrap:anywhere}</style></head><body><h1>Agent board</h1>']
+    for title, lines in sections:
+        body.append('<section><h2>' + html.escape(title) + '</h2><ul>')
+        body.extend('<li>' + html.escape(line).replace('\n', '<br>') + '</li>' for line in lines)
+        body.append('</ul></section>')
+    for ask in asks:
+        body.append('<article><h2>' + html.escape(ask.get('title', 'Card')) + '</h2>' + html_card(ask) + '<p>Copy answer command: <code>' + html.escape(answer(ask)) + '</code></p></article>')
+    return ''.join(body) + '</body></html>'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--medium', choices=('terminal', 'both', 'html'), default='terminal')
+    parser.add_argument('--watch', action='store_true')
+    parser.add_argument('--open', action='store_true', dest='open_page')
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    if args.open_page and args.medium == 'terminal':
+        parser.error('--open requires --medium both or html')
+    if args.watch and args.medium == 'html':
+        parser.error('--watch requires a terminal view')
+    if args.output:
+        output = args.output
+    elif args.medium != 'terminal':
+        fd, name = tempfile.mkstemp(prefix='agent-board-', suffix='.html')
+        os.close(fd)
+        output = Path(name)
+    else:
+        output = None
+    opened = False
+    try:
+        while True:
+            sections, asks = collect()
+            if args.medium != 'terminal':
+                fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                    stream.write(html_board(sections, asks))
+                if args.open_page and not opened:
+                    opener = 'open' if sys.platform == 'darwin' else 'xdg-open'
+                    subprocess.run([opener, str(output)], check=True)
+                    opened = True
+                print(f'HTML board: {output}', file=sys.stderr if args.medium == 'both' else sys.stdout)
+            if args.medium != 'html':
+                if args.watch and sys.stdout.isatty():
+                    print('\033[H\033[2J', end='')
+                print(text_board(sections), end='', flush=True)
+            if not args.watch:
+                return 0
+            time.sleep(5)
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f'agent-board: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

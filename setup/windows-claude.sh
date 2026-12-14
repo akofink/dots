@@ -31,6 +31,7 @@ mkdir -p "$claude_config/skills" "$codex_config/skills"
 # Keep this list intentionally explicit. Personal-only sandustry-play is not
 # distributed to work machines, even if it later appears in the notes repo.
 common_skills=(
+  operator-cards
   agent-feedback-guidance
   akagent
   agent-orchestrator

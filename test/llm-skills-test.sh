@@ -30,7 +30,7 @@ printf 'export default function () {}\n' > "$notes_repo/agents/pi-extensions/pi-
 mkdir -p "$notes_repo/agents/pi-agents"
 printf 'bounded profile\n' > "$notes_repo/agents/pi-agents/bounded-investigator.md"
 
-common_skills=(agent-feedback-guidance akagent agent-orchestrator coding-workflow delegating-work durable-work-notes pr-review quota-axi skills-via-dots-notes task-self-cleanup tmux)
+common_skills=(agent-feedback-guidance akagent operator-cards agent-orchestrator coding-workflow delegating-work durable-work-notes pr-review quota-axi skills-via-dots-notes task-self-cleanup tmux)
 work_skills=(atlas-updates bbc-conversion-cohort-ops confluence-work-blog creating-switcheroo-gates elbow-pits-oncall email-pr-review-triage frontend-engineer-roster jira-ticket-authoring preprod-asap-testing querying-bbc-core-reporting-db reading-non-hello-jira sfx-token-refresh slack-mcp work-agent-orchestrator work-coding-workflow work-identity work-investigation-tools work-pr-review)
 # Use a real retired skill source so an accidental surviving symlink cannot
 # pass an absence check merely because its target is missing.
