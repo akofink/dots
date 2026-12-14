@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show the local akagent workflow without a server."""
+"""Show the local akagent workflow without a server, or answer one ask."""
 import argparse
 import html
 import json
@@ -11,7 +11,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import termios
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 
 
@@ -183,16 +185,11 @@ def card_path(ask):
     return Path(value).expanduser() if value else None
 
 
-def answer(ask):
-    base = 'akagent operator '
+def handoff(ask):
     ident = shlex.quote(ask['id'])
     if ask.get('type') == 'ack':
-        return base + 'dismiss ' + ident
-    if ask.get('type') in ('text', 'provide'):
-        return base + 'answer ' + ident + ' --text ' + shlex.quote('<answer>')
-    if ask.get('type') == 'multi':
-        return base + 'answer ' + ident + ' --choices ' + shlex.quote('<key,key>')
-    return base + 'answer ' + ident + ' --choice ' + shlex.quote('<key>')
+        return 'akagent operator dismiss ' + ident
+    return 'agent-board --answer ' + ident
 
 
 def collect():
@@ -206,7 +203,7 @@ def collect():
     other = [('Directions: ' + scope, entries) for scope, entries in directions(root).items()]
     other += [('Host operator actions', actions(root)), ('Workflow backlog', backlog(root))]
     asks = inventory('operator')
-    sections = [('Operator asks', [f"{a['id']} | {a.get('title', '')} | card: {a.get('artifact') or '(none)'}\n  {answer(a)}" for a in asks])]
+    sections = [('Operator asks', [f"{a['id']} | {a.get('title', '')} | card: {a.get('artifact') or '(none)'}\n  {handoff(a)}" for a in asks])]
     if warnings:
         sections.append(('Notes warnings', warnings))
     sections += [('Tasks', task_lines)] + other
@@ -262,8 +259,119 @@ def html_board(sections, asks):
         body.append('</ul></section>')
         if title == 'Operator asks':
             for ask in asks:
-                body.append('<article><h2>' + html.escape(ask.get('title', 'Card')) + '</h2>' + html_card(ask) + '<p>Copy answer command: <code>' + html.escape(answer(ask)) + '</code></p></article>')
+                body.append('<article><h2>' + html.escape(ask.get('title', 'Card')) + '</h2>' + html_card(ask) + '<p>Answer in a terminal: <code>' + html.escape(handoff(ask)) + '</code></p></article>')
     return ''.join(body) + '</body></html>'
+
+
+class Refused(Exception):
+    pass
+
+
+def akagent(*args):
+    p = subprocess.run(['akagent', 'operator', *args], capture_output=True, text=True, timeout=60)
+    if p.returncode:
+        raise RuntimeError(p.stdout.strip() or p.stderr.strip() or f'akagent operator {args[0]} failed')
+    return p.stdout
+
+
+def printable(text):
+    # Ask and card text is agent-authored: an escape sequence must not repaint the confirmation.
+    return ''.join(c if c in '\n\t' or unicodedata.category(c) not in ('Cc', 'Cf', 'Zl', 'Zp') else '?'
+                   for c in text.replace('\r\n', '\n'))
+
+
+def snapshot(ident):
+    """The open ask and its card as they are now; rank and age move without the ask changing."""
+    ask = next((a for a in inventory('operator') if a['id'] == ident), None)
+    if ask is None:
+        raise Refused(f'ask {ident} is not open')
+    ask = {key: value for key, value in ask.items() if key not in ('rank', 'age', 'from_name')}
+    # akagent omits the revision of an ask that was never revised.
+    ask.setdefault('revision', 0)
+    path = card_path(ask)
+    if path is None:
+        return ask, None, None
+    if not path.is_absolute():
+        raise Refused(f'ask {ident} names a relative card path, so the exact card cannot be shown')
+    try:
+        card = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeError) as error:
+        raise Refused(f'unreadable card: {error}') from error
+    # The rendered form also carries the sibling figures.
+    return ask, card, html_card(ask)
+
+
+def prompt(text):
+    # Input typed or pasted ahead of a prompt is not an answer to it.
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    return input(text).strip()
+
+
+def answer_ask(ident):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise Refused('--answer needs an interactive terminal')
+    status = json.loads(akagent('status', '--format', 'json'))['operator']
+    if not status['enabled']:
+        raise Refused(f"the operator inbox is disabled: {status['reason']}")
+    if status['agent_environment']:
+        raise Refused('answering is operator-only and this is a dispatched-agent environment')
+    if '--expected-revision' not in akagent('answer', '--help'):
+        raise Refused('this akagent cannot guard the revision (no --expected-revision); run `akagent update`')
+
+    shown = snapshot(ident)
+    ask, card, _ = shown
+    kind = ask['type']
+    if kind == 'ack':
+        raise Refused(f'ask {ident} takes no answer; use `{handoff(ask)}`')
+    flag, request = {'confirm': ('--choice', 'Choice key'), 'poll': ('--choice', 'Choice key'),
+                     'multi': ('--choices', 'Choice keys, comma separated'),
+                     'text': ('--text', 'Answer text'), 'provide': ('--text', 'Answer text')}.get(kind, (None, None))
+    if flag is None:
+        raise Refused(f'ask {ident} has unsupported type {kind}')
+
+    fields = ('id', 'revision', 'changed', 'type', 'kind', 'urgency', 'blocking', 'from', 'task', 'expires',
+              'title', 'detail', 'options', 'recommended', 'default', 'artifact')
+    print('\n'.join(f'{key}: {printable(str(ask[key]))}' for key in fields if ask.get(key) not in (None, '')))
+    print('\n(no card)' if card is None else '\n--- card ---\n' + printable(card).rstrip('\n') + '\n--- end of card ---')
+
+    value = prompt(f'\n{request} (empty cancels): ')
+    if flag == '--choices':
+        value = ','.join(key.strip() for key in value.split(','))
+    if not value:
+        raise KeyboardInterrupt
+    print(f'Answer to send: {printable(value)}')
+    if prompt(f"Type yes to send it to revision {ask['revision']} of {ident}: ") != 'yes':
+        raise KeyboardInterrupt
+    if snapshot(ident) != shown:
+        raise Refused(f'ask {ident} or its card changed since it was shown; nothing sent. Run the command again to review it')
+
+    try:
+        result = json.loads(akagent('answer', ident, flag, value,
+                                    '--expected-revision', str(ask['revision']), '--format', 'json'))
+        sent = f"Sent {result['answer_id']} to {result['to']}."
+    except KeyboardInterrupt:
+        reason = 'interrupted while sending'
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+        reason = str(error)
+    else:
+        print(printable(sent))
+        return
+    # akagent can fail after it has stored the reply, so a failure does not prove nothing was sent.
+    raise Refused(f'answer not confirmed: {printable(reason)}\n'
+                  'Not retried. Check `akagent operator list` and the asker before answering again.')
+
+
+def run_answer(ident):
+    try:
+        answer_ask(ident)
+        return 0
+    except (KeyboardInterrupt, EOFError):
+        print('\nagent-board: cancelled; nothing sent', file=sys.stderr)
+    except Refused as refusal:
+        print(f'agent-board: {refusal}', file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError, termios.error) as error:
+        print(f'agent-board: nothing sent: {printable(str(error))}', file=sys.stderr)
+    return 1
 
 
 def main():
@@ -272,7 +380,12 @@ def main():
     parser.add_argument('--watch', action='store_true')
     parser.add_argument('--open', action='store_true', dest='open_page')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--answer', metavar='ASK_ID', help='show one open ask and answer it after confirmation')
     args = parser.parse_args()
+    if args.answer is not None:
+        if args.watch or args.open_page or args.output or args.medium != 'terminal':
+            parser.error('--answer takes no other options')
+        return run_answer(args.answer)
     if args.open_page and args.medium == 'terminal':
         parser.error('--open requires --medium both or html')
     if args.watch and args.medium == 'html':
