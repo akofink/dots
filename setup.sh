@@ -15,7 +15,7 @@ Usage: ./setup.sh [--dry-run] [--changed] [--only module[,module...]]
 
 Options:
   --dry-run              Print the selected modules without making changes.
-  --changed              Select modules with missing or changed source fingerprints.
+  --changed              Refresh agent links and select modules with missing or changed fingerprints.
   --only module[,module] Run only the named curated modules.
   --help                 Show this help message.
 EOF
@@ -96,7 +96,7 @@ if [[ "$changed_only" -eq 1 ]]; then
   for module in "${selected_modules[@]}"; do
     fingerprint=$(module_fingerprint "$module") || exit 1
     stamp="$setup_state_dir/$module"
-    if [[ ! -r "$stamp" ]] || [[ "$(<"$stamp")" != "$fingerprint" ]]; then
+    if [[ ! -r "$stamp" ]] || [[ "$(<"$stamp")" != "$fingerprint" ]] || [[ "$module" == llm ]]; then
       changed_modules+=("$module")
     fi
   done

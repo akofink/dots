@@ -287,6 +287,30 @@ if [[ "${LLM_LINK_ONLY:-0}" != 1 && "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
 
 fi
 
+if [[ "${LLM_LINK_ONLY:-0}" == 1 ]]; then
+  if ! command -v envsubst >/dev/null 2>&1; then
+    for envsubst_dir in /opt/homebrew/bin /opt/homebrew/opt/gettext/bin /usr/local/bin /usr/local/opt/gettext/bin /usr/bin; do
+      if [[ -x "$envsubst_dir/envsubst" && ! -d "$envsubst_dir/envsubst" ]]; then
+        PATH="$envsubst_dir:$PATH"
+        export PATH
+        break
+      fi
+    done
+  fi
+  if ! command -v envsubst >/dev/null 2>&1; then
+    fatal "envsubst is required for agent links; install gettext before rerunning setup or sync."
+  fi
+  for board_command in agent-board card-open; do
+    board_destination="$HOME/.local/bin/$board_command"
+    if [[ -e "$board_destination" || -L "$board_destination" ]]; then
+      if [[ ! -L "$board_destination" || "$(readlink "$board_destination")" != "$DOTS_REPO/bin/$board_command" ]]; then
+        fatal "Cannot link $board_command: $board_destination already exists; move it aside and rerun setup."
+      fi
+    fi
+    install_symlink "$DOTS_REPO/bin/$board_command" "$board_destination"
+  done
+fi
+
 notes_repo="$NOTES_REPO"
 # Keep private work-tool installation details in the canonical work skill.
 work_tools_setup="$notes_repo/agents/skills/work-investigation-tools/scripts/setup.sh"
