@@ -52,6 +52,9 @@ warmup_lock_wait_seconds=${DOTS_WARMUP_LOCK_WAIT:-900}
 lock_max_delay_seconds=5
 lock_report_interval_seconds=30
 lock_ownerless_grace_seconds=30
+# Each vanished lock needs another process to take and drop it within one mkdir, so a failure
+# that repeats this often in a row is mkdir's own.
+lock_vanish_retries=3
 lock_hostname=$(hostname)
 if [[ ! "$lock_wait_seconds" =~ ^[0-9]+$ || ! "$warmup_lock_wait_seconds" =~ ^[0-9]+$ ]]; then
   printf 'DOTS_SYNC_LOCK_WAIT and DOTS_WARMUP_LOCK_WAIT must be whole numbers of seconds\n' >&2
@@ -180,12 +183,22 @@ lock_owned_by_me() {
 
 acquire_lock() {
   local started=$SECONDS waited delay=1 pause reported='' next_report=0 stale_lock observed_identity reclaim_identity reclaim_claim
+  local mkdir_error vanished=0
 
-  while ! mkdir "$lock_dir" 2>/dev/null; do
+  while ! mkdir_error=$(mkdir "$lock_dir" 2>&1); do
     if [[ ! -d "$lock_dir" ]]; then
+      # The holder can release the lock, or a reclaimer move it, between the failed mkdir and
+      # this check, so try again at once. A mkdir that keeps failing without a lock directory
+      # appearing is a real failure: a file in the way, permissions or a missing parent.
+      if (( vanished < lock_vanish_retries )); then
+        vanished=$(( vanished + 1 ))
+        continue
+      fi
       printf 'Unable to acquire dots %s lock: %s\n' "$lock_label" "$lock_dir" >&2
+      [[ -z "$mkdir_error" ]] || printf '%s\n' "$mkdir_error" >&2
       return 1
     fi
+    vanished=0
 
     # A sync from before the separate warmup lock hands its lock to the child.
     lock_owned_by_me && break
