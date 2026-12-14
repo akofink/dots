@@ -31,6 +31,7 @@ REQUIRED = ("bash", "git", "make", "shellcheck")
 # Tools each test needs beyond those. CI must have every one; elsewhere (cloud sessions, for one)
 # a test with a missing tool is reported as NOT RUN and does not block the commit.
 NEEDS = {
+    "board-links-test.sh": ("envsubst",),
     "codex-rules-test.sh": ("codex", "jq", "node"),
     "dots-sync-dirty-test.py": ("ssh-keygen",),
     "dots-sync-test.sh": ("rg",),

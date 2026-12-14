@@ -26,7 +26,7 @@ for module in http aws vim tmux zsh llm rbenv go tmuxinator glow ghostty akagent
 done
 before=$(shasum -a 256 "$state"/* | shasum -a 256)
 DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp" bash "$repo/setup.sh" --changed --dry-run > "$tmp/changed.out"
-grep -q 'Would run setup modules: llm' "$tmp/changed.out"
+grep -q 'No setup modules need to run' "$tmp/changed.out"
 printf 'new guide input\\n' > "$tmp/notes/agents/new.md"
 DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp" bash "$repo/setup.sh" --changed --dry-run > "$tmp/changed.out"
 grep -q 'Would run setup modules: llm' "$tmp/changed.out"
