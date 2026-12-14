@@ -31,3 +31,7 @@ if env -i HOME="$tmp/home" PATH=/usr/bin:/bin DOTS_REPO="$repo" NOTES_REPO="$tmp
   ENV_SETUP_COMPLETE=1 MACHINE_CLASS=personal LLM_LINK_ONLY=1 /bin/bash -c 'source "$DOTS_REPO/setup/llm.sh"' >"$tmp/sourced.out" 2>&1; then
   assertion_failed 'a sourced link pass must report a collision'
 fi
+mkdir -p "$tmp/warm-home"
+env -i HOME="$tmp/warm-home" PATH="$PATH" DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" \
+  ENV_SETUP_COMPLETE=1 MACHINE_CLASS=personal LLM_LINK_ONLY=1 /bin/bash -c 'source "$DOTS_REPO/setup/llm.sh"' >"$tmp/warm.out" 2>&1 || assertion_failed 'sourced link pass failed'
+[[ -f "$tmp/warm-home/.pi/agent/extensions/hide-cost-footer.ts" ]] || assertion_failed 'sourced setup did not render the Pi footer'

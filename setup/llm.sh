@@ -1134,7 +1134,9 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
   if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     exit "$status"
   fi
-  return "$status"
+  if [[ "$status" -ne 0 ]]; then
+    return "$status"
+  fi
 fi
 
 # Legacy pi locations predate ~/.pi/agent; clean every notes-backed link so
