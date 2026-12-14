@@ -35,6 +35,7 @@ NEEDS = {
     "dots-sync-dirty-test.py": ("ssh-keygen",),
     "dots-sync-test.sh": ("rg",),
     "llm-skills-test.sh": ("envsubst", "jq", "rg"),
+    "runbook-skills-test.sh": ("envsubst", "jq"),
     "machine-class-test.sh": ("zsh",),
     "pi-managed-install-test.sh": ("rg",),
     "pi-session-retention-test.py": ("lsof",),
