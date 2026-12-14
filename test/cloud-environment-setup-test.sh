@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script=$(cd "$(dirname "$0")/.." && pwd)/templates/cloud/environment-setup.sh
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+script="$repo_root/templates/cloud/environment-setup.sh"
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/cloud-environment-test.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch"/{bin,empty,workspace/dots/bin,workspace/notes/.git,workspace/akagent-cli/.git}
@@ -47,13 +50,11 @@ grep -Fxq 'cloud-session-setup exit=7' "$log"
 grep -Fxq 'setup output: HOME is not writable: using scratch mode' "$log"
 grep -Fq 'fake credential' "$scratch/console"
 grep -Fxq 'cloud-session-setup failed' "$scratch/console"
-if grep -Fq 'fake credential' "$log"; then
-  exit 1
-fi
+assert_no_match grep -Fq 'fake credential' "$log"
 
 mv "$log" "$scratch/openai-log"
 run_setup "$scratch/workspace" true > "$scratch/claude-out" 2> "$scratch/claude-err"
-[[ ! -e "$log" ]]
+[[ ! -e "$log" ]] || assertion_failed 'Claude setup unexpectedly wrote a local log'
 grep -Fxq 'HOME is not writable: using scratch mode' "$scratch/claude-out"
 grep -Fxq 'cloud-session-setup failed' "$scratch/claude-out"
 grep -Fq 'fake credential' "$scratch/claude-err"

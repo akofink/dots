@@ -561,6 +561,13 @@ missing; elsewhere each test needing it is reported as `NOT RUN`, with a final c
 commit. A missing `shellcheck` always fails. The Pi work proxy test needs a managed Pi launcher and runs only
 through `make test-pi-proxy PI=/path`.
 
+Shell tests support the stock macOS Bash 3.2. Use `[[ condition ]] || assertion_failed 'reason'`
+(or an explicit `if` with a failure branch), including for arithmetic assertions. Bash 3.2 can
+continue after a failed bare `[[ ... ]]` or `(( ... ))` despite `set -e`. Source `test/assert.sh`
+for `assertion_failed` and `assert_no_match`. Use `assert_no_match grep -q ...` or
+`assert_no_match rg -q ...` instead of bare `! grep` or `! rg`: a match and a search error both fail
+that assertion.
+
 #### Cloud environment setup script
 
 `templates/cloud/environment-setup.sh` is the canonical copy of the setup script pasted into the Claude Code cloud and OpenAI cloud environment settings. It delegates to `bin/cloud-session-setup.sh`; edit the file here and paste it into each provider's settings.

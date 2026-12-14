@@ -2,6 +2,8 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
@@ -43,7 +45,7 @@ grep -q '^pi update --all$' "$CALL_LOG"
 grep -q '^claude update$' "$CALL_LOG"
 grep -q '^codex update$' "$CALL_LOG"
 grep -q '^sudo -n apt-get update$' "$CALL_LOG"
-! grep -q '^atlas ' "$CALL_LOG"
+assert_no_match grep -q '^atlas ' "$CALL_LOG"
 grep -q '^uv tool upgrade --all$' "$CALL_LOG"
 grep -q '^rustup update$' "$CALL_LOG"
 grep -q '^cargo install --locked mdbook ripgrep$' "$CALL_LOG"
@@ -62,7 +64,7 @@ grep -q 'Atlas plugins: OK' "$tmp/work.out"
 
 : > "$CALL_LOG"
 MACHINE_CLASS=work bash "$repo_root/bin/akupdate.sh" --warmup-weekly > "$tmp/work-weekly.out"
-[[ ! -s "$CALL_LOG" ]]
+[[ ! -s "$CALL_LOG" ]] || assertion_failed 'weekly warmup ran package updates on a work machine'
 grep -q 'Package updates: deferred by work machine policy' "$tmp/work-weekly.out"
 MACHINE_CLASS=personal bash "$repo_root/bin/akupdate.sh" --warmup-weekly > "$tmp/personal-weekly.out"
 grep -q '^brew update$' "$CALL_LOG"

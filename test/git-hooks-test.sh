@@ -21,7 +21,7 @@ cp "$repo_root"/bin/{install-git-hooks,lint-shell,verify-staged}.sh bin/
 # shellcheck disable=SC2016 # expanded by make and its shell
 printf 'verify:\n\t@bash bin/lint-shell.sh\n\t@test -z "$$GIT_DIR$$GIT_INDEX_FILE"\n\t@test ! -e untracked\n' > Makefile
 PATH="$tmp/nopip:$PATH" bash bin/install-git-hooks.sh "$tmp/r" >/dev/null
-[[ "$(git config core.hooksPath)" == .githooks ]]
+[[ "$(git config core.hooksPath)" == .githooks ]] || fail 'the Git hook installer did not set core.hooksPath'
 git add -A
 
 bad() { printf '#!/usr/bin/env bash\nx= echo hi\n' > a.sh; }   # SC1007
@@ -34,7 +34,7 @@ commit good || { cat "$tmp/out" >&2; fail 'unstaged or untracked files failed a 
 grep -qx 'x= echo hi' a.sh || fail 'the hook changed an unstaged edit'
 
 # One command everywhere: no pre-push check, and each caller runs the same target.
-[[ ! -e "$repo_root/.githooks/pre-push" ]]
+[[ ! -e "$repo_root/.githooks/pre-push" ]] || fail 'the repository gained a pre-push hook'
 grep -qx 'verify: check test' "$repo_root/Makefile"
 grep -q 'run: make verify' "$repo_root/.github/workflows/check.yml"
 grep -q 'entry: ./bin/verify-staged.sh' "$repo_root/.pre-commit-config.yaml"

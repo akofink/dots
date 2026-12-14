@@ -3,6 +3,8 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 
@@ -13,7 +15,7 @@ printf '#!/bin/sh\n' > "$adapter"
 chmod +x "$adapter"
 
 functions=$(awk '/^agent_inbox_adapter\(\) \{/,/^}/ { print } /^agent_inbox_attended_enabled\(\) \{/,/^}/ { print }' "$repo_root/setup/llm.sh")
-[[ -n "$functions" ]]
+[[ -n "$functions" ]] || assertion_failed 'could not extract the agent inbox gate'
 
 enabled() {
   (export HOME="$tmpdir/home" MACHINE_CLASS="$1"; eval "$functions"; agent_inbox_attended_enabled)

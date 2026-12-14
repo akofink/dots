@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo/test/assert.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -11,10 +13,10 @@ printf 'template\n' > "$tmp/dots/templates/config"
 printf 'guide\n' > "$tmp/notes/agents/guide.md"
 a=$(python3 "$repo/bin/dots-setup-state.py" llm "$tmp/dots" "$tmp/notes")
 b=$(python3 "$repo/bin/dots-setup-state.py" llm "$tmp/dots" "$tmp/notes")
-[[ "$a" == "$b" ]]
+[[ "$a" == "$b" ]] || assertion_failed 'unchanged inputs produced different fingerprints'
 printf 'changed\n' >> "$tmp/notes/agents/guide.md"
 c=$(python3 "$repo/bin/dots-setup-state.py" llm "$tmp/dots" "$tmp/notes")
-[[ "$c" != "$a" ]]
+[[ "$c" != "$a" ]] || assertion_failed 'a guidance edit did not change the fingerprint'
 
 # --changed selection and --dry-run do not touch state or run modules.
 state="$tmp/dots-setup"
@@ -31,7 +33,7 @@ grep -q 'Would run setup modules: llm' "$tmp/changed.out"
 DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp" bash "$repo/setup.sh" --dry-run > "$tmp/full.out"
 grep -q 'http aws vim' "$tmp/full.out"
 after=$(shasum -a 256 "$state"/* | shasum -a 256)
-[[ "$before" == "$after" ]]
+[[ "$before" == "$after" ]] || assertion_failed 'dry runs changed the module stamps'
 mkdir -p "$tmp/locked-state/dots-sync/lock"
 if DOTS_REPO="$repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp/locked-state" bash "$repo/setup.sh" --changed --dry-run > "$tmp/locked.out" 2>&1; then
   echo 'setup overlapped an active sync lock' >&2; exit 1
@@ -62,12 +64,15 @@ if REPOS_SETUP_COMPLETE=1 DOTS_REPO="$fake_repo" NOTES_REPO="$tmp/notes" XDG_STA
   bash "$repo/setup.sh" --only llm > "$tmp/module-fail.out" 2>&1; then
   echo 'expected fake module failure' >&2; exit 1
 fi
-[[ $(<"$tmp/success-state/dots-setup/llm") == "$old_stamp" ]]
+[[ $(<"$tmp/success-state/dots-setup/llm") == "$old_stamp" ]] ||
+  assertion_failed 'a failing module changed its previous stamp'
 printf 'return 0\n' > "$fake_repo/setup/llm.sh"
 REPOS_SETUP_COMPLETE=1 DOTS_REPO="$fake_repo" NOTES_REPO="$tmp/notes" XDG_STATE_HOME="$tmp/pending-state" HOME="$tmp/home" MACHINE_CLASS=work \
   bash "$repo/setup.sh" --changed > "$tmp/pending.out"
-[[ -s "$tmp/pending-state/dots-setup/pending" ]]
-[[ $(<"$tmp/pending-state/dots-setup/pending") == 'http aws vim tmux zsh rbenv go tmuxinator glow ghostty akagent' ]]
+[[ -s "$tmp/pending-state/dots-setup/pending" ]] ||
+  assertion_failed 'pending interactive modules were not recorded'
+[[ $(<"$tmp/pending-state/dots-setup/pending") == 'http aws vim tmux zsh rbenv go tmuxinator glow ghostty akagent' ]] ||
+  assertion_failed 'the pending interactive module list was wrong'
 mkdir -p "$tmp/pending-state/dots-warmup" "$tmp/actions"
 printf 'warmup.log\n' > "$tmp/pending-state/dots-warmup/failure"
 cat > "$tmp/actions/source.md" <<'MD'
@@ -85,14 +90,14 @@ PERSONAL_ACTION_LIST_FILE="$tmp/actions/source.md" PERSONAL_ACTION_HOST=akmac \
 grep -q '^Machine-wide personal actions:$' "$tmp/report.out"
 grep -q 'akmac action' "$tmp/report.out"
 grep -q 'shared action' "$tmp/report.out"
-! grep -q 'akwin action' "$tmp/report.out"
+assert_no_match grep -q 'akwin action' "$tmp/report.out"
 grep -q '^Dots setup pending interactive modules:' "$tmp/report.out"
 grep -q '^Dots background warmup failed: warmup.log$' "$tmp/report.err"
 PERSONAL_ACTION_LIST_FILE="$tmp/actions/source.md" PERSONAL_ACTION_HOST=akmac \
   XDG_STATE_HOME="$tmp/pending-state" HOME="$tmp/home" bash "$repo/bin/dots-warmup-report.sh" > "$tmp/report-again.out" 2> "$tmp/report-again.err"
 grep -q 'akmac action' "$tmp/report-again.out"
 grep -q 'shared action' "$tmp/report-again.out"
-[[ ! -s "$tmp/report-again.err" ]]
+[[ ! -s "$tmp/report-again.err" ]] || assertion_failed 'the report repeated a previously shown failure'
 
 # Isolated cadence tests use only fake setup/updater commands and an injected clock.
 mkdir -p "$tmp/bin"
@@ -114,15 +119,20 @@ run_warmup() {
 }
 mkdir -p "$tmp/home"
 run_warmup 100000 personal
-[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 2 ]]
+[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 2 ]] ||
+  assertion_failed 'the first warmup did not run two updater calls'
 run_warmup 100001 personal
-[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 2 ]]
+[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 2 ]] ||
+  assertion_failed 'warmup ran another updater call before it was due'
 run_warmup 186401 personal
-[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 3 ]]
+[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 3 ]] ||
+  assertion_failed 'the daily warmup did not add one updater call'
 run_warmup 704801 personal
-[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 5 ]]
+[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 5 ]] ||
+  assertion_failed 'the weekly warmup did not add two updater calls'
 run_warmup 704802 work
-[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 5 ]]
+[[ $(wc -l < "$CALL_LOG" | tr -d ' ') == 5 ]] ||
+  assertion_failed 'a repeated warmup on a work machine added updater calls'
 # Failure does not advance the daily timestamp.
 rm -f "$tmp/warm-state/dots-warmup/daily"
 if FAIL_MODE=--warmup-daily DOTS_WARMUP_SETUP="$tmp/bin/setup" DOTS_WARMUP_UPDATER="$tmp/bin/update" \
@@ -130,15 +140,19 @@ if FAIL_MODE=--warmup-daily DOTS_WARMUP_SETUP="$tmp/bin/setup" DOTS_WARMUP_UPDAT
   CALL_LOG="$tmp/fail-calls" bash "$repo/bin/dots-warmup.sh"; then
   echo 'expected fake updater failure' >&2; exit 1
 fi
-[[ ! -e "$tmp/fail-state/dots-warmup/daily" ]]
-[[ -s "$tmp/fail-state/dots-warmup/failure" ]]
+[[ ! -e "$tmp/fail-state/dots-warmup/daily" ]] ||
+  assertion_failed 'a failed daily update advanced the daily stamp'
+[[ -s "$tmp/fail-state/dots-warmup/failure" ]] ||
+  assertion_failed 'the failed update did not leave a failure report'
 if FAIL_MODE=--warmup-weekly DOTS_WARMUP_SETUP="$tmp/bin/setup" DOTS_WARMUP_UPDATER="$tmp/bin/update" \
   DOTS_WARMUP_NOW=900000 XDG_STATE_HOME="$tmp/weekly-fail-state" HOME="$tmp/home" MACHINE_CLASS=personal \
   CALL_LOG="$tmp/weekly-fail-calls" bash "$repo/bin/dots-warmup.sh"; then
   echo 'expected fake weekly updater failure' >&2; exit 1
 fi
-[[ -e "$tmp/weekly-fail-state/dots-warmup/daily" ]]
-[[ ! -e "$tmp/weekly-fail-state/dots-warmup/weekly" ]]
+[[ -e "$tmp/weekly-fail-state/dots-warmup/daily" ]] ||
+  assertion_failed 'a later weekly failure removed the successful daily stamp'
+[[ ! -e "$tmp/weekly-fail-state/dots-warmup/weekly" ]] ||
+  assertion_failed 'a failed weekly update advanced the weekly stamp'
 
 # Guidance marker only advances when notes agents/skills content changes.
 guidance="$tmp/guidance"
@@ -159,5 +173,6 @@ printf 'unrelated\n' > "$guidance/README"
 git -C "$guidance" add README && git -C "$guidance" commit -qm unrelated
 unrelated=$(git -C "$guidance" rev-parse HEAD)
 python3 "$repo/bin/dots-guidance-marker.py" "$guidance" "$new" "$unrelated" "$tmp/guidance-state"
-[[ $(<"$tmp/guidance-state/guidance-changed") == "commit=$new" ]]
+[[ $(<"$tmp/guidance-state/guidance-changed") == "commit=$new" ]] ||
+  assertion_failed 'an unrelated commit advanced the guidance marker'
 printf 'dots-warmup-test: ok\n'
