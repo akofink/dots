@@ -515,7 +515,15 @@ if (( sync_status == 0 )); then
   [[ -n "$dots_head_before" && "$dots_head_before" != "$dots_head_after" ]] && sync_advanced=1
   [[ -n "$notes_head_before" && "$notes_head_before" != "$notes_head_after" ]] && sync_advanced=1
   if [[ ( "$notes_only" != 1 || "${DOTS_SYNC_GUIDANCE_MARKER:-0}" == 1 ) && -n "$notes_head_before" && "$notes_head_before" != "$notes_head_after" ]]; then
-    python3 "$dots_repo/bin/dots-guidance-marker.py" "$notes_repo" "$notes_head_before" "$notes_head_after" "$state_dir" || sync_status=$?
+    if [[ "$notes_only" == 1 ]]; then
+      env DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" DOTS_SETUP_ENV_ONLY=1 bash -c '
+        source "$DOTS_REPO/setup/util.sh"
+        python3 "$DOTS_REPO/bin/render-agent-guidance.py" --notes "$NOTES_REPO" --class "$MACHINE_CLASS"
+      ' || sync_status=$?
+    fi
+    if (( sync_status == 0 )); then
+      python3 "$dots_repo/bin/dots-guidance-marker.py" "$notes_repo" "$notes_head_before" "$notes_head_after" "$state_dir" || sync_status=$?
+    fi
   fi
 fi
 

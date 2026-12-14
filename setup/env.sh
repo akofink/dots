@@ -49,7 +49,7 @@ fi
 export HAS_JAMF="${HAS_JAMF:-"$has_jamf_default"}"
 
 # MACHINE_CLASS identifies the role of this machine.
-# Current values: "work" | "personal"
+# Current values: "work" | "personal" | "agent"
 # Defaults to "work" on Jamf-managed hosts; override before running setup
 # to force a specific class (e.g. MACHINE_CLASS=personal ./setup.sh).
 # Avoid adding new behavior gated directly on HAS_JAMF; use MACHINE_CLASS

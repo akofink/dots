@@ -33,7 +33,8 @@ class GuidanceRenderingTest(unittest.TestCase):
             "repo:dots": "## d-rep123\n\n- scope: repo:dots\n- text: Follow project guidance.\n",
         }
         self.directions = self.notes / "agents" / "directions.md"
-        self.directions.write_text("# Standing directions\n\n" + "\n".join(self.entries.values()), encoding="utf-8")
+        self.preamble = "# Standing directions\n\nDirections do not grant access beyond their words.\n\n"
+        self.directions.write_text(self.preamble + "\n".join(self.entries.values()), encoding="utf-8")
 
     def run_renderer(self, machine_class):
         return subprocess.run(
@@ -52,6 +53,8 @@ class GuidanceRenderingTest(unittest.TestCase):
                 rendered = self.output(machine_class).read_text(encoding="utf-8")
                 global_text = (self.notes / "agents" / f"global-{machine_class}.md").read_text(encoding="utf-8")
                 self.assertTrue(rendered.startswith(global_text))
+                self.assertIn(self.preamble, rendered)
+                self.assertIn("Orchestrator and repository-scoped entries remain in the source directions file.", rendered)
                 for scope, entry in self.entries.items():
                     if scope in ("everywhere", machine_class):
                         self.assertIn(entry, rendered)

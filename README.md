@@ -27,7 +27,7 @@ running setup to force a specific profile on a machine where auto-detection woul
 MACHINE_CLASS=personal ./setup.sh
 ```
 
-Current valid values are `work` and `personal`. The variable is the single place to gate
+Current valid values are `work`, `personal`, and `agent`. The variable is the single place to gate
 role-dependent behavior; do not add new logic that branches on `HAS_JAMF` directly.
 
 For a persistent machine-local override, create `~/.config/dots/machine.env`.
@@ -48,7 +48,7 @@ Already-running processes keep their existing environment until a new shell or t
 ##### Targeted setup
 
 `bootstrap.sh` forwards its arguments to `./setup.sh`, so any setup option works through it. Module
-selection is independent of `MACHINE_CLASS`, which still only separates work from personal behavior.
+selection is independent of `MACHINE_CLASS`, which selects machine-role behavior.
 A cloud environment setup script (for example a Claude Code remote environment) can run just the
 modules it needs, with the notes repository clone skipped when the session has no access to it:
 
@@ -335,8 +335,8 @@ akagent task inspect my-task
 
 #### LLM config module
 
-`bash setup/llm.sh` renders tool configs and symlinks shared agent/skill files
-from the private notes repo (`~/dev/repos/notes` by default). `setup/repos.sh`
+`bash setup/llm.sh` renders tool configs and global agent guidance from the private notes repo
+(`~/dev/repos/notes` by default), and symlinks shared skill files. `setup/repos.sh`
 clones it from `NOTES_REPO_URL` (`https://github.com/akofink/notes.git` by default)
 when `NOTES_REPO` is missing:
 
@@ -383,16 +383,16 @@ hidden behind an abstraction layer. When changing durable defaults, check the co
 - Where managed Claude Code policy sets `allowManagedPermissionRulesOnly`, user `permissions` rules (including the allow rules above) are ignored and only the sandbox exclusions take effect. `setup/llm.sh` therefore broadens work Claude Code access through sandbox settings instead: `bin/claude-work-settings.py` merges `templates/dot_claude/work-settings.json` into `~/.claude/settings.json` when `MACHINE_CLASS=work`, and removes entries that still match the template otherwise. The template adds writable development and toolchain cache paths, local port binding, and sandbox exclusions for `tmux`, signed `git commit`, and self-built tools. Excluded commands still go through managed permission rules or the auto-mode classifier.
 - `notes-task` (`bin/notes-task.py`, linked into `~/.local/bin`) owns notes task branches/worktrees so agents do not run `git worktree` or `git branch` manually. New tasks use the separate `NOTES_AGENT_REPO` clone (`~/dev/repos/notes-agent` by default); an existing worktree or branch remains attached to its owning legacy `NOTES_REPO` checkout. `publish <task-id>` serializes integration, rebases the local unpushed task branch onto main and fast-forwards it in (linear history, no merge commits; a conflict aborts the rebase, and conflicts in `agents/` or `AGENTS.md` are reported with both sides preserved), and synchronizes only the owning notes clone for the agent lane. That lane does not push dots or refresh installed skill links; those links continue to use the configured notes source until a separate cutover. When enabled, `prune` walks every configured notes clone (`NOTES_REPO` and `NOTES_AGENT_REPO`, as `inventory` does), removes worktrees and `docs/*` branches only when clean, published, idle, outside tmux panes, and not owned by a live akagent task, and ends with a one-line summary (scanned, removed, kept by reason, failed) so silence is never mistaken for success. A task that is still `created` with no execution (its worker never ran `akagent task begin`) is not a live owner, so it no longer holds its worktree forever; every other gate still applies, and prune never archives the task. `inventory` lists such a task with `"markers": ["never_begun"]` instead of a `live_owner` hold. `park <name> --reason <text>` retires an idle, unowned worktree that prune keeps because it is unpublished: it keeps the branch, pins its tip at `refs/notes-task/parked/<name>` with the reason in the reflog, moves ignored evidence like prune, and removes only the checkout without forcing. Archiving ignored evidence copies files, links and directories; it records FIFOs and dead sockets in a sibling `<stamp>-<n>.skipped.txt` without copying them (they stay in the recovery checkout), and keeps the checkout for a socket that accepts connections or cannot be proven dead, and for any other special file. Dirty work is refused unless `--checkpoint-dirty` first commits it to the branch; `open` resumes a parked branch. For a clean, linked checkout on an older custom branch, pass `--legacy-branch <exact-branch>` to `park` (preview with `--dry-run`). The branch keeps its original name and a parked pin; `open` does not resume custom branches. Legacy parking checks every notes resource claimed by a live task. Automatic pruning still excludes custom branches. Normal `syncdots` now integrates notes upstream with `pull --rebase` (aborting a conflicting rebase) and runs managed prune after a successful notes sync only when explicitly enabled.
 - On every machine class, `setup/llm.sh` sets Claude Code's `permissions.defaultMode` to `auto` and disables auto memory, so new sessions start in auto mode and the classifier, rather than the operator, approves routine actions.
-- Shared agent instructions and skills are notes-backed symlinks where each tool supports them.
+- Global agent instructions link to a generated class-specific file; skills link to their notes sources.
 - Each tool receives the canonical global instructions at one native path; setup does not alias the same file under multiple names for one tool.
 - Tool-specific auth, cache, history, project trust, missing features, and one-off permission/access grants remain local.
 
-Shared agent instructions intentionally diverge by machine role and are canonical in the notes repo:
-
-- personal machines link to `~/dev/repos/notes/agents/global-personal.md`, which avoids Jira, Splunk,
-  Confluence, Rovo/RovoDev, and other corporate-only assumptions
-- work machines (`MACHINE_CLASS=work`) link to `~/dev/repos/notes/agents/global-work.md`, which includes
-  Atlassian-specific agent guidance
+Shared agent instructions are canonical in the notes repo and differ by machine role. Setup combines
+`agents/global-personal.md`, `agents/global-work.md`, or `agents/global-agent.md` with matching entries
+from `agents/directions.md` into `~/.config/dots/agents/global-<class>.md`. Each CLI links to that rendered
+file. Orchestrator and repository-scoped entries remain in the source list because machine setup cannot
+identify an individual session's role or repository. Edits take effect at the next setup or syncdots run;
+existing sessions may need a restart.
 
 The `~/dev/AGENTS.md` link follows the same split: personal machines link to
 `~/dev/repos/notes/agents/guidance/dev-root-personal.md`, while work machines link to

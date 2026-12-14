@@ -139,15 +139,18 @@ DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$notes_only_state" DOTS_REPO="$dots_repo"
 
 # A canonical notes-only publication still records incoming guidance changes.
 mkdir -p "$external_notes/agents"
-printf 'guidance\n' > "$external_notes/agents/new.md"
-git -C "$external_notes" add agents/new.md
+printf 'personal guidance\n' > "$external_notes/agents/global-personal.md"
+printf '# Standing directions\n\n## d-all123\n\n- scope: everywhere\n- text: Verify before delivery.\n' > "$external_notes/agents/directions.md"
+git -C "$external_notes" add agents/global-personal.md agents/directions.md
 git -C "$external_notes" commit -qm 'incoming guidance'
 git -C "$external_notes" push -q
 mkdir -p "$dots_repo/bin"
-cp "$repo_root/bin/dots-guidance-marker.py" "$dots_repo/bin/"
+cp "$repo_root/bin/dots-guidance-marker.py" "$repo_root/bin/render-agent-guidance.py" "$dots_repo/bin/"
+cp "$repo_root/setup/util.sh" "$repo_root/setup/env.sh" "$dots_repo/setup/"
 DOTS_SYNC_NOTES_ONLY=1 DOTS_SYNC_GUIDANCE_MARKER=1 XDG_STATE_HOME="$notes_only_state" \
-  DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet >/dev/null
+  HOME="$tmpdir/home" MACHINE_CLASS=personal DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet >/dev/null
 [[ -e "$notes_only_state/dots-sync/guidance-changed" ]]
+grep -Fq 'Verify before delivery.' "$tmpdir/home/.config/dots/agents/global-personal.md"
 [[ ! -e "$notes_only_state/dots-sync/warmup.log" ]]
 
 # Explicit preservation skips only pruning, regardless of flag order or notes-only lane.

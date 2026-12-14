@@ -502,6 +502,10 @@ unlink_notes_symlinks() {
   remove_symlink_if_points_to "$HOME/.codex/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.pi/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.pi/agent/AGENTS.md" "$notes_repo"
+  local instruction
+  for instruction in "$HOME/.agents/AGENTS.md" "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$HOME/.pi/agent/AGENTS.md"; do
+    remove_symlink_if_points_to "$instruction" "$HOME/.config/dots/agents"
+  done
   remove_symlink_if_points_to "$HOME/dev/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/dev/AGENTS.bbc-core.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/dev/AGENTS.dss.md" "$notes_repo"
@@ -1232,6 +1236,8 @@ else
   remove_symlink_if_points_to "$HOME/dev/AGENTS.dss.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovo/AGENTS.md" "$notes_repo"
+  remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$HOME/.config/dots/agents"
+  remove_symlink_if_points_to "$HOME/.rovo/AGENTS.md" "$HOME/.config/dots/agents"
   if [[ $has_notes_agents -eq 0 ]]; then
     unlink_notes_symlinks
   fi

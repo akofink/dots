@@ -38,9 +38,11 @@ def render(notes: Path, machine_class: str, destination: Path) -> None:
         if scopes[0] in ("everywhere", machine_class):
             selected.append(entry.encode("utf-8"))
 
-    content = global_guidance
-    if selected:
-        content += b"\n\n# Standing directions\n\n" + b"\n".join(selected)
+    preamble_end = entries[0].start() if entries else len(directions)
+    preamble = directions[:preamble_end].encode("utf-8")
+    content = global_guidance + b"\n\n" + preamble
+    content += b"\nOrchestrator and repository-scoped entries remain in the source directions file.\n\n"
+    content += b"\n".join(selected)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:

@@ -331,3 +331,9 @@ test "$(jq -r .autoMemoryEnabled "$home/.claude/settings.json")" = false
 test "$(jq -r .permissions.defaultMode "$home/.claude/settings.json")" = auto
 # Personal hosts get exactly the personal fragment's allow rules.
 test "$(jq -c .permissions.allow "$home/.claude/settings.json")" = "$(jq -c .permissions.allow "$repo_root/templates/dot_claude/personal-settings.json")"
+
+mv "$notes_repo/agents/global-personal.md" "$notes_repo/agents/global-personal.missing"
+run_setup
+for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do
+  test ! -L "$home/$instruction"
+done
