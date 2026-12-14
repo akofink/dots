@@ -285,6 +285,41 @@ fi
 [[ -d "$lock_dir" ]]
 rm -rf "$lock_dir"
 
+# A holder can release the lock between sync's failed mkdir and its look at the path, which
+# stopped repeated runs of this test. This mkdir fails on the held lock, then releases it at once.
+race_bin="$tmpdir/race-bin"
+race_released="$tmpdir/race-released"
+real_mkdir=$(command -v mkdir)
+mkdir "$race_bin"
+cat > "$race_bin/mkdir" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == "$lock_dir" && -d "$lock_dir" && ! -e "$race_released" ]]; then
+  "$real_mkdir" "\$@"
+  status=\$?
+  rmdir "$lock_dir"
+  : > "$race_released"
+  exit "\$status"
+fi
+exec "$real_mkdir" "\$@"
+EOF
+chmod +x "$race_bin/mkdir"
+mkdir -p "$lock_dir"
+PATH="$race_bin:$PATH" run_with_lock "$lock_state" || { printf '%s\n' "$lock_output" >&2; exit 1; }
+# Bash 3.2, macOS's own, does not exit on a failed [[ ]] under set -e, so these checks exit themselves.
+[[ -e "$race_released" && ! -e "$lock_dir" ]] || { printf 'the mkdir race did not run, or sync left its lock behind\n' >&2; exit 1; }
+
+# A lock path that can never become the lock directory is still a failure, reported with
+# mkdir's reason, not retried forever or waited on as a held lock.
+: > "$lock_dir"
+if run_with_lock "$lock_state"; then
+  printf 'sync unexpectedly acquired a lock path holding a file\n' >&2
+  exit 1
+fi
+[[ "$lock_output" == *'Unable to acquire dots sync lock'* && "$lock_output" == *'mkdir: '* &&
+  "$lock_output" != *'lock held'* && -f "$lock_dir" ]] ||
+  { printf "a file at the lock path was not reported with mkdir's reason:\n%s\n" "$lock_output" >&2; exit 1; }
+rm "$lock_dir"
+
 # Untracked files do not block a sync.
 printf 'another agent report\n' > "$notes_repo/new-report.md"
 PATH="$git_wrapper_dir:$PATH" \
