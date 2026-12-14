@@ -97,7 +97,7 @@ class AgentBoardTest(unittest.TestCase):
         real_git = subprocess.check_output(['which', 'git'], text=True).strip()
         wrapper = base / 'git'
         late = json.dumps({'asks': [{'id': 'late-ask', 'title': 'Late ask', 'type': 'confirm', 'artifact': str(self.card)}]})
-        wrapper.write_text('#!/bin/sh\ncase "$*" in *"worktree list"*) printf %s ' + shlex.quote(late) + ' > "$HOME/asks.json";; esac\nexec ' + shlex.quote(real_git) + ' "$@"\n')
+        wrapper.write_text('#!/bin/sh\ncase "$*" in *"worktree list"*) printf %s ' + shlex.quote(late) + ' > "$HOME/asks.json"; if [ "${FAIL_WORKTREE_LIST:-}" = 1 ]; then echo "worktree list failed" >&2; exit 1; fi;; esac\nexec ' + shlex.quote(real_git) + ' "$@"\n')
         wrapper.chmod(0o755)
         text = self.run_board('--medium', 'both', '--output', str(self.output)).stdout
         page = self.output.read_text()
@@ -119,9 +119,17 @@ class AgentBoardTest(unittest.TestCase):
         self.tasks_file.write_text(json.dumps({'tasks': tasks}))
         self.assertIn('parent: unpublished-parent', self.run_board().stdout)
         (note.parent / 'answer.md').write_text('kind: answer\n')
-        failure = subprocess.run([str(ROOT / 'bin/agent-board')], env=self.env, text=True, capture_output=True)
-        self.assertNotEqual(failure.returncode, 0)
-        self.assertIn('ambiguous task notes', failure.stderr)
+        text = self.run_board('--medium', 'both', '--output', str(self.output)).stdout
+        for output in (text, self.output.read_text()):
+            self.assertIn('notes: ambiguous', output)
+            self.assertIn('late-ask', output)
+            self.assertIn('parent: operator-live', output)
+        failure = subprocess.run([str(ROOT / 'bin/agent-board'), '--medium', 'both', '--output', str(self.output)],
+                                 env={**self.env, 'FAIL_WORKTREE_LIST': '1'}, text=True, capture_output=True, check=True)
+        for output in (failure.stdout, self.output.read_text()):
+            self.assertIn('Notes worktree discovery failed; live headers unavailable', output)
+            self.assertIn('late-ask', output)
+            self.assertNotIn('parent: operator-live', output)
 
     def test_notes_index_traversal_is_linear(self):
         # Each extra task adds only its own folder read, not another tree traversal.
@@ -142,7 +150,8 @@ class AgentBoardTest(unittest.TestCase):
                 visited.append(str(path))
                 return scandir(path)
             with patch.dict(os.environ, self.env, clear=True), patch('os.scandir', side_effect=count):
-                index = board['notes_index'](self.notes, [{'id': ident} for ident in selected])
+                index, warnings = board['notes_index'](self.notes, [{'id': ident} for ident in selected])
+            self.assertEqual(warnings, [])
             self.assertEqual(len(index), len(selected))
             counts.append(len(visited))
         self.assertEqual(counts[1] - counts[0], 279)

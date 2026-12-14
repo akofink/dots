@@ -75,16 +75,22 @@ def notes_index(root, tasks):
     managed = Path(os.environ.get('NOTES_WORKTREE_ROOT', home / 'dev/worktrees/notes')).expanduser().resolve()
     repos = (root, Path(os.environ.get('NOTES_AGENT_REPO', home / 'dev/repos/notes-agent')).expanduser())
     worktrees = {}
+    warnings = []
     seen = set()
     for repo in repos:
         repo = repo.resolve()
         if repo in seen or not (repo / '.git').exists():
             continue
         seen.add(repo)
-        result = subprocess.run(['git', '-C', str(repo), 'worktree', 'list', '--porcelain', '-z'],
-                                capture_output=True, text=True, timeout=10)
-        if result.returncode:
-            raise RuntimeError(f'cannot list notes worktrees: {result.stderr.strip()}')
+        try:
+            result = subprocess.run(['git', '-C', str(repo), 'worktree', 'list', '--porcelain', '-z'],
+                                    capture_output=True, text=True, timeout=10)
+            if result.returncode:
+                raise RuntimeError(result.stderr.strip() or f'exit status {result.returncode}')
+        except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+            warnings.append(f'Notes worktree discovery failed; live headers unavailable: {error}')
+            worktrees.clear()
+            break
         for entry in result.stdout.split('\0\0'):
             values = dict(line.split(' ', 1) for line in entry.split('\0') if ' ' in line)
             if 'worktree' not in values or 'prunable' in values or 'prunable' in entry.split('\0'):
@@ -100,7 +106,8 @@ def notes_index(root, tasks):
     for ident in ids:
         live = worktrees.get(ident, set())
         if len(live) > 1:
-            raise RuntimeError(f'ambiguous live notes worktrees for {ident}')
+            index[ident] = None
+            continue
         paths = [path for _, path in note_paths(next(iter(live)), {ident}, direct=True)] if live else []
         for candidates in (paths, published[ident]):
             matches = []
@@ -109,15 +116,19 @@ def notes_index(root, tasks):
                 if re.search(r'(?mi)^\s*(?:[-*]\s*)?kind:\s*(?:answer|change|operation|review)\s*$', content):
                     matches.append(content)
             if len(matches) > 1:
-                raise RuntimeError(f'ambiguous task notes for {ident}')
+                index[ident] = None
+                break
             if matches:
                 index[ident] = matches[0]
                 break
-    return index
+    return index, warnings
 
 
 def fields(note, task):
     result = []
+    if note is None:
+        result.append('notes: ambiguous')
+        note = ''
     for key in ('kind', 'parent', 'needs', 'found_from'):
         match = re.search(r'^\s*(?:[-*]\s*)?' + key + r':\s*(.*)$', note, re.MULTILINE | re.IGNORECASE)
         if key != 'kind' and key in task:
@@ -187,13 +198,18 @@ def answer(ask):
 def collect():
     root = notes_root()
     tasks = inventory('task')
-    notes = notes_index(root, tasks)
+    try:
+        notes, warnings = notes_index(root, tasks)
+    except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+        notes, warnings = {}, [f'Notes index unavailable: {error}']
     task_lines = [f"{t.get('id', '')} | {t.get('title', '')} | {t.get('status', '')} | {fields(notes.get(t.get('id', ''), ''), t)}" for t in tasks]
     other = [('Directions: ' + scope, entries) for scope, entries in directions(root).items()]
     other += [('Host operator actions', actions(root)), ('Workflow backlog', backlog(root))]
     asks = inventory('operator')
-    sections = [('Operator asks', [f"{a['id']} | {a.get('title', '')} | card: {a.get('artifact') or '(none)'}\n  {answer(a)}" for a in asks]),
-                ('Tasks', task_lines)] + other
+    sections = [('Operator asks', [f"{a['id']} | {a.get('title', '')} | card: {a.get('artifact') or '(none)'}\n  {answer(a)}" for a in asks])]
+    if warnings:
+        sections.append(('Notes warnings', warnings))
+    sections += [('Tasks', task_lines)] + other
     return sections, asks
 
 
