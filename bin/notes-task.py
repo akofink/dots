@@ -1431,10 +1431,20 @@ def main():
     p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
                    help="idle window in hours (default %(default)s)")
     args = parser.parse_args()
-    if args.command == "open" or (args.command == "park" and not args.dry_run) or (
+    if args.command == "open":
+        # A publication syncs (pull, then push) in the integration clone after releasing retirement.lock, and
+        # an open fetching there meanwhile fails one of them on FETCH_HEAD or origin/main. Taking the
+        # publication lock first, in publish's own order, keeps them apart without risking a deadlock.
+        descriptor = publisher_lock(wait=LOCK_WAIT, phase="open")
+        try:
+            with retirement_lock(phase="open"):
+                return cmd_open(args)
+        finally:
+            release_publisher_lock(descriptor)
+    if (args.command == "park" and not args.dry_run) or (
             args.command == "prune" and not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") == "1"):
         with retirement_lock(phase=args.command):
-            return {"open": cmd_open, "park": cmd_park, "prune": cmd_prune}[args.command](args)
+            return {"park": cmd_park, "prune": cmd_prune}[args.command](args)
     return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
             "inventory": cmd_inventory, "park": cmd_park, "retired": cmd_retired}[args.command](args)
 
