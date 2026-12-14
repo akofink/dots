@@ -459,7 +459,7 @@ sync_llm_skill_links() {
   local command=(env DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" DOTS_SETUP_ENV_ONLY=1 LLM_LINK_ONLY=1 bash "$dots_repo/setup/llm.sh")
   local status
 
-  progress 'Reapplying configured agent skill links'
+  progress 'Refreshing agent guidance and reapplying skill links'
   run_captured "${command[@]}"
   status=$?
   if (( status != 0 )); then

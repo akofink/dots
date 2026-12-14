@@ -100,6 +100,11 @@ run_verify() {
 
 run_setup
 run_verify
+printf '\nUpdated global guidance.\n' >> "$notes_repo/agents/global-personal.md"
+printf '\n## d-new123\n\n- scope: personal\n- text: Restart at a natural pause.\n' >> "$notes_repo/agents/directions.md"
+run_setup
+grep -Fq 'Updated global guidance.' "$home/.agents/AGENTS.md"
+grep -Fq 'Restart at a natural pause.' "$home/.agents/AGENTS.md"
 for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do
   test "$(readlink "$home/$instruction")" = "$home/.config/dots/agents/global-personal.md"
   grep -Fq 'Verify changes before delivery.' "$home/$instruction"

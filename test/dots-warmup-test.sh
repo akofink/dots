@@ -149,8 +149,9 @@ git -C "$guidance" config user.name test
 printf 'one\n' > "$guidance/agents/guide.md"
 git -C "$guidance" add . && git -C "$guidance" commit -qm initial
 old=$(git -C "$guidance" rev-parse HEAD)
-printf 'two\n' > "$guidance/agents/guide.md"
-git -C "$guidance" commit -qam guidance
+printf '# Standing directions\n\n## d-all123\n\n- scope: everywhere\n- text: Verify before delivery.\n' > "$guidance/agents/directions.md"
+git -C "$guidance" add agents/directions.md
+git -C "$guidance" commit -qm guidance
 new=$(git -C "$guidance" rev-parse HEAD)
 python3 "$repo/bin/dots-guidance-marker.py" "$guidance" "$old" "$new" "$tmp/guidance-state"
 grep -q "commit=$new" "$tmp/guidance-state/guidance-changed"
