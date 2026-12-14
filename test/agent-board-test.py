@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the approved terminal and browser board with portable notes."""
+import contextlib
 import json
 import os
 import runpy
@@ -91,7 +92,9 @@ class AgentBoardTest(unittest.TestCase):
         """Run --answer on a pty. Each step waits for a prompt, then types a line or runs a callable."""
         master, slave = os.openpty()
         process = subprocess.Popen([str(ROOT / 'bin/agent-board'), '--answer', 'ask-board'], env={**self.env, **(env or {})},
-                                   stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+                                   stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                                   # A background test run ignores SIGINT; an operator's terminal does not.
+                                   preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         os.close(slave)
         self.addCleanup(os.close, master)
         self.addCleanup(process.kill)
@@ -143,6 +146,10 @@ class AgentBoardTest(unittest.TestCase):
 
         def interrupt(process, master):
             process.send_signal(signal.SIGINT)
+            # CPython holds an interrupt that lands between the prompt and its read until a line arrives.
+            # The line is `yes`, so a send would show an interrupt that was ignored.
+            with contextlib.suppress(OSError):
+                os.write(master, b'yes\n')
 
         def then_yes(change):
             def act(process, master):
@@ -166,7 +173,8 @@ class AgentBoardTest(unittest.TestCase):
         for name, steps in cases.items():
             with self.subTest(name):
                 self.card.write_text(original)
-                self.set_ask()
+                # Neither is ever picked for the operator.
+                self.set_ask(recommended='y', default='n')
                 status, output = self.answer_in_terminal(*steps)
                 self.assertEqual(status, 1, output)
                 self.assertEqual(self.sent(), [])
