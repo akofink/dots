@@ -9,6 +9,7 @@ home="$tmp/home" notes="$tmp/notes"
 mkdir -p "$home" "$notes/agents/skills" "$notes/agents/guidance"
 printf 'personal\n' > "$notes/agents/global-personal.md"
 printf 'work\n' > "$notes/agents/global-work.md"
+printf '# Standing directions\n\n## d-all123\n\n- scope: everywhere\n- text: Verify changes before delivery.\n' > "$notes/agents/directions.md"
 for skill in akagent work-identity pr-review; do
   mkdir -p "$notes/agents/skills/$skill"
   printf '# %s\n' "$skill" > "$notes/agents/skills/$skill/SKILL.md"
