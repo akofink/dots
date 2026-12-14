@@ -331,6 +331,8 @@ PATH="$git_wrapper_dir:$PATH" \
   "$script" --quiet
 
 # Unrelated tracked dirt is preserved while committed history and links sync.
+# Require this sync to refresh the links, not a marker from an earlier run.
+rm -f "$notes_repo/.sync-linked"
 printf 'uncommitted notes edit\n' >> "$notes_repo/README"
 : > "$git_log"
 set +e
@@ -343,7 +345,6 @@ set -e
 [[ $failure_status -eq 0 ]] || { printf '%s\n' "$failure_output" >&2; exit 1; }
 [[ $failure_output == *'Syncing committed changes in dirty checkout'* ]]
 [[ $(git -C "$notes_repo" diff -- README) == *'uncommitted notes edit'* ]]
-[[ $failure_output == *'Reapplying configured agent skill links'* ]]
 [[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 0 ]]
 [[ -f "$notes_repo/.sync-linked" ]]
 [[ $(rg -c 'pull --rebase$' "$git_log") -eq 1 ]]
