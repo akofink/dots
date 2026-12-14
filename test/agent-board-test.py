@@ -59,7 +59,6 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
 
     def test_live_notes_fresh_asks_and_work_scope(self):
-        # The approved board scope requires live headers, fresh asks and work scope.
         base = Path(self.tmp.name)
         root = base / 'worktrees'
         root.mkdir()
@@ -125,7 +124,7 @@ class AgentBoardTest(unittest.TestCase):
         self.assertIn('ambiguous task notes', failure.stderr)
 
     def test_notes_index_traversal_is_linear(self):
-        # The approved refresh scope requires one index rather than one traversal per task.
+        # Each extra task adds only its own folder read, not another tree traversal.
         dispatch = self.notes / 'dated/2026/12/dispatches/workstation'
         ids = ['workflow-review']
         for n in range(279):
@@ -149,7 +148,6 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(counts[1] - counts[0], 279)
 
     def test_card_open_distinguishes_failures(self):
-        # The approved card-viewer scope requires distinct card and backend errors.
         command = [str(ROOT / 'bin/card-open'), 'ask-board']
         for asks, message in (([], 'not open'), ([{'id': 'ask-board'}], 'has no card'),
                               ([{'id': 'ask-board', 'artifact': str(self.card.parent / 'missing.md')}], 'unreadable card')):
