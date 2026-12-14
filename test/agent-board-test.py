@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Exercise the approved terminal and browser board with portable notes."""
+import contextlib
 import json
 import os
 import runpy
+import select
 import shlex
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +14,35 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Recorded from akagent with the revision guard; `operator list` omits a revision of 0.
+ASK = {'rank': 1, 'id': 'ask-board', 'type': 'confirm', 'kind': 'decision', 'urgency': 'normal', 'blocking': False,
+       'from': 'agent:one', 'from_name': 'agent:one', 'task': '', 'age': '0s', 'expires': '',
+       'title': 'Review board layout', 'options': 'y=yes,n=no', 'recommended': '', 'default': '', 'artifact': '',
+       'detail': '', 'malformed': False}
+ANSWER_HELP = 'usage: "Usage: akagent operator answer <ask-id> (--choice <key> | --choices <key,key> | --text <answer>) [--note <note>] [--expected-revision <revision>] [--format <toon|json>]"\n'
+UNGUARDED_HELP = 'usage: "Usage: akagent operator answer <ask-id> (--choice <key> | --choices <key,key> | --text <answer>) [--note <note>] [--format <toon|json>]"\n'
+STAND_IN = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ["HOME"])
+args = sys.argv[1:]
+if os.getenv("BACKEND_FAIL"):
+    print("backend unavailable"); sys.exit(4)
+if args[0] == "task":
+    print((home / "tasks.json").read_text())
+elif args[1] == "list":
+    print((home / "asks.json").read_text())
+elif args[1] == "status":
+    print((home / "status.json").read_text())
+elif args[1:] == ["answer", "--help"]:
+    print((home / "answer-help.txt").read_text())
+elif args[1] == "answer":
+    with (home / "answers.log").open("a") as log:
+        log.write(json.dumps(args[2:]) + "\\n")
+    if os.getenv("ANSWER_FAIL"):
+        print("error:\\n  category: internal\\n  message: Failed to acknowledge the ask"); sys.exit(1)
+    print(json.dumps({"id": args[2], "answer_id": "ans-" + args[2], "to": "agent:one", "created": True}))
+"""
 
 
 class AgentBoardTest(unittest.TestCase):
@@ -34,14 +66,153 @@ class AgentBoardTest(unittest.TestCase):
         self.card = card
         self.output = base / 'board.html'
         data = {'tasks': [{'id': 'workflow-review', 'title': 'Review local workflow', 'status': 'created'}]}
-        asks = {'asks': [{'id': 'ask-board', 'type': 'confirm', 'title': 'Review board layout', 'artifact': str(card)}]}
+        asks = {'asks': [dict(ASK, artifact=str(card))]}
         self.tasks_file = base / 'tasks.json'
         self.asks_file = base / 'asks.json'
         self.tasks_file.write_text(json.dumps(data))
         self.asks_file.write_text(json.dumps(asks))
+        self.status_file = base / 'status.json'
+        self.status_file.write_text(json.dumps({'operator': {'enabled': True, 'reason': 'enabled', 'agent_environment': False}}))
+        self.help_file = base / 'answer-help.txt'
+        self.help_file.write_text(ANSWER_HELP)
+        self.answers = base / 'answers.log'
         command = base / 'akagent'
-        command.write_text('#!/usr/bin/env python3\nimport os, pathlib, sys\nif os.getenv("BACKEND_FAIL"):\n print("backend unavailable"); sys.exit(4)\nprint(pathlib.Path(os.environ["HOME"], "tasks.json" if sys.argv[1] == "task" else "asks.json").read_text())\n')
+        command.write_text(STAND_IN)
         command.chmod(0o755)
+
+    # The answer tests' intent: `agent-board --answer` shows the exact open ask, sends only a typed and
+    # confirmed answer guarded by the shown revision, and never retries.
+    def set_ask(self, **changes):
+        self.asks_file.write_text(json.dumps({'asks': [dict(ASK, artifact=str(self.card), **changes)]}))
+
+    def sent(self):
+        return [json.loads(line) for line in self.answers.read_text().splitlines()] if self.answers.exists() else []
+
+    def answer_in_terminal(self, *steps, env=None):
+        """Run --answer on a pty. Each step waits for a prompt, then types a line or runs a callable."""
+        master, slave = os.openpty()
+        process = subprocess.Popen([str(ROOT / 'bin/agent-board'), '--answer', 'ask-board'], env={**self.env, **(env or {})},
+                                   stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                                   # A background test run ignores SIGINT; an operator's terminal does not.
+                                   preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        os.close(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(process.kill)
+        output = ''
+
+        def read():
+            self.assertTrue(select.select([master], [], [], 20)[0], 'terminal went quiet:\n' + output)
+            try:
+                return os.read(master, 4096).decode()
+            except OSError:
+                return ''
+
+        seen = 0
+        for prompt, action in steps:
+            while prompt not in output[seen:]:
+                chunk = read()
+                self.assertTrue(chunk, f'no {prompt!r} prompt:\n{output}')
+                output += chunk
+            seen = output.index(prompt, seen) + len(prompt)
+            if callable(action):
+                action(process, master)
+            else:
+                os.write(master, (action + '\n').encode())
+        while chunk := read():
+            output += chunk
+        return process.wait(timeout=20), output
+
+    def test_confirmed_answer_carries_the_shown_revision(self):
+        self.card.write_text('Compare the two layouts.\n\x1b[2J\n![Options](options.svg)\n')
+        for kind, changes, typed, expected in (
+                ('confirm', {}, 'y', ['--choice', 'y', '--expected-revision', '0']),
+                ('poll', {'revision': 2, 'changed': 'title'}, 'n', ['--choice', 'n', '--expected-revision', '2']),
+                ('multi', {}, 'y, n', ['--choices', 'y,n', '--expected-revision', '0']),
+                ('text', {}, 'use the wide one; $(true)', ['--text', 'use the wide one; $(true)', '--expected-revision', '0']),
+                ('provide', {}, 'ready', ['--text', 'ready', '--expected-revision', '0'])):
+            with self.subTest(kind):
+                self.answers.unlink(missing_ok=True)
+                self.set_ask(type=kind, **changes)
+                status, output = self.answer_in_terminal(('(empty cancels): ', typed), ('Type yes', 'yes'))
+                self.assertEqual(status, 0, output)
+                self.assertEqual(self.sent(), [['ask-board', *expected, '--format', 'json']])
+                for shown in ('ask-board', f"revision: {changes.get('revision', 0)}", 'Review board layout', 'Compare the two layouts.'):
+                    self.assertIn(shown, output)
+                self.assertNotIn('\x1b', output)
+
+    def test_cancel_or_change_sends_nothing(self):
+        def close_input(process, master):
+            os.write(master, b'\x04')
+
+        def interrupt(process, master):
+            process.send_signal(signal.SIGINT)
+            # CPython holds an interrupt that lands between the prompt and its read until a line arrives.
+            # The line is `yes`, so a send would show an interrupt that was ignored.
+            with contextlib.suppress(OSError):
+                os.write(master, b'yes\n')
+
+        def then_yes(change):
+            def act(process, master):
+                change()
+                os.write(master, b'yes\n')
+            return act
+
+        first, confirm = '(empty cancels): ', 'Type yes'
+        cases = {
+            'empty answer': [(first, '')],
+            'declined': [(first, 'y'), (confirm, 'no')],
+            'choice repeated instead of yes': [(first, 'y'), (confirm, 'y')],
+            'end of input': [(first, close_input)],
+            'interrupt': [(first, 'y'), (confirm, interrupt)],
+            'revised': [(first, 'y'), (confirm, then_yes(lambda: self.set_ask(revision=1)))],
+            'card edited': [(first, 'y'), (confirm, then_yes(lambda: self.card.write_text('Compare three layouts.\n')))],
+            'figure edited': [(first, 'y'), (confirm, then_yes(lambda: (self.card.parent / 'options.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')))],
+            'closed': [(first, 'y'), (confirm, then_yes(lambda: self.asks_file.write_text('{"asks": []}')))],
+        }
+        original = self.card.read_text()
+        for name, steps in cases.items():
+            with self.subTest(name):
+                self.card.write_text(original)
+                # Neither is ever picked for the operator.
+                self.set_ask(recommended='y', default='n')
+                status, output = self.answer_in_terminal(*steps)
+                self.assertEqual(status, 1, output)
+                self.assertEqual(self.sent(), [])
+
+    def test_answer_refuses_before_prompting(self):
+        def refused(message, env=None):
+            status, output = self.answer_in_terminal(env=env)
+            self.assertEqual(status, 1, output)
+            self.assertIn(message, output)
+            self.assertNotIn('(empty cancels)', output)
+
+        self.asks_file.write_text('{"asks": []}')
+        refused('not open')
+        self.set_ask(type='ack')
+        refused('akagent operator dismiss ask-board')
+        self.asks_file.write_text(json.dumps({'asks': [dict(ASK, artifact=str(self.card.parent / 'missing.md'))]}))
+        refused('unreadable card')
+        self.set_ask()
+        self.help_file.write_text(UNGUARDED_HELP)
+        refused('cannot guard the revision')
+        self.help_file.write_text(ANSWER_HELP)
+        for state, message in (({'enabled': True, 'agent_environment': True}, 'operator-only'),
+                               ({'enabled': False, 'reason': 'AKAGENT_OPERATOR=off', 'agent_environment': False}, 'disabled')):
+            self.status_file.write_text(json.dumps({'operator': state}))
+            refused(message)
+        self.status_file.write_text(json.dumps({'operator': {'enabled': True, 'agent_environment': False}}))
+        piped = subprocess.run([str(ROOT / 'bin/agent-board'), '--answer', 'ask-board'], env=self.env,
+                               input='y\nyes\n', capture_output=True, text=True)
+        self.assertEqual(piped.returncode, 1)
+        self.assertIn('interactive terminal', piped.stderr)
+        self.assertEqual(self.sent(), [])
+
+    def test_unconfirmed_answer_is_not_retried(self):
+        status, output = self.answer_in_terminal(('(empty cancels): ', 'y'), ('Type yes', 'yes'), env={'ANSWER_FAIL': '1'})
+        self.assertEqual(status, 1, output)
+        self.assertIn('answer not confirmed', output)
+        self.assertIn('Failed to acknowledge the ask', output)
+        self.assertEqual(len(self.sent()), 1)
 
     def run_board(self, *args):
         return subprocess.run([str(ROOT / 'bin/agent-board'), *args], env=self.env, text=True, capture_output=True, check=True)
@@ -54,8 +225,10 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output([str(ROOT / 'bin/card-open'), 'ask-board'], env=self.env, text=True), self.card.read_text())
         self.run_board('--medium', 'both', '--output', str(self.output))
         page = self.output.read_text()
-        for expected in ('Review board layout', '<svg ', 'Both</text>', 'akagent operator answer ask-board --choice'):
+        for expected in ('Review board layout', '<svg ', 'Both</text>', 'agent-board --answer ask-board'):
             self.assertIn(expected, page)
+        for unexpected in ('akagent operator answer', '<form', '<input', '<script'):
+            self.assertNotIn(unexpected, page)
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
 
     def test_live_notes_fresh_asks_and_work_scope(self):
