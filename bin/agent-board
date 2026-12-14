@@ -27,28 +27,105 @@ def read(path):
 
 
 def inventory(kind):
-    p = subprocess.run(['akagent', kind, 'list', '--format', 'json'], capture_output=True, text=True)
+    command = ['akagent', kind, 'list']
+    if kind == 'task':
+        command += ['--view', 'in-flight']
+    p = subprocess.run(command + ['--format', 'json'], capture_output=True, text=True)
     if p.returncode:
-        raise RuntimeError(p.stderr.strip() or f'akagent {kind} list failed')
+        raise RuntimeError(p.stderr.strip() or p.stdout.strip() or f'akagent {kind} list failed')
     return json.loads(p.stdout)[{'task': 'tasks', 'operator': 'asks'}[kind]]
 
 
-def task_note(root, task_id):
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', task_id):
-        return ''
-    candidates = sorted(root.glob(f'dated/**/dispatches/*/{task_id}/*.md'))
-    for candidate in candidates:
-        content = read(candidate)
-        if re.search(r'(?mi)^\s*(?:[-*]\s*)?kind:\s*(?:answer|change|operation|review)\s*$', content):
-            return content
-    return ''
+def note_paths(root, ids, direct=False):
+    def directories(path):
+        try:
+            with os.scandir(path) as entries:
+                return [Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)]
+        except FileNotFoundError:
+            return []
+
+    dated = root / 'dated'
+    if dated.is_symlink():
+        return
+    for year in directories(dated):
+        for month in directories(year):
+            dispatches = month / 'dispatches'
+            if dispatches.is_symlink():
+                continue
+            for host in directories(dispatches):
+                candidates = (host / ident for ident in ids) if direct else directories(host)
+                for task in candidates:
+                    if task.name in ids and not task.is_symlink():
+                        try:
+                            with os.scandir(task) as entries:
+                                for entry in entries:
+                                    if entry.name.endswith('.md') and entry.is_file(follow_symlinks=False):
+                                        yield task.name, Path(entry.path)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
 
 
-def fields(note):
+def notes_index(root, tasks):
+    ids = {t.get('id', '') for t in tasks if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', t.get('id', ''))}
+    published = {ident: [] for ident in ids}
+    for ident, path in note_paths(root, ids):
+        published[ident].append(path)
+
+    home = Path.home()
+    managed = Path(os.environ.get('NOTES_WORKTREE_ROOT', home / 'dev/worktrees/notes')).expanduser().resolve()
+    repos = (root, Path(os.environ.get('NOTES_AGENT_REPO', home / 'dev/repos/notes-agent')).expanduser())
+    worktrees = {}
+    seen = set()
+    for repo in repos:
+        repo = repo.resolve()
+        if repo in seen or not (repo / '.git').exists():
+            continue
+        seen.add(repo)
+        result = subprocess.run(['git', '-C', str(repo), 'worktree', 'list', '--porcelain', '-z'],
+                                capture_output=True, text=True, timeout=10)
+        if result.returncode:
+            raise RuntimeError(f'cannot list notes worktrees: {result.stderr.strip()}')
+        for entry in result.stdout.split('\0\0'):
+            values = dict(line.split(' ', 1) for line in entry.split('\0') if ' ' in line)
+            if 'worktree' not in values or 'prunable' in values or 'prunable' in entry.split('\0'):
+                continue
+            path = Path(values['worktree'])
+            if path.is_symlink() or path.parent.resolve() != managed or path.name not in ids:
+                continue
+            if values.get('branch') != 'refs/heads/docs/' + path.name or not path.is_dir():
+                continue
+            worktrees.setdefault(path.name, set()).add(path)
+
+    index = {}
+    for ident in ids:
+        live = worktrees.get(ident, set())
+        if len(live) > 1:
+            raise RuntimeError(f'ambiguous live notes worktrees for {ident}')
+        paths = [path for _, path in note_paths(next(iter(live)), {ident}, direct=True)] if live else []
+        for candidates in (paths, published[ident]):
+            matches = []
+            for candidate in candidates:
+                content = read(candidate)
+                if re.search(r'(?mi)^\s*(?:[-*]\s*)?kind:\s*(?:answer|change|operation|review)\s*$', content):
+                    matches.append(content)
+            if len(matches) > 1:
+                raise RuntimeError(f'ambiguous task notes for {ident}')
+            if matches:
+                index[ident] = matches[0]
+                break
+    return index
+
+
+def fields(note, task):
     result = []
     for key in ('kind', 'parent', 'needs', 'found_from'):
         match = re.search(r'^\s*(?:[-*]\s*)?' + key + r':\s*(.*)$', note, re.MULTILINE | re.IGNORECASE)
-        if match:
+        if key != 'kind' and key in task:
+            value = task[key]
+            if isinstance(value, list):
+                value = '[' + ', '.join(value) + ']'
+            result.append(f'{key}: {value}')
+        elif match:
             result.append(f'{key}: {match.group(1)}')
     return ', '.join(result)
 
@@ -59,8 +136,8 @@ def directions(root):
     for block in re.split(r'(?m)^## (?=d-[a-z0-9]+\s*$)', text)[1:]:
         scope = re.search(r'(?m)^- scope:\s*(.+)$', block)
         value = re.search(r'(?m)^- text:\s*(.+)$', block)
-        if scope and value:
-            groups.setdefault(scope.group(1), []).append(block.splitlines()[0] + ': ' + value.group(1))
+        if scope and value and scope.group(1).strip() in ('everywhere', os.environ.get('MACHINE_CLASS', 'personal')):
+            groups.setdefault(scope.group(1).strip(), []).append(block.splitlines()[0] + ': ' + value.group(1))
     return groups
 
 
@@ -110,11 +187,13 @@ def answer(ask):
 def collect():
     root = notes_root()
     tasks = inventory('task')
+    notes = notes_index(root, tasks)
+    task_lines = [f"{t.get('id', '')} | {t.get('title', '')} | {t.get('status', '')} | {fields(notes.get(t.get('id', ''), ''), t)}" for t in tasks]
+    other = [('Directions: ' + scope, entries) for scope, entries in directions(root).items()]
+    other += [('Host operator actions', actions(root)), ('Workflow backlog', backlog(root))]
     asks = inventory('operator')
-    sections = [('Tasks', [f"{t.get('id', '')} | {t.get('title', '')} | {t.get('status', '')} | {fields(task_note(root, t.get('id', '')))}" for t in tasks]),
-                ('Operator asks', [f"{a['id']} | {a.get('title', '')} | card: {a.get('artifact') or '(none)'}\n  {answer(a)}" for a in asks])]
-    sections += [('Directions: ' + scope, entries) for scope, entries in directions(root).items()]
-    sections += [('Host operator actions', actions(root)), ('Workflow backlog', backlog(root))]
+    sections = [('Operator asks', [f"{a['id']} | {a.get('title', '')} | card: {a.get('artifact') or '(none)'}\n  {answer(a)}" for a in asks]),
+                ('Tasks', task_lines)] + other
     return sections, asks
 
 
@@ -165,8 +244,9 @@ def html_board(sections, asks):
         body.append('<section><h2>' + html.escape(title) + '</h2><ul>')
         body.extend('<li>' + html.escape(line).replace('\n', '<br>') + '</li>' for line in lines)
         body.append('</ul></section>')
-    for ask in asks:
-        body.append('<article><h2>' + html.escape(ask.get('title', 'Card')) + '</h2>' + html_card(ask) + '<p>Copy answer command: <code>' + html.escape(answer(ask)) + '</code></p></article>')
+        if title == 'Operator asks':
+            for ask in asks:
+                body.append('<article><h2>' + html.escape(ask.get('title', 'Card')) + '</h2>' + html_card(ask) + '<p>Copy answer command: <code>' + html.escape(answer(ask)) + '</code></p></article>')
     return ''.join(body) + '</body></html>'
 
 
@@ -212,7 +292,7 @@ def main():
             time.sleep(5)
     except KeyboardInterrupt:
         return 0
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         print(f'agent-board: {error}', file=sys.stderr)
         return 1
 

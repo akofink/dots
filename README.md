@@ -294,7 +294,7 @@ SETUP_NOTES_REPO=0 ./setup.sh --only tmux,zsh,go,akagent
 
 #### Agent board
 
-`agent-board` reads the local akagent task and operator lists and the notes checkout selected by `NOTES_REPO` (default `~/dev/repos/notes`). It shows task headers, open asks, scoped directions, this host's operator actions and the first five backlog items. `card-open <ask-id>` prints an open ask's attached card. Neither tool calls GitHub.
+`agent-board` reads the bounded in-flight akagent task list, current operator asks and the notes checkout selected by `NOTES_REPO` (default `~/dev/repos/notes`). It indexes published task headers once, preferring an exact active task note in a registered worktree under `NOTES_WORKTREE_ROOT` from either `NOTES_REPO` or `NOTES_AGENT_REPO`. Ambiguous notes stop the render. Structured task links take precedence over note headers. The board shows asks first, directions scoped to everywhere or `MACHINE_CLASS`, this host's operator actions and the first five backlog items. `card-open <ask-id>` prints an open ask's attached card and distinguishes unavailable asks, missing cards, unreadable cards and backend errors. Neither tool calls GitHub.
 
 Use `agent-board --watch` to refresh the terminal view. `agent-board --medium both --open` also writes and opens a static HTML page with card figures and answer commands; `--medium html` writes only the page. `--output <path>` selects its location. The page contains private runtime data and is written with owner-only permissions; remove it when finished. The output path is printed so it can be found. No web server is required. SVG figures with scripts, external references or unsupported active content are omitted.
 
