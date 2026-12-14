@@ -1204,9 +1204,12 @@ os.execv({real!r}, [{real!r}, *args])
 
     def test_late_orphan_writer_survives_rename(self):
         from unittest.mock import patch
-        path = self.orphan("late-orphan", {"README.md": "notes\n"})
+        # Resolved, as the module resolves its paths at load and orphans() reports them: under a
+        # symlinked temp folder (macOS's /tmp or /var/folders) an unresolved path is never an orphan.
+        path = self.orphan("late-orphan", {"README.md": "notes\n"}).resolve()
         module = self.load_module()
-        module.NOTES, module.AGENT_NOTES, module.ROOT = self.notes, self.operator_notes, self.wt_root
+        module.NOTES, module.AGENT_NOTES, module.ROOT = (
+            p.resolve() for p in (self.notes, self.operator_notes, self.wt_root))
         original = Path.rename
 
         def write_then_rename(source, dest):
@@ -1240,13 +1243,19 @@ os.execv({real!r}, [{real!r}, *args])
         subprocess.run(["git", "-C", str(third), "worktree", "add", "-q", "-b", "other",
                         str(foreign), "origin/main"], check=True)
         # Write the pointer relative by hand: `worktree add --relative-paths` needs Git 2.48.
+        # Relate it to the resolved checkout, as Git does: Git writes `admin` resolved, so a path
+        # relative to the unresolved checkout climbs out through a symlinked temp folder (macOS's
+        # /tmp or /var/folders) and names nothing.
         admin = (foreign / ".git").read_text().split(":", 1)[1].strip()
-        (foreign / ".git").write_text(f"gitdir: {os.path.relpath(admin, foreign)}\n")
+        (foreign / ".git").write_text(f"gitdir: {os.path.relpath(admin, foreign.resolve())}\n")
         self.assertFalse(Path((foreign / ".git").read_text().split(":", 1)[1].strip()).is_absolute())
+        status = ["git", "-C", str(foreign), "status", "--short"]
+        self.assertEqual(subprocess.run(status, capture_output=True).returncode, 0,
+                         "the relative pointer must name the admin directory before prune")
         odd = self.orphan("odd-pointer", {"README.md": "notes\n"})
         (odd / ".git").write_text("unreadable pointer\n")
         self.tool("prune", "--idle-hours", "0")
-        self.assertEqual(subprocess.run(["git", "-C", str(foreign), "status", "--short"], capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(status, capture_output=True).returncode, 0)
         self.assertTrue((foreign / "README.md").exists() or any(foreign.iterdir()))
         self.assertTrue(odd.exists())
 
