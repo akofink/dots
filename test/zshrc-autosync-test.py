@@ -56,11 +56,18 @@ with (home/'git.jsonl').open('a') as log:
     log.write(json.dumps(args) + '\\n')
 if command == ['rev-parse', 'HEAD']:
     print('fixed-head')
+elif command[:3] == ['rev-parse', '--path-format=absolute', '--git-path']:
+    print(home/'no-operation-under-way')
+elif command == ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']:
+    sys.exit(1)
+elif command == ['rev-parse', '--verify', '@{upstream}']:
+    print('fixed-upstream')
 elif command == ['rev-list', '--count', '@{u}..HEAD']:
     print('1')
 elif command not in (['status', '--short', '--untracked-files=no'],
-                     ['-c', 'rebase.autoStash=false', 'pull', '--rebase'],
-                     ['-c', 'rebase.autoStash=false', 'pull', '--no-rebase', '--no-edit'],
+                     ['fetch'],
+                     ['merge-base', '--is-ancestor', 'fixed-upstream', 'HEAD'],
+                     ['merge', '--ff-only', 'fixed-upstream'],
                      ['push']):
     raise SystemExit('unexpected fake git command: ' + repr(command))
 ''')

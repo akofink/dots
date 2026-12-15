@@ -10,8 +10,10 @@ case "$arg" in
   cat <<'EOF'
 Usage: syncdots [--quiet] [--verbose] [--no-prune] [--warmup-child] [-h | --help]
 
-Syncs the dots and notes repositories: pulls both with rebase, then
-pushes. Running it is a side-effecting sync; --help only prints this text.
+Syncs the dots and notes repositories: pulls both, then pushes. A pull
+fast-forwards; only a branch that diverged from its upstream is rebased,
+with its merge commits kept. Running it is a side-effecting sync; --help
+only prints this text.
 
   --quiet         Suppress progress messages.
   --verbose       Show Git and link-setup output; otherwise only on failure.
@@ -390,9 +392,7 @@ sync_repo() {
   local label=$4
   local status
   local dirty_paths
-  local pull_args=(pull --rebase)
   local locked=()
-  [[ $mode == merge ]] && pull_args=(pull --no-rebase --no-edit)
   [[ $label == notes ]] && locked=("${notes_fetch_lock[@]}")
 
   [[ -d "$repo/.git" ]] || return 0
@@ -423,7 +423,9 @@ sync_repo() {
   phase_begin "${label}_pull"
   # The probe, the pull and its rollback run in one locked command, so another writer cannot slip in before
   # the abort and only a rebase or merge this pull started is aborted: a lock timeout never runs the pull,
-  # and an operation already under way is someone's work to keep.
+  # and an operation already under way is someone's work to keep, so the pull refuses to run beside it.
+  # "$@" is the network time limit (none at a terminal). It also bounds the rebase or merge, which can wait
+  # on a signing prompt.
   run_captured "${locked[@]}" bash -c '
     repo=$1 abort_rebase=$2 mode=$3; shift 3
     in_progress() {
@@ -433,9 +435,29 @@ sync_repo() {
       done
       git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null
     }
-    in_progress && started=0 || started=1
-    "$@"; status=$?
-    (( status == 0 || started == 0 )) && exit "$status"
+    # Unpublished merge commits are kept as they are. A plain rebase flattens them, replaying both sides one
+    # commit at a time, and fails wherever a merge had resolved a conflict. So a branch level with, ahead of
+    # or behind its upstream only fast-forwards (ahead, nothing changes), and only one that diverged is
+    # rebased, with --rebase-merges. Naming no upstream keeps the rebase on --fork-point, as pull --rebase was.
+    pull() {
+      local upstream
+      "$@" git -C "$repo" fetch || return
+      upstream=$(git -C "$repo" rev-parse --verify "@{upstream}") || return
+      if git -C "$repo" merge-base --is-ancestor "$upstream" HEAD ||
+        git -C "$repo" merge-base --is-ancestor HEAD "$upstream"; then
+        git -C "$repo" merge --ff-only "$upstream"
+      elif [[ $mode == merge ]]; then
+        "$@" git -C "$repo" merge --no-edit "@{upstream}"
+      else
+        "$@" git -C "$repo" -c rebase.autoStash=false rebase --rebase-merges
+      fi
+    }
+    if in_progress; then
+      printf "A rebase or merge is already under way in %s; finish or abort it, then sync again\n" "$repo" >&2
+      exit 1
+    fi
+    pull "$@"; status=$?
+    (( status == 0 )) && exit 0
     if [[ $abort_rebase == 1 ]]; then
       for d in rebase-merge rebase-apply; do
         if [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$d") ]]; then
@@ -449,7 +471,7 @@ sync_repo() {
       git -C "$repo" merge --abort ||
         printf "Unable to abort notes merge in %s; inspect and preserve the integration checkout\n" "$repo" >&2
     fi
-    exit "$status"' bash "$repo" "$abort_rebase" "$mode" "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
+    exit "$status"' bash "$repo" "$abort_rebase" "$mode" "${net_timeout[@]}"
   status=$?
   if (( status != 0 )); then
     phase_end failed

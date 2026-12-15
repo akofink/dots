@@ -796,7 +796,7 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                                        (("publish", "queued-publish"), {}, "published docs/queued-publish"),
                                        (("prune", "--idle-hours", "0"), prune_env, "retire worktree queued-open")):
             with self.subTest(command=command[0]):
-                git_env, ready, release = self.blocking_git("pull")
+                git_env, ready, release = self.blocking_git("fetch")
                 syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
                 waiting = None
                 try:
@@ -2290,7 +2290,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
     def test_reclaim_waits_for_a_running_syncdots_notes_pull_before_it_fetches(self):
         sync_env = self.use_real_syncdots()
         self.age(self.retire("queued-reclaim"), 8)
-        git_env, ready, release = self.blocking_git("pull")
+        git_env, ready, release = self.blocking_git("fetch")
         syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
         waiting = None
         try:
@@ -2314,7 +2314,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         sync_env = self.use_real_syncdots()
         reclaimable = self.retire("held-reclaim")
         self.age(reclaimable, 8)
-        git_env, ready, release = self.blocking_git("pull")
+        git_env, ready, release = self.blocking_git("fetch")
         syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
         try:
             self.wait_until_blocked(ready, syncdots)

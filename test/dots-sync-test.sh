@@ -80,9 +80,6 @@ wait "$lock_holder"
 [[ -f "$notes_repo/.sync-linked" ]] || assertion_failed 'sync did not reapply the skill links'
 [[ ! -e "$state_home/dots-sync/warmup.log" ]] ||
   assertion_failed 'a push without new incoming changes started warmup'
-# Notes integrates upstream by rebase so main stays linear.
-rg -q -- '/notes .*pull --rebase' "$git_log"
-assert_no_match rg -q -- '/notes .*pull --no-rebase' "$git_log"
 
 # Nothing outgoing: no push is attempted, Git text stays hidden, and the result is on stdout.
 : > "$git_log"
@@ -134,6 +131,10 @@ git -C "$external_notes" config user.name test
 printf 'incoming notes\n' >> "$external_notes/README"
 git -C "$external_notes" commit -am 'incoming notes' >/dev/null
 git -C "$external_notes" push >/dev/null
+# Diverged from the incoming commit, so the sync has to integrate it.
+printf 'local notes\n' > "$notes_repo/local-notes.md"
+git -C "$notes_repo" add local-notes.md
+git -C "$notes_repo" commit -qm 'local notes beside incoming'
 rm "$notes_repo/.sync-linked"
 notes_only_state="$tmpdir/notes-only-state"
 DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$notes_only_state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" \
@@ -146,12 +147,16 @@ DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$notes_only_state" DOTS_REPO="$dots_repo"
   assertion_failed 'notes-only sync left notes commits unpublished'
 [[ $(git -C "$notes_repo" show HEAD:README) == *'incoming notes'* ]] ||
   assertion_failed 'notes-only sync did not integrate upstream notes'
+# Notes integrates upstream by rebase, never a merge commit, so main stays linear.
+[[ $(git -C "$notes_repo" rev-list --merges --count HEAD) -eq 0 ]] ||
+  assertion_failed 'notes-only sync merged instead of rebasing'
 [[ ! -e "$notes_repo/.sync-linked" ]] || assertion_failed 'notes-only sync reapplied skill links'
 [[ ! -e "$notes_only_state/dots-sync/warmup.log" ]] || assertion_failed 'notes-only sync started warmup'
 [[ ! -e "$notes_only_state/dots-sync/guidance-changed" ]] ||
   assertion_failed 'notes-only sync recorded a guidance change without the marker option'
 
 # A canonical notes-only publication still records incoming guidance changes.
+git -C "$external_notes" pull -q --ff-only
 mkdir -p "$external_notes/agents"
 printf 'personal guidance\n' > "$external_notes/agents/global-personal.md"
 printf '# Standing directions\n\n## d-all123\n\n- scope: everywhere\n- text: Verify before delivery.\n' > "$external_notes/agents/directions.md"
@@ -222,7 +227,7 @@ if command -v timeout >/dev/null || command -v gtimeout >/dev/null; then
   real_git=$(command -v git)
   cat > "$tmpdir/hang-bin/git" <<EOF
 #!/usr/bin/env bash
-if [[ " \$* " == *' pull '* ]]; then
+if [[ " \$* " == *' fetch '* ]]; then
   printf '%s %s\n' "\$GIT_TERMINAL_PROMPT" "\$GCM_INTERACTIVE" > "$tmpdir/hang-env"
   exec sleep 60
 fi
@@ -386,8 +391,9 @@ set -e
 [[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 0 ]] ||
   assertion_failed 'dirty-checkout sync did not push dots'
 [[ -f "$notes_repo/.sync-linked" ]] || assertion_failed 'dirty-checkout sync did not reapply skill links'
-[[ $(rg -c 'pull --rebase$' "$git_log") -eq 1 ]] ||
-  assertion_failed 'dirty-checkout sync did not use one rebase pull'
+[[ $(rg -c -F -x -- "-C $dots_repo fetch" "$git_log") -eq 1 ]] ||
+  assertion_failed 'the clean dots checkout was not pulled once'
+assert_no_match rg -q -F -x -- "-C $notes_repo fetch" "$git_log"
 assert_no_match rg -q -- '--autostash| stash ' "$git_log"
 
 # Git failures are reported instead of being mistaken for a successful sync.
@@ -506,6 +512,60 @@ set -e
   assertion_failed 'the failed rebase left the notes checkout dirty'
 [[ $(git -C "$conflict_remote" show main:README) == *'remote conflicting content'* ]] ||
   assertion_failed 'the failed rebase changed the upstream notes commit'
+
+# Unpublished merge commits are published as they are, never flattened. A plain `pull --rebase` replayed both
+# sides of a merge that had resolved a conflict, hit that conflict again and published nothing.
+merges_repo=$(setup_repo merges)
+merges_remote="$tmpdir/merges.git"
+merges_sync() {
+  XDG_STATE_HOME="$tmpdir/merges-state" DOTS_REPO="$merges_repo" NOTES_REPO="$tmpdir/missing-notes" "$script" --quiet
+}
+git -C "$merges_repo" switch -qc side
+printf 'side\n' > "$merges_repo/README"
+git -C "$merges_repo" commit -qam 'side change'
+git -C "$merges_repo" switch -q main
+printf 'local\n' > "$merges_repo/README"
+git -C "$merges_repo" commit -qam 'local change'
+if git -C "$merges_repo" merge -q --no-ff side >/dev/null 2>&1; then
+  assertion_failed 'the fixture merge did not conflict'
+fi
+printf 'resolved\n' > "$merges_repo/README"
+git -C "$merges_repo" commit -qam 'merge side, resolving README'
+merge_head=$(git -C "$merges_repo" rev-parse HEAD)
+merges_sync >/dev/null || assertion_failed 'sync did not publish unpublished merge commits'
+[[ $(git -C "$merges_repo" rev-parse HEAD) == "$merge_head" ]] ||
+  assertion_failed 'sync rewrote merge commits it only had to push'
+[[ $(git --git-dir="$merges_remote" rev-parse main) == "$merge_head" ]] ||
+  assertion_failed 'sync did not push the merge commit as it was'
+
+# A branch that diverged from its upstream is rebased with its merge commits, not flattened.
+merges_external="$tmpdir/merges-external"
+git clone -q "$merges_remote" "$merges_external"
+git -C "$merges_external" config user.email test@example.com
+git -C "$merges_external" config user.name test
+printf 'incoming\n' > "$merges_external/incoming"
+git -C "$merges_external" add incoming
+git -C "$merges_external" commit -qm 'incoming change'
+git -C "$merges_external" push -q
+incoming_head=$(git -C "$merges_external" rev-parse HEAD)
+git -C "$merges_repo" switch -qc side2
+printf 'side2\n' > "$merges_repo/side2"
+git -C "$merges_repo" add side2
+git -C "$merges_repo" commit -qm 'side2 change'
+git -C "$merges_repo" switch -q main
+printf 'local2\n' > "$merges_repo/local2"
+git -C "$merges_repo" add local2
+git -C "$merges_repo" commit -qm 'local2 change'
+git -C "$merges_repo" merge -q --no-ff -m 'merge side2' side2
+merges_sync >/dev/null || assertion_failed 'sync did not publish a diverged branch with a merge commit'
+[[ $(git --git-dir="$merges_remote" rev-parse main) == "$(git -C "$merges_repo" rev-parse HEAD)" ]] ||
+  assertion_failed 'sync did not push the rebased branch'
+git -C "$merges_repo" merge-base --is-ancestor "$incoming_head" HEAD ||
+  assertion_failed 'sync did not integrate the incoming commit'
+[[ $(git -C "$merges_repo" rev-list --merges --count "$incoming_head..HEAD") -eq 1 ]] ||
+  assertion_failed 'sync flattened the merge commit while rebasing'
+[[ $(git -C "$merges_repo" show HEAD:side2) == side2 && $(git -C "$merges_repo" show HEAD:local2) == local2 ]] ||
+  assertion_failed 'the rebased merge lost a side'
 
 # Missing repositories are intentionally harmless for a portable shell setup.
 XDG_STATE_HOME="$tmpdir/missing-state" DOTS_REPO="$tmpdir/missing-dots" NOTES_REPO="$tmpdir/missing-notes" "$script" --quiet
