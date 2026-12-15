@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import shlex
 import shutil
+import signal
 import struct
 import socket
 import stat
@@ -716,7 +717,9 @@ else:
         bin_dir = self.root / "blocking-bin"
         if not bin_dir.exists():
             bin_dir.mkdir()
-            (bin_dir / "git").write_text(f"""#!/bin/sh
+            # bash, not sh: dash clears the signal mask it starts with, and Git keeps it, so a stop a sync holds
+            # back must stay held in this stand-in too.
+            (bin_dir / "git").write_text(f"""#!/usr/bin/env bash
 for arg in "$@"; do
   if [ -n "$FAKE_GIT_BLOCK" ] && [ "$arg" = "$FAKE_GIT_BLOCK" ]; then
     : > "$FAKE_GIT_READY"
@@ -738,6 +741,21 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         running = Running(command, {**self.env, **extra_env})
         self.addCleanup(running.finish, 0)
         return running
+
+    def start_in_foreground(self, *command, **extra_env):
+        """Start `command` as a terminal's foreground job would be: Ctrl-C not ignored, and a process group of
+        its own for the test to send it to, as the terminal does."""
+        launch = ("import os, signal, sys\nos.setsid()\nsignal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+                  "os.execvp(sys.argv[1], sys.argv[1:])\n")
+        return self.start(sys.executable, "-c", launch, *command, **extra_env)
+
+    def reap_group(self, process):
+        """At cleanup, kill `process`'s own process group if a failed test left it running, then reap it."""
+        def reap():
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        self.addCleanup(reap)
 
     def wait_until_blocked(self, ready, running):
         deadline = time.monotonic() + 60
@@ -846,28 +864,62 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         self.assertFalse(rebase.exists(), f"the failed pull left its rebase behind: {output}")
         self.assertEqual((self.notes / "same.md").read_text(), "local side\n")
 
-    def test_with_fetch_lock_keeps_the_lock_until_what_a_cancelled_command_started_has_stopped(self):
+    def test_with_fetch_lock_keeps_the_lock_until_what_a_killed_command_started_has_stopped(self):
+        # The bug fixed: killing a sync freed the notes fetch lock while the Git it started still wrote.
         lock = [sys.executable, str(TOOL), "with-fetch-lock", "--wait", "0", "--"]
-        ready, seen, finished = self.root / "cmd-ready", self.root / "cmd-term", self.root / "cmd-finish"
-        # The command leaves at once on SIGTERM; its background writer, like git under timeout(1), outlives it.
-        writer = f'(trap ": > {seen}" TERM; : > {ready}; while [ ! -e {finished} ]; do sleep 0.05; done) & wait'
-        wrapper = subprocess.Popen([*lock, "sh", "-c", writer], env=self.env, stdin=subprocess.DEVNULL)
+        ready, finished = self.root / "writer-ready", self.root / "writer-finish"
         self.addCleanup(finished.touch)
-        self.addCleanup(wrapper.kill)
+        # It also ends once this test's folder is gone, so a failed run leaves no writer behind.
+        writer = (f"import pathlib, time\nfinished = pathlib.Path({str(finished)!r})\n"
+                  f"pathlib.Path({str(ready)!r}).touch()\n"
+                  f"while finished.parent.exists() and not finished.exists(): time.sleep(0.05)\n")
+        # The writer stands in for Git under timeout(1): a process group of its own, which a stop sent to the
+        # sync's group does not reach. Like a shell's, its parent passes on the descriptors it inherited.
+        command = ("import subprocess, sys\n"
+                   f"subprocess.Popen([sys.executable, '-c', {writer!r}], start_new_session=True, close_fds=False)"
+                   ".wait()\n")
+        wrapper = subprocess.Popen([*lock, sys.executable, "-c", command], env=self.env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.reap_group(wrapper)
         deadline = time.monotonic() + 30
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertTrue(ready.exists())
-        wrapper.terminate()
-        while not seen.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(seen.exists(), "the writer was told to stop")
-        self.assertIsNone(wrapper.poll(), "the wrapper waits for the writer")
+        self.assertTrue(ready.exists(), "the writer started")
+        os.killpg(wrapper.pid, signal.SIGKILL)  # the wrapper and its command; nothing can unwind
+        self.assertEqual(wrapper.wait(timeout=30), -signal.SIGKILL)
         contender = subprocess.run([*lock, "true"], env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(contender.returncode, 0, "the lock is still held while the writer runs")
+        self.assertNotEqual(contender.returncode, 0, "the lock was freed while the writer still ran")
+        self.assertIn("still held fetch.lock", contender.stderr)
         finished.touch()
-        self.assertEqual(wrapper.wait(timeout=30), 128 + 15)
-        self.assertEqual(subprocess.run([*lock, "true"], env=self.env).returncode, 0)
+        after = subprocess.run([sys.executable, str(TOOL), "with-fetch-lock", "--wait", "30", "--", "true"],
+                               env=self.env, capture_output=True, text=True)
+        self.assertEqual(after.returncode, 0, f"the lock is freed once the writer exits: {after.stderr}")
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs timeout(1), which runs the fetch in its own group")
+    def test_a_killed_dirty_sync_keeps_the_fetch_lock_until_its_fetch_exits(self):
+        # The bug fixed: killing a sync freed the notes fetch lock while the Git it started still wrote. The Git a
+        # dirty-checkout sync starts must hold the lock too.
+        helper = TOOL.with_name("dots-sync-dirty.py")
+        (self.notes / "README.md").write_text("an uncommitted edit\n")
+        git_env, ready, release = self.blocking_git("fetch")
+        lock = [sys.executable, str(TOOL), "with-fetch-lock", "--wait", "0", "--"]
+        sync = subprocess.Popen([*lock, sys.executable, str(helper), str(self.notes), str(self.root / "dirty-scratch")],
+                                env={**self.env, **git_env, "DOTS_SYNC_NET_TIMEOUT": "60"}, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.reap_group(sync)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and sync.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "the sync reached its fetch")
+        os.killpg(sync.pid, signal.SIGKILL)  # the lock wrapper and the helper; not the fetch, in timeout's group
+        self.assertEqual(sync.wait(timeout=30), -signal.SIGKILL)
+        contender = subprocess.run([*lock, "true"], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(contender.returncode, 0, "the lock was freed while the fetch still ran")
+        self.assertIn("still held fetch.lock", contender.stderr)
+        release.touch()
+        after = subprocess.run([sys.executable, str(TOOL), "with-fetch-lock", "--wait", "30", "--", "true"],
+                               env=self.env, capture_output=True, text=True)
+        self.assertEqual(after.returncode, 0, f"the lock is freed once the fetch exits: {after.stderr}")
 
     def test_a_cancelled_dirty_sync_unwinds_and_removes_its_scratch_checkout(self):
         helper = TOOL.with_name("dots-sync-dirty.py")
@@ -887,33 +939,62 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                                        "--git-path", "index.lock")).exists(), "an index lock was stranded")
         self.assertEqual(list(scratch.glob("*")), [], "the scratch checkout was left behind")
 
-    def test_a_dirty_sync_cancelled_while_it_holds_the_index_lock_releases_it(self):
+    def test_a_dirty_sync_stopped_while_removing_its_scratch_checkout_still_removes_it(self):
+        # The bug fixed: a Ctrl-C during that cleanup cut it short and left the scratch checkout registered.
         helper = TOOL.with_name("dots-sync-dirty.py")
-        old = self.git(self.notes, "rev-parse", "HEAD")
-        (self.notes / "next.md").write_text("next\n")
-        self.git(self.notes, "add", "next.md")
-        self.git(self.notes, "commit", "-q", "-m", "next")
-        new = self.git(self.notes, "rev-parse", "HEAD")
-        branch = self.git(self.notes, "symbolic-ref", "HEAD")
-        self.git(self.notes, "update-ref", branch, old)
-        self.git(self.notes, "reset", "-q", "--hard", old)
-        index_lock = Path(self.git(self.notes, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"))
-        driver = (f"import importlib.util, sys\n"
-                  f"spec = importlib.util.spec_from_file_location('dirty', {str(helper)!r})\n"
-                  f"dirty = importlib.util.module_from_spec(spec); spec.loader.exec_module(dirty)\n"
-                  f"dirty.unwind_on_cancel()\n"
-                  f"dirty.advance(dirty.Path({str(self.notes)!r}), {branch!r}, {old!r}, {new!r}, 'origin', "
-                  f"'refs/heads/main')\n")
-        git_env, ready, release = self.blocking_git("push")
-        sync = self.start("python3", "-c", driver, **git_env)
+        (self.notes / "README.md").write_text("an uncommitted edit\n")
+        git_env, ready, release = self.blocking_git("remove")
+        scratch = self.root / "dirty-scratch"
+        sync = self.start_in_foreground("python3", str(helper), str(self.notes), str(scratch), "rebase", **git_env)
         self.wait_until_blocked(ready, sync)
-        self.assertTrue(index_lock.exists(), "the push runs while the sync owns the index lock")
-        sync.process.terminate()
-        status, output = sync.finish()
+        os.killpg(sync.process.pid, signal.SIGINT)  # Ctrl-C reaches the sync and the Git it runs
         release.touch()
-        self.assertEqual(status, 128 + 15, output)
-        self.assertFalse(index_lock.exists(), "the index lock was stranded")
-        self.assertEqual(self.git(self.notes, "rev-parse", branch), old)
+        status, output = sync.finish()
+        self.assertEqual(status, 128 + signal.SIGINT, output)
+        self.assertEqual(list(scratch.glob("*")), [], "the scratch checkout was left behind")
+        self.assertEqual(self.git(self.notes, "worktree", "list", "--porcelain").count("worktree "), 1,
+                         "the scratch checkout is still registered")
+        self.assertEqual((self.notes / "README.md").read_text(), "an uncommitted edit\n")
+
+    def test_a_dirty_sync_cancelled_while_it_holds_the_index_lock_releases_it(self):
+        # The bugs fixed: a stop during the push, or a second stop (Ctrl-C) while the sync released the index
+        # lock, left that lock behind.
+        helper = TOOL.with_name("dots-sync-dirty.py")
+        branch = self.git(self.notes, "symbolic-ref", "HEAD")
+        index_lock = Path(self.git(self.notes, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"))
+        second_stop = ("import os, signal, subprocess\n"
+                       "class SecondStop(subprocess.Popen):\n"
+                       "    def wait(self, timeout=None):\n"
+                       "        if 'update-ref' in self.args and not getattr(self, 'stopped', False):\n"
+                       "            self.stopped = True  # the sync waits for its ref transaction as it unlocks\n"
+                       "            os.kill(os.getpid(), signal.SIGINT)\n"
+                       "        return super().wait(timeout)\n"
+                       "subprocess.Popen = SecondStop\n")
+        for stops in ("one stop", "a second stop while it unlocks"):
+            with self.subTest(stops=stops):
+                old = self.git(self.notes, "rev-parse", "HEAD")
+                (self.notes / "next.md").write_text(f"next after {stops}\n")
+                self.git(self.notes, "add", "next.md")
+                self.git(self.notes, "commit", "-q", "-m", "next")
+                new = self.git(self.notes, "rev-parse", "HEAD")
+                self.git(self.notes, "reset", "-q", "--hard", old)
+                driver = (f"import importlib.util, sys\n"
+                          f"spec = importlib.util.spec_from_file_location('dirty', {str(helper)!r})\n"
+                          f"dirty = importlib.util.module_from_spec(spec); spec.loader.exec_module(dirty)\n"
+                          f"{second_stop if stops != 'one stop' else ''}"
+                          f"dirty.unwind_on_cancel()\n"
+                          f"dirty.advance(dirty.Path({str(self.notes)!r}), {branch!r}, {old!r}, {new!r}, 'origin', "
+                          f"'refs/heads/main')\n")
+                git_env, ready, release = self.blocking_git("push")
+                sync = self.start_in_foreground("python3", "-c", driver, **git_env)
+                self.wait_until_blocked(ready, sync)
+                self.assertTrue(index_lock.exists(), "the push runs while the sync owns the index lock")
+                sync.process.terminate()
+                status, output = sync.finish()
+                release.touch()
+                self.assertEqual(status, 128 + signal.SIGTERM, output)
+                self.assertFalse(index_lock.exists(), "the index lock was stranded")
+                self.assertEqual(self.git(self.notes, "rev-parse", branch), old)
 
     @unittest.skipUnless(sys.platform != "win32", "needs a terminal")
     def test_with_fetch_lock_command_can_still_read_the_terminal(self):

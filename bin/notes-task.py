@@ -15,7 +15,8 @@ Agents call this instead of running git worktree or git branch in the notes repo
                                  use --legacy-branch <exact-branch> for a clean custom-branch checkout
   notes-task with-fetch-lock [--wait S] -- <command>
                                  internal: run <command> holding the lock open, publish and prune take to
-                                 fetch or fast-forward main; syncdots runs its notes pull and push in it
+                                 fetch or fast-forward main; syncdots runs its notes pull and push in it.
+                                 What <command> starts inherits the lock, which is freed when the last exits
 
 New tasks use the separate NOTES_AGENT_REPO clone by default. Existing task worktrees and
 branches in NOTES_REPO remain attached to that legacy checkout until their owners finish.
@@ -317,17 +318,21 @@ def publisher_lock(path=PUBLISH_LOCK, wait=0.0, phase="locked"):
     return descriptor
 
 
-def release_publisher_lock(descriptor):
+def release_publisher_lock(descriptor, inherited=False):
+    """Drop this process's hold on a lock. `inherited`: a command was handed the descriptor, so only this copy
+    closes. A flock belongs to the open file and is freed when its last copy closes, so it stays held while any
+    process that inherited it runs; an explicit unlock would free it under them."""
     path, _ = HELD_LOCKS.pop(descriptor)
     try:
-        holder_file(path).unlink(missing_ok=True)
+        holder_file(path).unlink(missing_ok=True)  # before this copy closes: a later holder's record must stay
     except OSError:
         pass
-    if fcntl is not None:
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
-    else:
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    if not inherited:
+        if fcntl is not None:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        else:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
     os.close(descriptor)
 
 
@@ -2422,80 +2427,38 @@ def cmd_inventory(args):
     return 0 if result["complete"] else 1
 
 
-def process_tree(root):
-    """pids below `root` now (ps is on macOS and Linux); a process that has already left is simply absent."""
-    listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
-    children = collections.defaultdict(list)
-    for line in listing.splitlines():
-        fields = line.split()  # ps pads its columns
-        if len(fields) == 2 and all(field.isdigit() for field in fields):
-            children[int(fields[1])].append(int(fields[0]))
-    found, queue = [], list(children[root])
-    while queue:
-        pid = queue.pop()
-        found.append(pid)
-        queue.extend(children[pid])
-    return found
-
-
-def signal_pids(pids, number):
-    for pid in pids:
-        try:
-            os.kill(pid, number)
-        except OSError:
-            pass
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
-
-
 def cmd_with_fetch_lock(args):
     command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
     if not command:
         raise SystemExit("notes-task: with-fetch-lock needs a command after --")
-    with fetch_lock(args.phase, args.wait):
+    if fcntl is None:  # a Windows byte-range lock belongs to this process; no command can inherit it
+        with fetch_lock(args.phase, args.wait):
+            try:
+                code = subprocess.run(command).returncode
+            except KeyboardInterrupt:
+                return 130
+        return 128 - code if code < 0 else code
+    descriptor = publisher_lock(FETCH_LOCK, LOCK_WAIT if args.wait is None else args.wait, args.phase)
+    interrupted = False
+    try:
+        # The command and every process it starts inherit the locked file: Git under timeout(1), which keeps its
+        # own process group, and the rollback after a failed pull. The lock is freed only when the last of them
+        # exits, so a sync that is stopped or killed while Git writes leaves it held until that Git is done.
+        # Nothing here looks up or signals a process, so a reused process ID is never at risk, and no time limit
+        # can free the lock under a running Git. A process left running in the background, such as Git's
+        # detached auto gc, holds it until it finishes.
         # The command stays in this terminal's foreground group so a credential or signing prompt still works.
-        # A signal that killed only this wrapper would release the lock while Git still writes, so on one the
-        # command is asked to stop first (a sync helper unwinds its index lock), then whatever it started
-        # that outlived it, and only after all have exited does the lock go.
-        stopped = []  # handlers first: a signal in the instant after the command starts must not kill the wrapper
-        previous = {number: signal.signal(number, lambda number, frame: stopped.append(number))
-                    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-        try:
-            child = subprocess.Popen(command)
-            code, stop_at, below, asked = None, None, [], False
-            while True:
-                if code is None:
-                    try:
-                        code = child.wait(timeout=0.2)
-                    except subprocess.TimeoutExpired:
-                        pass
-                else:
-                    time.sleep(0.1)
-                if stopped and stop_at is None:
-                    below, stop_at = process_tree(child.pid), time.monotonic()
-                    signal_pids([child.pid], signal.SIGTERM)
-                if code is not None and not any(alive(pid) for pid in below):
-                    break
-                if stop_at is not None:
-                    waited = time.monotonic() - stop_at
-                    if not asked and (code is not None or waited > 10):
-                        signal_pids(below, signal.SIGTERM)
-                        asked = True
-                    if waited > 20:
-                        signal_pids([child.pid, *below], signal.SIGKILL)
-                    if waited > 40:
-                        break  # something unkillable or unreaped; do not hold the lock forever
-        finally:
-            for number, handler in previous.items():
-                signal.signal(number, handler)
-    if stopped:
-        return 128 + stopped[0]
+        child = subprocess.Popen(command, pass_fds=(descriptor,))
+        while True:
+            try:
+                code = child.wait()
+                break
+            except KeyboardInterrupt:  # the terminal's Ctrl-C reached the command too; report once it ends
+                interrupted = True
+    finally:
+        release_publisher_lock(descriptor, inherited=True)
+    if interrupted:
+        return 130
     return 128 - code if code < 0 else code  # a signal, as a shell reports it
 
 
@@ -2544,7 +2507,7 @@ def main():
     p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
                    help="idle window in hours (default %(default)s)")
     p = sub.add_parser("with-fetch-lock", help="Internal (syncdots): run a command holding the lock notes-task "
-                       "takes around its fetches and integration, then release it")
+                       "takes around its fetches and integration; what it starts keeps the lock until the last exits")
     p.add_argument("--wait", type=float, help="seconds to wait for the lock (default NOTES_TASK_LOCK_WAIT)")
     p.add_argument("--phase", default="syncdots", help="what the holder is doing, shown to waiters")
     p.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- command ...")
