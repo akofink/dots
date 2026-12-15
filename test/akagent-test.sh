@@ -3,6 +3,8 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 test_root=$(mktemp -d)
 trap 'rm -rf "$test_root"' EXIT
 
@@ -76,18 +78,19 @@ aka="$home/.local/bin/aka"
 akagent="$home/.local/bin/akagent"
 
 run_installer
-[[ -L "$aka" ]]
-[[ "$(readlink "$aka")" == 'akagent' ]]
-[[ -x "$aka" ]]
-[[ "$("$aka")" == 'fake akagent' ]]
+[[ -L "$aka" ]] || assertion_failed 'the installer did not create an aka symlink'
+[[ "$(readlink "$aka")" == 'akagent' ]] || assertion_failed 'aka does not target the sibling akagent'
+[[ -x "$aka" ]] || assertion_failed 'aka is not executable'
+[[ "$("$aka")" == 'fake akagent' ]] || assertion_failed 'aka did not invoke the installed akagent'
 
 run_installer
-[[ "$(readlink "$aka")" == 'akagent' ]]
+[[ "$(readlink "$aka")" == 'akagent' ]] || assertion_failed 'reinstall changed the relative aka symlink'
 
 rm "$aka"
 ln -s "$akagent" "$aka"
 run_installer
-[[ "$(readlink "$aka")" == 'akagent' ]]
+[[ "$(readlink "$aka")" == 'akagent' ]] ||
+  assertion_failed 'reinstall did not make the absolute aka symlink relative'
 
 rm "$aka"
 printf 'user command\n' > "$aka"
@@ -95,7 +98,7 @@ if run_installer; then
   printf 'installer replaced an unrelated aka file\n' >&2
   exit 1
 fi
-[[ -f "$aka" ]]
-[[ "$(cat "$aka")" == 'user command' ]]
+[[ -f "$aka" ]] || assertion_failed 'the installer removed the unrelated aka file'
+[[ "$(cat "$aka")" == 'user command' ]] || assertion_failed 'the installer changed the unrelated aka file'
 
 printf 'akagent-test: ok\n'

@@ -7,6 +7,8 @@ export DOTS_SYNC_LOCK_WAIT=3
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=main
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 script="$repo_root/bin/dots-sync.sh"
 tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/dots-sync.XXXXXX")
 trap 'rm -rf "$tmpdir"' EXIT
@@ -60,7 +62,7 @@ chmod +x "$dots_repo/setup/llm.sh"
 mkdir -p "$state_home/dots-sync/lock"
 (
   sleep 1
-  [[ ! -e "$git_started" ]]
+  [[ ! -e "$git_started" ]] || assertion_failed 'sync ran Git before the existing lock was released'
   rmdir "$state_home/dots-sync/lock"
 ) &
 lock_holder=$!
@@ -71,13 +73,16 @@ PATH="$git_wrapper_dir:$PATH" \
   "$script" --quiet
 wait "$lock_holder"
 
-[[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 0 ]]
-[[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]]
-[[ -f "$notes_repo/.sync-linked" ]]
-[[ ! -e "$state_home/dots-sync/warmup.log" ]]
+[[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 0 ]] ||
+  assertion_failed 'sync did not push the local dots commit'
+[[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]] ||
+  assertion_failed 'sync did not push the local notes commit'
+[[ -f "$notes_repo/.sync-linked" ]] || assertion_failed 'sync did not reapply the skill links'
+[[ ! -e "$state_home/dots-sync/warmup.log" ]] ||
+  assertion_failed 'a push without new incoming changes started warmup'
 # Notes integrates upstream by rebase so main stays linear.
 rg -q -- '/notes .*pull --rebase' "$git_log"
-! rg -q -- '/notes .*pull --no-rebase' "$git_log"
+assert_no_match rg -q -- '/notes .*pull --no-rebase' "$git_log"
 
 # Nothing outgoing: no push is attempted, Git text stays hidden, and the result is on stdout.
 : > "$git_log"
@@ -86,16 +91,18 @@ quiet_run() {
     XDG_STATE_HOME="$state_home" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" "$@" 2>"$tmpdir/stderr"
 }
 idle_output=$(quiet_run)
-! rg -q -- ' push$' "$git_log"
-[[ "$idle_output" == $'sync:\n  result: ok\n  elapsed_s: '* && "$idle_output" == *'warmup: not_needed'* ]]
-[[ "$idle_output" == *'phases[6]{name,status,seconds}:'* ]]
+assert_no_match rg -q -- ' push$' "$git_log"
+[[ "$idle_output" == $'sync:\n  result: ok\n  elapsed_s: '* && "$idle_output" == *'warmup: not_needed'* ]] ||
+  assertion_failed 'the idle sync summary did not report success and no warmup'
+[[ "$idle_output" == *'phases[6]{name,status,seconds}:'* ]] ||
+  assertion_failed 'the idle sync summary did not report six phases'
 for row in lock_wait,ok dots_pull,ok dots_push,skipped notes_pull,ok notes_push,skipped links,ok; do
-  [[ "$idle_output" == *"  $row,"* ]]
+  [[ "$idle_output" == *"  $row,"* ]] || assertion_failed "idle sync summary omitted $row"
 done
-! rg -q 'Already up to date' "$tmpdir/stderr"
+assert_no_match rg -q 'Already up to date' "$tmpdir/stderr"
 rg -q 'Syncing ' "$tmpdir/stderr"
 quiet_run --quiet >/dev/null
-[[ ! -s "$tmpdir/stderr" ]] || ! rg -q 'Syncing |Already up to date' "$tmpdir/stderr"
+assert_no_match rg -q 'Syncing |Already up to date' "$tmpdir/stderr"
 quiet_run --verbose >/dev/null
 rg -q 'Already up to date' "$tmpdir/stderr"
 
@@ -107,12 +114,14 @@ chmod +x "$tmpdir/notes.git/hooks/pre-receive"
 if rejected_output=$(quiet_run --quiet); then
   echo 'a rejected push was reported as success' >&2; exit 1
 fi
-[[ "$rejected_output" == *'result: failed'* && "$rejected_output" == *'  notes_push,failed,'* ]]
+[[ "$rejected_output" == *'result: failed'* && "$rejected_output" == *'  notes_push,failed,'* ]] ||
+  assertion_failed 'the rejected push was not marked as a failed notes push in the summary'
 rg -q 'rejected-by-remote' "$tmpdir/stderr"
 rg -q 'Failed to sync .* during push' "$tmpdir/stderr"
 rm "$tmpdir/notes.git/hooks/pre-receive"
 quiet_run --quiet >/dev/null
-[[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]]
+[[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]] ||
+  assertion_failed 'sync did not retry the notes push after the remote recovered'
 
 # Notes-only publication does not push dots, refresh operator skill links, or start warmup.
 printf 'local-only dots\n' >> "$dots_repo/README"
@@ -129,13 +138,18 @@ rm "$notes_repo/.sync-linked"
 notes_only_state="$tmpdir/notes-only-state"
 DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$notes_only_state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" \
   "$script" --quiet
-[[ $(git -C "$dots_repo" rev-parse HEAD) == "$dots_head" ]]
-[[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 1 ]]
-[[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]]
-[[ $(git -C "$notes_repo" show HEAD:README) == *'incoming notes'* ]]
-[[ ! -e "$notes_repo/.sync-linked" ]]
-[[ ! -e "$notes_only_state/dots-sync/warmup.log" ]]
-[[ ! -e "$notes_only_state/dots-sync/guidance-changed" ]]
+[[ $(git -C "$dots_repo" rev-parse HEAD) == "$dots_head" ]] ||
+  assertion_failed 'notes-only sync moved the dots commit'
+[[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 1 ]] ||
+  assertion_failed 'notes-only sync pushed the local dots commit'
+[[ $(git -C "$notes_repo" rev-list --count '@{u}..') -eq 0 ]] ||
+  assertion_failed 'notes-only sync left notes commits unpublished'
+[[ $(git -C "$notes_repo" show HEAD:README) == *'incoming notes'* ]] ||
+  assertion_failed 'notes-only sync did not integrate upstream notes'
+[[ ! -e "$notes_repo/.sync-linked" ]] || assertion_failed 'notes-only sync reapplied skill links'
+[[ ! -e "$notes_only_state/dots-sync/warmup.log" ]] || assertion_failed 'notes-only sync started warmup'
+[[ ! -e "$notes_only_state/dots-sync/guidance-changed" ]] ||
+  assertion_failed 'notes-only sync recorded a guidance change without the marker option'
 
 # A canonical notes-only publication still records incoming guidance changes.
 mkdir -p "$external_notes/agents"
@@ -149,9 +163,11 @@ cp "$repo_root/bin/dots-guidance-marker.py" "$repo_root/bin/render-agent-guidanc
 cp "$repo_root/setup/util.sh" "$repo_root/setup/env.sh" "$dots_repo/setup/"
 DOTS_SYNC_NOTES_ONLY=1 DOTS_SYNC_GUIDANCE_MARKER=1 XDG_STATE_HOME="$notes_only_state" \
   HOME="$tmpdir/home" MACHINE_CLASS=personal DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet >/dev/null
-[[ -e "$notes_only_state/dots-sync/guidance-changed" ]]
+[[ -e "$notes_only_state/dots-sync/guidance-changed" ]] ||
+  assertion_failed 'notes-only sync did not record the incoming guidance change'
 grep -Fq 'Verify before delivery.' "$tmpdir/home/.config/dots/agents/global-personal.md"
-[[ ! -e "$notes_only_state/dots-sync/warmup.log" ]]
+[[ ! -e "$notes_only_state/dots-sync/warmup.log" ]] ||
+  assertion_failed 'the guidance marker run started warmup'
 
 # Explicit preservation skips only pruning, regardless of flag order or notes-only lane.
 mkdir -p "$dots_repo/bin"
@@ -167,28 +183,31 @@ for order in '--quiet --no-prune' '--no-prune --quiet'; do
   # shellcheck disable=SC2086
   skip_output=$(NOTES_TASK_ENABLE_PRUNE=1 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/preserve-state" \
     DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" $order 2>&1)
-  [[ "$skip_output" == *'pruning skipped (--no-prune)'* ]]
-  [[ ! -e "$prune_log" ]]
+  [[ "$skip_output" == *'pruning skipped (--no-prune)'* ]] ||
+    assertion_failed 'the preservation flag was not reported'
+  [[ ! -e "$prune_log" ]] || assertion_failed 'the preservation flag allowed pruning'
 done
 hold_output=$(PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/default-prune-state" \
   DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1)
-[[ "$hold_output" == *'notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)'* ]]
-[[ ! -e "$prune_log" ]]
+[[ "$hold_output" == *'notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)'* ]] ||
+  assertion_failed 'the default pruning hold was not reported'
+[[ ! -e "$prune_log" ]] || assertion_failed 'the default pruning hold allowed pruning'
 NOTES_TASK_ENABLE_PRUNE=1 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
   XDG_STATE_HOME="$tmpdir/opt-in-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet
-[[ $(<"$prune_log") == pruned ]]
+[[ $(<"$prune_log") == pruned ]] || assertion_failed 'the explicit pruning opt-in did not run pruning'
 rm "$prune_log"
 PRUNE_LOG_FILE="$prune_log" XDG_STATE_HOME="$tmpdir/full-preserve-state" \
   DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --no-prune --quiet
-[[ ! -e "$prune_log" ]]
-[[ -f "$notes_repo/.sync-linked" ]]
+[[ ! -e "$prune_log" ]] || assertion_failed 'the preservation flag allowed pruning in a full sync'
+[[ -f "$notes_repo/.sync-linked" ]] || assertion_failed 'the preservation flag also skipped skill links'
 # Unknown options fail before state or Git mutation, not silently ignore a misspelled safety flag.
 if XDG_STATE_HOME="$tmpdir/unknown-state" "$script" --no-prun >/dev/null 2>&1; then
   echo 'unknown preservation flag was accepted' >&2; exit 1
 fi
-[[ ! -e "$tmpdir/unknown-state" ]]
+[[ ! -e "$tmpdir/unknown-state" ]] || assertion_failed 'an invalid flag created sync state'
 help_output=$(XDG_STATE_HOME="$tmpdir/help-state" "$script" --no-prune --help)
-[[ "$help_output" == *'--no-prune'* && ! -e "$tmpdir/help-state" ]]
+[[ "$help_output" == *'--no-prune'* && ! -e "$tmpdir/help-state" ]] ||
+  assertion_failed 'help omitted the preservation flag or created sync state'
 rm "$dots_repo/bin/notes-task.py"
 
 # An unattended pull that hangs is stopped, with prompts disabled, and frees the lock.
@@ -209,10 +228,12 @@ EOF
     DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1); then
     echo 'hung pull was reported as success' >&2; exit 1
   fi
-  (( SECONDS - hang_started < 30 ))
-  [[ "$hang_output" == *'during pull (exit 124)'* ]]
-  [[ $(<"$tmpdir/hang-env") == '0 never' ]]
-  [[ ! -e "$tmpdir/hang-state/dots-sync/lock" ]]
+  (( SECONDS - hang_started < 30 )) || assertion_failed 'the hung pull took at least 30 seconds to stop'
+  [[ "$hang_output" == *'during pull (exit 124)'* ]] ||
+    assertion_failed 'the hung pull did not report a timeout'
+  [[ $(<"$tmpdir/hang-env") == '0 never' ]] ||
+    assertion_failed 'the hung pull ran with credential prompts enabled'
+  [[ ! -e "$tmpdir/hang-state/dots-sync/lock" ]] || assertion_failed 'the hung pull left the sync lock behind'
 fi
 
 lock_state="$tmpdir/lock-tests"
@@ -234,8 +255,9 @@ run_with_lock() {
 mkdir -p "$lock_dir"
 printf '999999999\t%s\tdead process\n' "$lock_host" > "$lock_dir/owner"
 run_with_lock "$lock_state" || { printf '%s\n' "$lock_output" >&2; exit 1; }
-[[ "$lock_output" == *'Reclaimed stale dots sync lock'* ]]
-[[ ! -e "$lock_dir" ]]
+[[ "$lock_output" == *'Reclaimed stale dots sync lock'* ]] ||
+  assertion_failed 'sync did not report reclaiming the dead owner lock'
+[[ ! -e "$lock_dir" ]] || assertion_failed 'sync left the reclaimed dead owner lock behind'
 
 # A live owner is not displaced.
 mkdir -p "$lock_dir"
@@ -246,27 +268,32 @@ if run_with_lock "$lock_state"; then
   printf 'sync unexpectedly acquired a live-owner lock\n' >&2
   exit 1
 fi
-(( $(date +%s) - lock_started >= 2 ))
+(( $(date +%s) - lock_started >= 2 )) || assertion_failed 'sync did not wait for the live owner lock'
 # The holder, phase and age are shown while waiting and again on timeout.
-[[ "$lock_output" == *"dots sync lock held by pid $$ (phase notes_sync, age 4"* ]]
-[[ "$lock_output" == *'error: dots sync lock held'* ]]
-[[ "$lock_output" == *"holder_pid: $$"* && "$lock_output" == *'phase: notes_sync'* && "$lock_output" == *'age_s: 4'* ]]
-[[ -d "$lock_dir" && -f "$lock_dir/owner" ]]
+[[ "$lock_output" == *"dots sync lock held by pid $$ (phase notes_sync, age 4"* ]] ||
+  assertion_failed 'the wait message omitted the live owner, phase or phase age'
+[[ "$lock_output" == *'error: dots sync lock held'* ]] ||
+  assertion_failed 'the wait did not report a lock timeout'
+[[ "$lock_output" == *"holder_pid: $$"* && "$lock_output" == *'phase: notes_sync'* && "$lock_output" == *'age_s: 4'* ]] ||
+  assertion_failed 'the timeout omitted the live owner, phase or phase age'
+[[ -d "$lock_dir" && -f "$lock_dir/owner" ]] || assertion_failed 'sync displaced the live owner lock'
 rm -rf "$lock_dir"
 
 # An ownerless lock older than the grace period is reclaimed.
 mkdir -p "$lock_dir"
 touch -t 200001010000 "$lock_dir"
 run_with_lock "$lock_state" || { printf '%s\n' "$lock_output" >&2; exit 1; }
-[[ "$lock_output" == *'Reclaimed stale dots sync lock'* ]]
-[[ ! -e "$lock_dir" ]]
+[[ "$lock_output" == *'Reclaimed stale dots sync lock'* ]] ||
+  assertion_failed 'sync did not report reclaiming the ownerless lock'
+[[ ! -e "$lock_dir" ]] || assertion_failed 'sync left the reclaimed ownerless lock behind'
 
 # A stale reclaim marker is abandoned and can be recovered.
 mkdir -p "$lock_dir/reclaim"
 touch -t 200001010000 "$lock_dir/reclaim" "$lock_dir"
 run_with_lock "$lock_state" || { printf '%s\n' "$lock_output" >&2; exit 1; }
-[[ "$lock_output" == *'Reclaimed stale dots sync lock'* ]]
-[[ ! -e "$lock_dir" ]]
+[[ "$lock_output" == *'Reclaimed stale dots sync lock'* ]] ||
+  assertion_failed 'sync did not report reclaiming the stale reclaim marker'
+[[ ! -e "$lock_dir" ]] || assertion_failed 'sync left the stale reclaim marker behind'
 
 # A fresh reclaim marker still serializes active reclaimers.
 mkdir -p "$lock_dir/reclaim"
@@ -274,8 +301,9 @@ if run_with_lock "$lock_state"; then
   printf 'sync unexpectedly acquired a fresh reclaim-marker lock\n' >&2
   exit 1
 fi
-[[ "$lock_output" == *'error: dots sync lock held'* ]]
-[[ -d "$lock_dir/reclaim" ]]
+[[ "$lock_output" == *'error: dots sync lock held'* ]] ||
+  assertion_failed 'sync did not report waiting on the fresh reclaim marker'
+[[ -d "$lock_dir/reclaim" ]] || assertion_failed 'sync removed the fresh reclaim marker'
 rm -rf "$lock_dir"
 
 # A fresh ownerless lock remains protected by the startup grace period.
@@ -284,8 +312,9 @@ if run_with_lock "$lock_state"; then
   printf 'sync unexpectedly acquired a fresh ownerless lock\n' >&2
   exit 1
 fi
-[[ "$lock_output" == *'error: dots sync lock held'* ]]
-[[ -d "$lock_dir" ]]
+[[ "$lock_output" == *'error: dots sync lock held'* ]] ||
+  assertion_failed 'sync did not report waiting on the fresh ownerless lock'
+[[ -d "$lock_dir" ]] || assertion_failed 'sync removed the fresh ownerless lock'
 rm -rf "$lock_dir"
 
 # A holder can release the lock between sync's failed mkdir and its look at the path, which
@@ -308,8 +337,7 @@ EOF
 chmod +x "$race_bin/mkdir"
 mkdir -p "$lock_dir"
 PATH="$race_bin:$PATH" run_with_lock "$lock_state" || { printf '%s\n' "$lock_output" >&2; exit 1; }
-# Bash 3.2, macOS's own, does not exit on a failed [[ ]] under set -e, so these checks exit themselves.
-[[ -e "$race_released" && ! -e "$lock_dir" ]] || { printf 'the mkdir race did not run, or sync left its lock behind\n' >&2; exit 1; }
+[[ -e "$race_released" && ! -e "$lock_dir" ]] || assertion_failed 'the mkdir race did not run, or sync left its lock behind'
 
 # A lock path that can never become the lock directory is still a failure, reported with
 # mkdir's reason, not retried forever or waited on as a held lock.
@@ -343,15 +371,18 @@ failure_output=$(PATH="$git_wrapper_dir:$PATH" \
 failure_status=$?
 set -e
 [[ $failure_status -eq 0 ]] || { printf '%s\n' "$failure_output" >&2; exit 1; }
-[[ $failure_output == *'Syncing committed changes in dirty checkout'* ]]
-[[ $(git -C "$notes_repo" diff -- README) == *'uncommitted notes edit'* ]]
-[[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 0 ]]
-[[ -f "$notes_repo/.sync-linked" ]]
-[[ $(rg -c 'pull --rebase$' "$git_log") -eq 1 ]]
-if rg -- '--autostash| stash ' "$git_log"; then
-  printf 'Synchronization must not stash local edits\n' >&2
-  exit 1
-fi
+[[ $failure_output == *'Syncing committed changes in dirty checkout'* ]] ||
+  assertion_failed 'sync did not report committed changes in the dirty checkout'
+[[ $(git -C "$notes_repo" diff -- README) == *'uncommitted notes edit'* ]] ||
+  assertion_failed 'sync lost the uncommitted notes edit'
+[[ $failure_output == *'Refreshing agent guidance and reapplying skill links'* ]] ||
+  assertion_failed 'dirty-checkout sync did not report reapplying skill links'
+[[ $(git -C "$dots_repo" rev-list --count '@{u}..') -eq 0 ]] ||
+  assertion_failed 'dirty-checkout sync did not push dots'
+[[ -f "$notes_repo/.sync-linked" ]] || assertion_failed 'dirty-checkout sync did not reapply skill links'
+[[ $(rg -c 'pull --rebase$' "$git_log") -eq 1 ]] ||
+  assertion_failed 'dirty-checkout sync did not use one rebase pull'
+assert_no_match rg -q -- '--autostash| stash ' "$git_log"
 
 # Git failures are reported instead of being mistaken for a successful sync.
 git -C "$notes_repo" remote set-url origin "$tmpdir/missing-remote.git"
@@ -359,8 +390,9 @@ set +e
 failure_output=$(XDG_STATE_HOME="$tmpdir/failure-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1)
 failure_status=$?
 set -e
-[[ $failure_status -ne 0 ]]
-[[ $failure_output == *'Deferred dirty-checkout synchronization'* ]]
+[[ $failure_status -ne 0 ]] || assertion_failed 'sync reported success when the notes remote was missing'
+[[ $failure_output == *'Deferred dirty-checkout synchronization'* ]] ||
+  assertion_failed 'sync did not report deferring the dirty checkout'
 
 # A fast-forward launches a detached warmup that holds the sync lock only for setup.
 advance_repo=$(setup_repo advance)
@@ -407,16 +439,19 @@ wait_for() {
 push_incoming incoming
 advance_sync --quiet
 wait_for 'rg -q update-start "$WARMUP_MARKER"'
-[[ -r "$advance_state/dots-sync/warmup-lock/owner" ]]
-[[ ! -e "$advance_state/dots-sync/lock" ]]
+[[ -r "$advance_state/dots-sync/warmup-lock/owner" ]] ||
+  assertion_failed 'warmup did not hold its own lock during updates'
+[[ ! -e "$advance_state/dots-sync/lock" ]] || assertion_failed 'warmup held the sync lock during updates'
 # Another sync proceeds during the updates; its warmup queues behind the first.
 push_incoming more
 DOTS_SYNC_LOCK_WAIT=0 advance_sync --quiet
 sleep 1
-[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start' ]]
+[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start' ]] ||
+  assertion_failed 'the second warmup started before the first updater finished'
 : > "$WARMUP_RELEASE"
 wait_for '[[ $(rg -c update-end "$WARMUP_MARKER") == 2 ]]'
-[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start\nupdate-end\nsetup-locked\nupdate-start\nupdate-end' ]]
+[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start\nupdate-end\nsetup-locked\nupdate-start\nupdate-end' ]] ||
+  assertion_failed 'warmup setup and updates did not run in order'
 wait_for '[[ ! -e "$advance_state/dots-sync/warmup-lock" && ! -e "$advance_state/dots-sync/lock" ]]'
 
 # A child that was handed the sync lock by an older parent adopts it instead of waiting on itself.
@@ -428,8 +463,10 @@ XDG_STATE_HOME="$legacy_state" DOTS_REPO="$advance_repo" NOTES_REPO="$advance_no
   start=$(ps -p "$$" -o lstart= | awk "{\$1 = \$1; print}")
   printf "%s\t%s\t%s\n" "$$" "$LEGACY_HOST" "$start" > "$XDG_STATE_HOME/dots-sync/lock/owner"
   exec "$0" --warmup-child' "$script"
-[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start\nupdate-end' ]]
-[[ ! -e "$legacy_state/dots-sync/lock" && ! -e "$legacy_state/dots-sync/warmup-lock" ]]
+[[ $(<"$WARMUP_MARKER") == $'setup-locked\nupdate-start\nupdate-end' ]] ||
+  assertion_failed 'legacy warmup did not run setup and update in order'
+[[ ! -e "$legacy_state/dots-sync/lock" && ! -e "$legacy_state/dots-sync/warmup-lock" ]] ||
+  assertion_failed 'legacy warmup left a lock behind'
 unset WARMUP_MARKER WARMUP_RELEASE
 
 # A conflicting upstream notes rebase is aborted cleanly so publication can be retried.
@@ -450,13 +487,19 @@ conflict_output=$(DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/conflict-state"
   DOTS_REPO="$tmpdir/missing-dots" NOTES_REPO="$conflict_notes" "$script" --quiet 2>&1)
 conflict_status=$?
 set -e
-[[ $conflict_status -ne 0 ]]
-[[ "$conflict_output" == *'Failed to sync'* ]]
-[[ $(git -C "$conflict_notes" rev-parse HEAD) == "$local_conflict_head" ]]
-[[ ! -e "$(git -C "$conflict_notes" rev-parse --path-format=absolute --git-path rebase-merge)" ]]
-[[ ! -e "$(git -C "$conflict_notes" rev-parse --path-format=absolute --git-path rebase-apply)" ]]
-[[ -z $(git -C "$conflict_notes" status --porcelain) ]]
-[[ $(git -C "$conflict_remote" show main:README) == *'remote conflicting content'* ]]
+[[ $conflict_status -ne 0 ]] || assertion_failed 'sync reported success despite a conflicting notes rebase'
+[[ "$conflict_output" == *'Failed to sync'* ]] ||
+  assertion_failed 'sync did not report the notes rebase conflict'
+[[ $(git -C "$conflict_notes" rev-parse HEAD) == "$local_conflict_head" ]] ||
+  assertion_failed 'the failed rebase changed local notes history'
+[[ ! -e "$(git -C "$conflict_notes" rev-parse --path-format=absolute --git-path rebase-merge)" ]] ||
+  assertion_failed 'the failed rebase left rebase-merge state'
+[[ ! -e "$(git -C "$conflict_notes" rev-parse --path-format=absolute --git-path rebase-apply)" ]] ||
+  assertion_failed 'the failed rebase left rebase-apply state'
+[[ -z $(git -C "$conflict_notes" status --porcelain) ]] ||
+  assertion_failed 'the failed rebase left the notes checkout dirty'
+[[ $(git -C "$conflict_remote" show main:README) == *'remote conflicting content'* ]] ||
+  assertion_failed 'the failed rebase changed the upstream notes commit'
 
 # Missing repositories are intentionally harmless for a portable shell setup.
 XDG_STATE_HOME="$tmpdir/missing-state" DOTS_REPO="$tmpdir/missing-dots" NOTES_REPO="$tmpdir/missing-notes" "$script" --quiet

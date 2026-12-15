@@ -3,6 +3,8 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 test_root=$(mktemp -d)
 trap 'rm -rf "$test_root"' EXIT
 
@@ -29,8 +31,11 @@ readback=$(env -i \
   NVM_DIR="$nvm_dir" \
   PATH="/usr/bin:/bin" \
   "$zsh_bin" -dfc 'source "$1/templates/.zshenv"; print -rl -- "${path[@]}"; command -v pi' zsh "$repo_root")
-[[ "${readback%%$'\n'*}" == "$home/.local/bin" ]]
-[[ "${readback##*$'\n'}" == "$home/.local/bin/pi" ]]
-[[ "$readback" == *$'\n'"$nvm_dir/versions/node/v24.14.1/bin"$'\n'* ]]
+[[ "${readback%%$'\n'*}" == "$home/.local/bin" ]] ||
+  assertion_failed 'the managed bin directory was not first on PATH'
+[[ "${readback##*$'\n'}" == "$home/.local/bin/pi" ]] ||
+  assertion_failed 'the nvm bin directory shadowed managed Pi'
+[[ "$readback" == *$'\n'"$nvm_dir/versions/node/v24.14.1/bin"$'\n'* ]] ||
+  assertion_failed 'the default nvm Node bin directory was missing from PATH'
 
 printf 'zshenv-nvm-default-test: ok\n'

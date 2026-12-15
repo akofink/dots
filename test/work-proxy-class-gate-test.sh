@@ -4,6 +4,8 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"
@@ -22,12 +24,13 @@ export PATH="$HOME/.local/bin:$PATH" INTERNAL_AI_PROXY_URL=http://127.0.0.1:1
 check_class() {
   local out tool
   out=$(env "$@" "$repo_root/bin/pi-work-proxy" prompt)
-  [[ "$out" == "direct:prompt" ]]
+  [[ "$out" == "direct:prompt" ]] || assertion_failed 'non-work Pi did not launch directly'
   if env "$@" "$repo_root/bin/pi-work-proxy-link" on 2>/dev/null; then
     echo "pi-work-proxy-link enabled on a non-work machine" >&2
     return 1
   fi
-  [[ $(readlink "$HOME/.local/bin/pi") == "$HOME/.pi/agent/bin/pi" ]]
+  [[ $(readlink "$HOME/.local/bin/pi") == "$HOME/.pi/agent/bin/pi" ]] ||
+    assertion_failed 'non-work proxy setup replaced the Pi symlink'
   for tool in claude codex; do
     if env "$@" "$repo_root/bin/ai-proxy" "$tool" 2>/dev/null; then
       echo "ai-proxy launched $tool on a non-work machine" >&2
@@ -39,5 +42,6 @@ check_class() {
 check_class MACHINE_CLASS=personal
 check_class MACHINE_CLASS=
 check_class -u MACHINE_CLASS
-[[ ! -e "$HOME/minted" && ! -e "$HOME/launched" ]]
+[[ ! -e "$HOME/minted" && ! -e "$HOME/launched" ]] ||
+  assertion_failed 'the non-work test minted a credential or launched a proxied tool'
 echo "work-proxy-class-gate-test: ok"

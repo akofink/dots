@@ -648,12 +648,13 @@ else:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             waiting = subprocess.Popen(["python3", str(TOOL), "publish", "queued"], env=self.env, text=True,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            time.sleep(1)
+            # Release only once it reports waiting: under load its start can outlast any fixed sleep.
+            reported = waiting.stderr.readline()
             self.assertIsNone(waiting.poll(), "it is still waiting")
             fcntl.flock(held, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
-        self.assertEqual(waiting.returncode, 0, out + err)
-        self.assertIn("waiting for publish.lock (holder pid unknown", err)
+        self.assertEqual(waiting.returncode, 0, out + reported + err)
+        self.assertIn("waiting for publish.lock (holder pid unknown", reported)
         self.assertFalse(lock.with_name("publish.lock.holder").exists())
 
     def test_non_fast_forward_sync_failure_is_retryable(self):
@@ -1210,10 +1211,13 @@ else:
         path = self.open_and_commit("c1")
         before = self.git_metadata()
         lock = Path(self.env["XDG_STATE_HOME"]) / "notes-task" / "publish.lock"
-        self.assertFalse(lock.exists())
-        out = json.loads(self.park("c1", "--dry-run").stdout)
+        state = sorted(lock.parent.iterdir())
+        with lock.open("a+") as held:
+            # A real park refuses while the publication lock is held; a preview never takes it.
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            out = json.loads(self.park("c1", "--dry-run").stdout)
         self.assertEqual(self.git_metadata(), before)
-        self.assertFalse(lock.exists())
+        self.assertEqual(sorted(lock.parent.iterdir()), state)
         self.assertEqual(out["would_park"]["name"], "c1")
         self.assertTrue(path.exists())
         self.git(self.notes, "update-ref", "refs/notes-task/parked/c1", "main")

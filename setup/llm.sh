@@ -287,6 +287,33 @@ if [[ "${LLM_LINK_ONLY:-0}" != 1 && "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
 
 fi
 
+board_links_status=0
+if [[ "${LLM_LINK_ONLY:-0}" == 1 ]]; then
+  if ! command -v envsubst >/dev/null 2>&1; then
+    for envsubst_dir in /opt/homebrew/bin /opt/homebrew/opt/gettext/bin /usr/local/bin /usr/local/opt/gettext/bin /usr/bin; do
+      if [[ -x "$envsubst_dir/envsubst" && ! -d "$envsubst_dir/envsubst" ]]; then
+        PATH="$envsubst_dir:$PATH"
+        export PATH
+        break
+      fi
+    done
+  fi
+  if ! command -v envsubst >/dev/null 2>&1; then
+    fatal "envsubst is required for agent links; install gettext before rerunning setup or sync."
+  fi
+  for board_command in agent-board card-open; do
+    board_destination="$HOME/.local/bin/$board_command"
+    if [[ -e "$board_destination" || -L "$board_destination" ]]; then
+      if [[ ! -L "$board_destination" || "$(readlink "$board_destination")" != "$DOTS_REPO/bin/$board_command" ]]; then
+        warn "Cannot link $board_command: $board_destination already exists; move it aside and rerun setup."
+        board_links_status=1
+        continue
+      fi
+    fi
+    install_symlink "$DOTS_REPO/bin/$board_command" "$board_destination"
+  done
+fi
+
 notes_repo="$NOTES_REPO"
 # Keep private work-tool installation details in the canonical work skill.
 work_tools_setup="$notes_repo/agents/skills/work-investigation-tools/scripts/setup.sh"
@@ -706,14 +733,6 @@ verify_notes_skill_set() {
   return "$failed"
 }
 
-finish_llm_script() {
-  local status="$1"
-  if [[ "${BASH_SOURCE[1]}" == "$0" ]]; then
-    exit "$status"
-  fi
-  return "$status"
-}
-
 remove_managed_rovodev_config() {
   [[ -f "$HOME/.rovodev/config.yml" ]] || return 0
 
@@ -1062,7 +1081,7 @@ sync_codex_agent_inbox() {
 }
 
 if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
-  status=0
+  status=$board_links_status
   if [[ "$has_notes_agents" -eq 1 ]]; then
     if [[ "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
       if [[ "${MACHINE_CLASS:-personal}" != "work" ]]; then
@@ -1112,7 +1131,12 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
     echo "Skipping notes-backed agent skill verification; missing $agents_source"
   fi
   export LLM_SETUP_COMPLETE=1
-  finish_llm_script "$status"
+  if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    exit "$status"
+  fi
+  if [[ "$status" -ne 0 ]]; then
+    return "$status"
+  fi
 fi
 
 # Legacy pi locations predate ~/.pi/agent; clean every notes-backed link so

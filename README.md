@@ -181,10 +181,10 @@ It prints a short result with per-phase timings on stdout and progress on stderr
 With tracked edits, it rebases committed history in an isolated temporary worktree, signs and verifies outgoing commits, and preserves unrelated staged, unstaged, and untracked files.
 The shared index and branch are locked during the final checks, push, and checkout advance; concurrent commits, overlapping edits, conflicts, and signing/push failures defer synchronization rather than stash or discard work.
 This dirty-checkout path requires Python 3. A deferred sync returns nonzero but still tries the other repository and reapplies skill links.
-After synchronization, it reapplies the configured notes-backed agent skill links without rerunning CLI installers.
+After synchronization, it reapplies the configured notes-backed agent skill links and links `agent-board` and `card-open` into `~/.local/bin` without rerunning CLI installers. The link pass finds an installed `envsubst` on PATH or in standard Homebrew and system locations.
 It is also launched asynchronously at most once every six hours when a managed zsh shell starts, so it never delays shell startup.
 On `MACHINE_CLASS=work`, this automatic invocation passes `--no-prune` to preserve task worktrees and ignored evidence.
-Missing repositories remain harmless no-ops, but Git, lock, and skill-link failures are reported.
+Missing repositories remain harmless no-ops, but Git, lock, and link failures are reported. The link pass fails if `envsubst` is unavailable or a board command name collides with an unrelated file or link; it preserves the existing destination.
 With `--quiet` or no terminal on stdin, `syncdots` disables credential prompts and stops each network Git command after 120 seconds (`DOTS_SYNC_GIT_TIMEOUT=<seconds>`), so a hung credential helper cannot hold the lock indefinitely.
 
 If another sync holds the lock, `syncdots` waits with backoff for up to 180 seconds (`DOTS_SYNC_LOCK_WAIT=<seconds>`), printing the holder PID, phase and lock age while it waits and on timeout.
@@ -294,9 +294,11 @@ SETUP_NOTES_REPO=0 ./setup.sh --only tmux,zsh,go,akagent
 
 #### Agent board
 
-`agent-board` reads the local akagent task and operator lists and the notes checkout selected by `NOTES_REPO` (default `~/dev/repos/notes`). It shows task headers, open asks, scoped directions, this host's operator actions and the first five backlog items. `card-open <ask-id>` prints an open ask's attached card. Neither tool calls GitHub.
+`agent-board` reads the bounded in-flight akagent task list, current operator asks and the notes checkout selected by `NOTES_REPO` (default `~/dev/repos/notes`). It indexes published task headers once, preferring an exact active task note in a registered worktree under `NOTES_WORKTREE_ROOT` from either `NOTES_REPO` or `NOTES_AGENT_REPO`. Ambiguous notes are marked on the affected task; worktree discovery failures produce a warning without hiding asks. Structured task links take precedence over note headers. The board shows asks first, directions scoped to everywhere or `MACHINE_CLASS`, this host's operator actions and the first five backlog items. `card-open <ask-id>` prints an open ask's attached card and distinguishes unavailable asks, missing cards, unreadable cards and backend errors. Neither tool calls GitHub.
 
-Use `agent-board --watch` to refresh the terminal view. `agent-board --medium both --open` also writes and opens a static HTML page with card figures and answer commands; `--medium html` writes only the page. `--output <path>` selects its location. The page contains private runtime data and is written with owner-only permissions; remove it when finished. The output path is printed so it can be found. No web server is required. SVG figures with scripts, external references or unsupported active content are omitted.
+`agent-board --answer <ask-id>` answers one open ask from an interactive terminal. It shows the ask, its revision and its card, asks for a choice key, comma-separated keys or one line of text, and sends it only after you type `yes`. It passes the shown revision to `akagent operator answer --expected-revision`, and sends nothing if you cancel, the ask has closed, the ask or card changed while you were answering, the card cannot be read, the input is not a terminal, the shell carries dispatched-agent markers, or the installed `akagent` lacks the revision guard. If `akagent` does not confirm the send, the command says so and does not retry. An `ack` notice takes no answer; dismiss it with `akagent operator dismiss`.
+
+Use `agent-board --watch` to refresh the terminal view. `agent-board --medium both --open` also writes and opens a static HTML page with card figures and the terminal command for each ask; the page itself cannot answer. `--medium html` writes only the page. `--output <path>` selects its location. The page contains private runtime data and is written with owner-only permissions; remove it when finished. The output path is printed so it can be found. No web server is required. SVG figures with scripts, external references or unsupported active content are omitted.
 
 #### Ubuntu / WSL2 notes
 
@@ -560,6 +562,13 @@ without the noisier informational suggestions. Each file is checked on its own b
 missing; elsewhere each test needing it is reported as `NOT RUN`, with a final count, and does not block the
 commit. A missing `shellcheck` always fails. The Pi work proxy test needs a managed Pi launcher and runs only
 through `make test-pi-proxy PI=/path`.
+
+Shell tests support the stock macOS Bash 3.2. Use `[[ condition ]] || assertion_failed 'reason'`
+(or an explicit `if` with a failure branch), including for arithmetic assertions. Bash 3.2 can
+continue after a failed bare `[[ ... ]]` or `(( ... ))` despite `set -e`. Source `test/assert.sh`
+for `assertion_failed` and `assert_no_match`. Use `assert_no_match grep -q ...` or
+`assert_no_match rg -q ...` instead of bare `! grep` or `! rg`: a match and a search error both fail
+that assertion.
 
 #### Cloud environment setup script
 

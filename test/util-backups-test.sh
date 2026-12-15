@@ -4,6 +4,8 @@ set -euo pipefail
 shopt -s nullglob
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 test_root=$(mktemp -d)
 trap 'rm -rf "$test_root"' EXIT
 
@@ -19,13 +21,15 @@ printf 'new\n' > "$test_root/source/SKILL.md"
 source "$repo_root/setup/util.sh"
 install_symlink "$test_root/source" "$HOME/.agents/skills/example"
 
-[[ -L "$HOME/.agents/skills/example" ]]
+[[ -L "$HOME/.agents/skills/example" ]] ||
+  assertion_failed 'the old skill directory was not replaced with a symlink'
 legacy_backups=("$HOME/.agents/skills/example.old."*)
-[[ ${#legacy_backups[@]} -eq 0 ]]
+[[ ${#legacy_backups[@]} -eq 0 ]] || assertion_failed 'a backup was left at the legacy path'
 
 backup_prefix="$DOTS_BACKUP_DIR/${HOME#/}/.agents/skills/example.old."
 backup_path=("$backup_prefix"*)
-[[ ${#backup_path[@]} -eq 1 ]]
-[[ -f "${backup_path[0]}/SKILL.md" ]]
+[[ ${#backup_path[@]} -eq 1 ]] || assertion_failed 'the backup store does not contain exactly one backup'
+[[ -f "${backup_path[0]}/SKILL.md" ]] ||
+  assertion_failed 'the backup store did not preserve the old skill file'
 
 printf 'util-backups-test: ok\n'

@@ -2,6 +2,8 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=test/assert.sh
+source "$repo_root/test/assert.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home"
@@ -34,8 +36,8 @@ run_setup() {
 for platform in Linux FreeBSD; do
   rm -f "$tmp/brew.log"
   run_setup "$platform"
-  [[ ! -e "$tmp/home/.config/ghostty" ]]
-  [[ ! -e "$tmp/brew.log" ]]
+  [[ ! -e "$tmp/home/.config/ghostty" ]] || assertion_failed "Ghostty configured itself on $platform"
+  [[ ! -e "$tmp/brew.log" ]] || assertion_failed "Ghostty called Homebrew on $platform"
 done
 # WSL reports Linux from uname; verify its environment marker changes nothing.
 rm -f "$tmp/brew.log"
@@ -45,13 +47,14 @@ PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" DOTS_REPO="$repo_root" \
     export -f eval_template
     source "$DOTS_REPO/setup/ghostty.sh"
   '
-[[ ! -e "$tmp/home/.config/ghostty" ]]
-[[ ! -e "$tmp/brew.log" ]]
+[[ ! -e "$tmp/home/.config/ghostty" ]] || assertion_failed 'Ghostty configured itself under WSL'
+[[ ! -e "$tmp/brew.log" ]] || assertion_failed 'Ghostty called Homebrew under WSL'
 
 # macOS installs only when the executable is absent and applies the template.
 rm -rf "$tmp/home/.config" "$tmp/brew.log"
 run_setup Darwin
-[[ "$(<"$tmp/brew.log")" == "install --cask ghostty" ]]
+[[ "$(<"$tmp/brew.log")" == "install --cask ghostty" ]] ||
+  assertion_failed 'Ghostty did not install the expected Homebrew cask'
 cmp -s "$repo_root/templates/ghostty/config" "$tmp/home/.config/ghostty/config"
 
 # An existing Ghostty must not be installed again; repeated application is safe.
@@ -64,6 +67,7 @@ PATH="$tmp/installed-bin:$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" DOTS_REPO="$re
     export -f eval_template
     source "$DOTS_REPO/setup/ghostty.sh"
   '
-[[ "$(<"$tmp/brew.log")" == "install --cask ghostty" ]]
+[[ "$(<"$tmp/brew.log")" == "install --cask ghostty" ]] ||
+  assertion_failed 'Ghostty tried to reinstall an existing executable'
 
 printf '%s\n' 'ghostty setup platform tests passed'
