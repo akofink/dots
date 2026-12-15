@@ -359,7 +359,8 @@ PATH="$git_wrapper_dir:$PATH" \
   "$script" --quiet
 
 # Unrelated tracked dirt is preserved while committed history and links sync.
-rm "$notes_repo/.sync-linked"
+# Require this sync to refresh the links, not a marker from an earlier run.
+rm -f "$notes_repo/.sync-linked"
 printf 'uncommitted notes edit\n' >> "$notes_repo/README"
 : > "$git_log"
 set +e

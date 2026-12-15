@@ -39,6 +39,7 @@ is reported on stderr without stopping the pass.
 """
 import argparse
 import collections
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 try:
@@ -46,8 +47,10 @@ try:
 except ImportError:  # Windows uses the standard-library byte-range lock.
     fcntl = None
     import msvcrt
+from functools import partial
 import hashlib
 import json
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import shutil
@@ -69,6 +72,7 @@ TMUX = os.environ.get("TMUX_BIN", "tmux")
 HC = os.environ.get("HC_BIN", "hc")
 SYNCDOTS = os.environ.get("SYNCDOTS_BIN", "syncdots")
 DEFAULT_IDLE_HOURS = 0.5
+INSPECTION_WORKERS = 4
 HARD_STOP_SLACK = float(os.environ.get("NOTES_TASK_HARD_STOP_SLACK", "60"))
 GIT_TIMEOUT = float(os.environ.get("NOTES_TASK_GIT_TIMEOUT", "120"))
 SYNC_TIMEOUT = float(os.environ.get("NOTES_TASK_SYNC_TIMEOUT", "900"))
@@ -323,6 +327,10 @@ def akagent_json(*args, deadline=None):
     try:
         result = subprocess.run([AKAGENT, *args, "--format", "json"], text=True, capture_output=True,
                                 timeout=ownership_timeout(deadline, 60))
+    except subprocess.TimeoutExpired:
+        if deadline is not None:
+            raise SystemExit("notes-task: ownership check exceeded its time budget; keeping the checkout")
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
@@ -359,7 +367,8 @@ def never_begun(task, detail):
     Needs a successful inspection that carries no executions; an unreadable or
     unexpected record is treated as owned.
     """
-    return task.get("status") == "created" and detail is not None and not detail.get("executions")
+    return (task.get("status") == "created" and detail is not None
+            and detail.get("task", {}).get("status") == "created" and detail.get("executions", []) == [])
 
 
 class Ownership:
@@ -373,6 +382,25 @@ class Ownership:
         self.paths, self.branches, self.panes = paths, branches, panes
         self.unbegun_paths, self.unbegun_branches = unbegun_paths, unbegun_branches
         self.taken = time.monotonic()
+
+
+def inspect_live_tasks(tasks, deadline):
+    """Overlap read-only CLI calls without queuing the entire registry or resetting the deadline."""
+    def inspect(task):
+        detail = akagent_json("task", "inspect", task["id"], deadline=deadline)
+        if detail is None:
+            raise SystemExit(f"notes-task: inspection of live task {task['id']} unavailable; refusing to proceed")
+        record = detail.get("task") if isinstance(detail, dict) else None
+        if not isinstance(record, dict) or record.get("id") != task["id"]:
+            raise SystemExit(f"notes-task: unexpected inspection for live task {task['id']}; refusing to proceed")
+        return task, detail
+
+    # Only the caller assembles claims. Any failure aborts the whole snapshot.
+    with ThreadPoolExecutor(max_workers=INSPECTION_WORKERS) as pool:
+        # A small lookahead keeps readers busy when individual calls vary in latency.
+        window = INSPECTION_WORKERS * 4
+        for start in range(0, len(tasks), window):
+            yield from pool.map(inspect, tasks[start:start + window])
 
 
 def live_claims(*, unbegun=None, deadline=None):
@@ -390,6 +418,7 @@ def live_claims(*, unbegun=None, deadline=None):
     tasks = listing.get("tasks") if isinstance(listing, dict) else None
     if not isinstance(tasks, list):
         raise SystemExit("notes-task: akagent task list has no tasks array; refusing to proceed without ownership data")
+    live = []
     for task in tasks:
         if not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]:
             raise SystemExit("notes-task: akagent task list has a malformed record; refusing to proceed without ownership data")
@@ -397,16 +426,15 @@ def live_claims(*, unbegun=None, deadline=None):
         # disposition; an unknown status or a deferred disposition keeps the task live.
         if task.get("status") in TERMINAL_STATUS and task.get("disposition") == TERMINAL_DISPOSITION:
             continue
-        detail = akagent_json("task", "inspect", task["id"], deadline=deadline)
-        if detail is None:
-            raise SystemExit(f"notes-task: inspection of live task {task['id']} unavailable; refusing to proceed")
+        live.append(task)
+    for task, detail in inspect_live_tasks(live, deadline):
         if never_begun(task, detail):
             claim_paths = claim_branches = unbegun if unbegun is not None else set()
         else:
             claim_paths, claim_branches = paths, branches
         claim_paths.add(str(ROOT / task["id"]))
         claim_branches.add(f"docs/{task['id']}")
-        resources = detail.get("resources") or []
+        resources = detail.get("resources", [])
         if not isinstance(resources, list) or not all(isinstance(r, dict) for r in resources):
             raise SystemExit(f"notes-task: live task {task['id']} has malformed resources; refusing to proceed")
         for resource in resources:
@@ -1132,43 +1160,73 @@ def cmd_park(args):
             release_publisher_lock(descriptor)
 
 
+def preview_checkout(candidate, *, repo, deadline, owned, cutoff):
+    """Read-only worker. Use the parent's clone, ownership snapshot and absolute deadline."""
+    global NOTES, PRUNE_DEADLINE
+    NOTES, PRUNE_DEADLINE = repo, deadline
+    if over_budget():
+        return candidate, "prune time budget exhausted", None
+    try:
+        reason = removal_hold(candidate, cutoff, owned=owned)
+        if not reason:
+            archive_plan(candidate.path)
+        return candidate, reason, None
+    except (SystemExit, OSError) as error:
+        return candidate, None, str(error)
+
+
+def prune_checkouts(candidates, owned, cutoff, dry_run):
+    if dry_run and candidates:
+        # Socket probes temporarily change cwd, so isolate previews in processes, not threads.
+        # Keep output in Git's order. A hard stop tears down the pool with the context.
+        preview = partial(preview_checkout, repo=NOTES, deadline=PRUNE_DEADLINE, owned=owned, cutoff=cutoff)
+        with get_context("spawn").Pool(min(6, len(candidates))) as pool:
+            yield from pool.imap(preview, candidates)
+        return
+
+    # Mutations stay serial, with fresh checks around the evidence archive.
+    for candidate in candidates:
+        if over_budget():
+            yield candidate, "prune time budget exhausted", None
+            continue
+        reason = removal_hold(candidate, cutoff, owned=owned)
+        if reason:
+            yield candidate, reason, None
+            continue
+        try:
+            remove_checkout(candidate, cutoff)
+            yield candidate, None, None
+        except (SystemExit, OSError) as error:
+            yield candidate, None, str(error)
+
+
 def prune_repo(args, owned, cutoff, stats):
     """Prune one notes clone (the global NOTES); returns True when an item could not be handled."""
     verb = "would retire" if args.dry_run else "retire"
     failed = False
     if not args.dry_run:
         git("fetch", "--quiet", "origin")
+    candidates = []
     for entry in worktrees():
         path = Path(entry["worktree"]).resolve()
         branch = entry.get("branch", "").removeprefix("refs/heads/")
-        if over_budget():
-            stats["budget"] = True
-            if path.parent == ROOT and branch.startswith("docs/"):
-                stats["worktrees_seen"] += 1
-                stats["kept"]["prune time budget exhausted"] += 1
-            continue
-        if path.parent != ROOT or not branch.startswith("docs/"):
-            continue
+        if path.parent == ROOT and branch.startswith("docs/"):
+            candidates.append(RemovalCandidate("prune", path, branch, entry.get("HEAD", "")))
+    for candidate, reason, error in prune_checkouts(candidates, owned, cutoff, args.dry_run):
         stats["worktrees_seen"] += 1
-        candidate = RemovalCandidate("prune", path, branch, entry.get("HEAD", ""))
-        reason = removal_hold(candidate, cutoff, owned=owned)
         if reason:
             stats["kept"][reason] += 1
+            if reason == "prune time budget exhausted":
+                stats["budget"] = True
             if args.verbose:
-                print(f"keep {path.name}: {reason}")
-            continue
-        try:
-            if args.dry_run:
-                archive_plan(path)
-            else:
-                remove_checkout(candidate, cutoff)
-            print(f"{verb} worktree {path.name} ({branch})")
-        except (SystemExit, OSError) as error:
-            print(f"keep {path.name}: {error}", file=sys.stderr)
+                print(f"keep {candidate.path.name}: {reason}")
+        elif error is not None:
+            print(f"keep {candidate.path.name}: {error}", file=sys.stderr)
             stats["failed"] += 1
             failed = True
-            continue
-        stats["worktrees"] += 1
+        else:
+            print(f"{verb} worktree {candidate.path.name} ({candidate.branch})")
+            stats["worktrees"] += 1
     return failed
 
 

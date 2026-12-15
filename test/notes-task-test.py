@@ -451,6 +451,39 @@ else:
         self.assertFalse(marker.exists())
         self.assertTrue((self.wt_root / "real-sync-preserve").is_dir())
 
+    def test_notes_sync_refreshes_scoped_guidance_while_retiring_only_unclaimed_work(self):
+        # Exercise the real sync -> prune -> render path against disposable repositories.
+        idle = self.publish_aged("idle", 45)
+        held = self.publish_aged("held", 45)
+        self.tasks.write_text(json.dumps({"tasks": [
+            {"id": "owner", "status": "waiting", "resources": [
+                {"repository": "notes", "branch": "docs/held", "worktree_path": str(held)}]}]}))
+        agents = self.notes / "agents"
+        agents.mkdir()
+        (agents / "global-work.md").write_text("Work guidance\n")
+        (agents / "directions.md").write_text(
+            "# Directions\n\n## d-abc123\n\n- scope: work\n- text: Read this.\n\n"
+            "## d-def456\n\n- scope: personal\n- text: Other scope.\n")
+        self.git(self.notes, "add", "agents")
+        self.git(self.notes, "commit", "-qm", "Update guidance")
+        self.git(self.notes, "push", "--quiet")
+        home = self.root / "home"
+        home.mkdir()
+        env = {**self.env, "DOTS_REPO": str(TOOL.parents[1]), "HOME": str(home), "MACHINE_CLASS": "work",
+               "DOTS_SYNC_NOTES_ONLY": "1", "DOTS_SYNC_GUIDANCE_MARKER": "1", "NOTES_TASK_ENABLE_PRUNE": "1"}
+        result = subprocess.run([str(TOOL.parent / "dots-sync.sh"), "--quiet"], env=env,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("prune incomplete", result.stderr)
+        self.assertTrue(held.is_dir())
+        self.assertFalse(idle.exists())
+        self.assertEqual(len(list((self.wt_root / ".notes-task-retired").glob("*/idle"))), 1)
+        rendered = (home / ".config/dots/agents/global-work.md").read_text()
+        self.assertIn("Read this.", rendered)
+        self.assertNotIn("Other scope.", rendered)
+        marker = self.root / "state/dots-sync/guidance-changed"
+        self.assertEqual(marker.read_text().strip(), "commit=" + self.git(self.notes, "rev-parse", "HEAD"))
+
     def test_prune_without_opt_in_preserves_eligible_worktree_branch_and_evidence(self):
         path = self.open_and_commit("held")
         self.tool("publish", "held")
@@ -800,24 +833,27 @@ else:
         path = self.open_and_commit("t1")
         self.tool("publish", "t1")
         self.tool("prune")
-        self.assertTrue(path.exists(), "the default idle window is 2 hours")
+        self.assertTrue(path.exists(), "the default idle window protects a fresh checkout")
         self.tool("prune", "--idle-hours", "0")
         self.assertFalse(path.exists())
 
-    def test_recent_hold_defaults_to_thirty_minutes_and_accepts_override(self):
-        import time
+    def publish_aged(self, name, minutes):
         from unittest.mock import patch
 
+        stamp = int(time.time() - minutes * 60)
+        date = f"{stamp} +0000"
+        with patch.dict(self.env, {"GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date}):
+            path = self.open_and_commit(name)
+        self.tool("publish", name)
+        head = Path(self.git(path, "rev-parse", "--absolute-git-dir")) / "HEAD"
+        for signal in (head, *path.rglob("*"), path):
+            os.utime(signal, (stamp, stamp), follow_symlinks=False)
+        return path
+
+    def test_recent_hold_defaults_to_thirty_minutes_and_accepts_override(self):
         now = time.time()
-        for name, minutes in (("newer", 15), ("older", 45)):
-            stamp = int(now - minutes * 60)
-            date = f"{stamp} +0000"
-            with patch.dict(self.env, {"GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date}):
-                path = self.open_and_commit(name)
-            self.tool("publish", name)
-            head = Path(self.git(path, "rev-parse", "--absolute-git-dir")) / "HEAD"
-            for signal in (head, *path.rglob("*"), path):
-                os.utime(signal, (stamp, stamp), follow_symlinks=False)
+        self.publish_aged("newer", 15)
+        self.publish_aged("older", 45)
 
         inventory = json.loads(self.tool("inventory").stdout)
         holds = {item["task_id"]: item["holds"] for item in inventory["items"]}
@@ -974,6 +1010,29 @@ else:
         self.assertEqual(self.git(path, "show", ":README.md"), "staged only")
         self.assertEqual((path / "README.md").read_text(), "working only")
         self.assertEqual(self.git(path, "rev-parse", "HEAD"), tip)
+
+    def test_preview_keeps_live_owners_and_reports_archive_failures_without_moving_anything(self):
+        held = self.open_and_commit("held")
+        self.tool("publish", "held")
+        large = self.open_and_commit("large")
+        self.tool("publish", "large")
+        idle = self.open_and_commit("idle")
+        self.tool("publish", "idle")
+        self.begin_state("held", status="waiting")
+        (large / "tmp").mkdir()
+        (large / "tmp" / "evidence").write_text("too large")
+        self.env["NOTES_TASK_ARCHIVE_MAX_BYTES"] = "1"
+        before = self.git_metadata()
+        result = self.tool("prune", "--dry-run", "--idle-hours", "0", "--verbose", ok=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("keep held: owned by a live task", result.stdout)
+        self.assertIn("would retire worktree idle", result.stdout)
+        self.assertIn("1 failed", result.stdout)
+        self.assertIn("keep large:", result.stderr)
+        self.assertIn("archive cap", result.stderr)
+        self.assertTrue(all(path.is_dir() for path in (held, large, idle)))
+        self.assertEqual(self.git_metadata(), before)
+        self.assertFalse((self.wt_root / ".notes-task-retired").exists())
 
     def test_prune_dry_run_changes_nothing(self):
         path = self.open_and_commit("t1")
@@ -1463,6 +1522,63 @@ os.execv({real!r}, [{real!r}, *args])
         self.park("nb6")
         self.assertFalse(path.exists())
 
+    def test_live_inspections_share_a_bounded_deadline(self):
+        import threading
+        from unittest.mock import patch
+
+        module = self.load_module()
+        tasks = [{"id": f"task-{i}", "status": "waiting"} for i in range(12)]
+        # Require overlap without benchmarking the speed of the machine running the tests.
+        barrier = threading.Barrier(4, timeout=3)
+        workers = set()
+        inspected = []
+        lock = threading.Lock()
+        end = time.monotonic() + 5
+
+        def read(*args, deadline):
+            self.assertEqual(deadline, end)
+            if args == ("task", "list", "--all"):
+                return {"tasks": tasks + [{"id": "done", "status": "finished", "disposition": "terminal"}]}
+            self.assertEqual(args[:2], ("task", "inspect"))
+            with lock:
+                workers.add(threading.get_ident())
+                inspected.append(args[2])
+            barrier.wait()
+            return {"task": {"id": args[2]}, "resources": [
+                {"repository": "notes", "branch": "docs/alias-" + args[2]}]}
+
+        with patch.object(module, "akagent_json", read):
+            _, branches = module.live_claims(deadline=end)
+        self.assertCountEqual(inspected, [t["id"] for t in tasks])
+        self.assertEqual(len(workers), 4)
+        self.assertEqual(branches, {prefix + t["id"] for t in tasks for prefix in ("docs/", "docs/alias-")})
+
+    def test_partial_or_mismatched_inspections_never_release_a_checkout(self):
+        from unittest.mock import patch
+
+        module = self.load_module()
+        tasks = [{"id": str(i), "status": "active"} for i in range(9)]
+
+        def read(*args, deadline):
+            if args[:2] == ("task", "list"):
+                return {"tasks": tasks}
+            if args[2] == "8":
+                return bad
+            return {"task": {"id": args[2]}}
+
+        for bad in (None, {}, {"task": {"id": "other"}}, {"task": {"id": "8"}, "resources": {}}):
+            with self.subTest(bad=bad), patch.object(module, "akagent_json", read), \
+                    patch.object(module, "pane_paths") as panes:
+                with self.assertRaisesRegex(SystemExit, "live task 8"):
+                    module.strict_ownership()
+                panes.assert_not_called()
+
+    def test_created_task_that_started_during_inspection_stays_owned(self):
+        module = self.load_module()
+        task = {"id": "changed", "status": "created"}
+        self.assertFalse(module.never_begun(task, {"task": {**task, "status": "active"}}))
+        self.assertFalse(module.never_begun(task, {"task": task, "executions": {}}))
+
     def test_prune_aborts_without_deleting_when_ownership_data_is_incomplete(self):
         path = self.open_and_commit("blind")
         self.tool("publish", "blind")
@@ -1856,6 +1972,10 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         result = self.tool("prune", "--idle-hours", "0", ok=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("prune time budget exhausted", result.stdout)
+        preview = self.tool("prune", "--dry-run", "--idle-hours", "0", ok=False)
+        self.assertNotEqual(preview.returncode, 0)
+        self.assertIn("prune time budget exhausted", preview.stdout)
+        self.assertNotIn("would retire worktree slow", preview.stdout)
         self.assertTrue(path.exists())
         self.assertIn("docs/slow", self.branches())
 
