@@ -1872,10 +1872,7 @@ def finish_reclaim(path, tip):
     if path.resolve() != path:
         raise Hold("unexpected layout")
     require_no_mounts(path.parent)
-    record = read_manifest(path, tip)
-    if record is None:
-        raise Hold("nothing records that its deletion was verified")
-    holding = path.parent / record["holding"]
+    holding = path.parent / read_manifest(path, tip)["holding"]
     remove_empty_tree(holding)
     if os.path.lexists(holding) or path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
         raise OSError("a file appeared or changed during deletion and is kept; `open` restores the rest")

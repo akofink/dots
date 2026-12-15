@@ -2416,6 +2416,35 @@ scope["write_manifest"] = tagged
         copies = (self.notes / "tmp" / "whole-tree").glob("*/tmp/shot.txt")
         self.assertEqual([file.read_text() for file in copies], ["report\n", "report\n"])
 
+    def test_open_rebuilds_a_checkout_whose_folder_a_deletion_removed(self):
+        # Built by hand so it runs on every platform: only Linux deletes, but any machine may carry its result.
+        path = self.retire("folder-gone")
+        module = self.load_module()
+        module.NOTES, module.ROOT = self.notes, self.wt_root
+        staged = self.wt_root / ".notes-task-retired" / ".reclaim" / path.parent.name / path.name
+        staged.parent.mkdir(parents=True)
+        self.git(self.notes, "worktree", "move", str(path), str(staged))
+        module.write_manifest(staged, self.git(staged, "rev-parse", "HEAD"), module.stat_signature(staged))
+        shutil.rmtree(staged)
+        opened = Path(self.tool("open", "folder-gone", enable_prune=False).stdout.strip())
+        self.assertEqual((opened / "folder-gone.md").read_text(), "report\n")
+        self.assertEqual(self.git(opened, "status", "--porcelain"), "")
+
+    @linux_only
+    def test_reclaim_keeps_a_checkout_whose_git_state_changed_during_deletion(self):
+        path = self.retire("draft-late")
+        self.age(path, 8)
+        admin = Path(self.git(path, "rev-parse", "--absolute-git-dir"))
+        late = f"""
+unlink = scope["unlink_unchanged"]
+def late_merge(*args):
+    unlink(*args)
+    pathlib.Path({str(admin / "MERGE_HEAD")!r}).write_text("0" * 40 + "\\n")
+scope["unlink_unchanged"] = late_merge
+"""
+        self.assertIn("operation in progress", self.killed_reclaim(path, late, "--verbose").stdout)
+        self.assertIn(".reclaim", self.registered())
+
     @linux_only
     def test_open_never_replaces_a_folder_that_arrived_while_it_made_one(self):
         path = self.retire("arrival-folder")
