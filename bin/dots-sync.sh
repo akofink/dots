@@ -367,6 +367,19 @@ run_captured() {
   return "$status"
 }
 
+# notes-task open, publish and prune fetch in the notes clones, and publish fast-forwards main.
+# Git keeps one FETCH_HEAD and one origin/main per clone, so either one during a notes pull fails
+# the pull. The notes pull and push therefore hold the lock notes-task takes for those, through the
+# notes-task beside this script (a DOTS_REPO copy may predate with-fetch-lock). Without python3
+# notes-task cannot run, so there is nothing to wait for.
+notes_fetch_lock=()
+if command -v python3 >/dev/null 2>&1; then
+  notes_task_tool=$(python3 -c 'import os, sys; print(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), "notes-task.py"))' "${BASH_SOURCE[0]}")
+  if [[ -f "$notes_task_tool" ]]; then
+    notes_fetch_lock=(python3 "$notes_task_tool" with-fetch-lock --wait "$lock_wait_seconds" --phase syncdots --)
+  fi
+fi
+
 # Notes publishes task branches by rebase and fast-forward, so main stays linear
 # and task branches stay ancestors of main. Notes pulls with rebase too; an
 # in-progress notes rebase is aborted on failure so publication can be retried.
@@ -378,7 +391,9 @@ sync_repo() {
   local status
   local dirty_paths
   local pull_args=(pull --rebase)
+  local locked=()
   [[ $mode == merge ]] && pull_args=(pull --no-rebase --no-edit)
+  [[ $label == notes ]] && locked=("${notes_fetch_lock[@]}")
 
   [[ -d "$repo/.git" ]] || return 0
 
@@ -398,7 +413,7 @@ sync_repo() {
     # syncdots is normally invoked through a symlink in ~/.local/bin.
     helper=$(python3 -c 'import os, sys; print(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), "dots-sync-dirty.py"))' "${BASH_SOURCE[0]}") || return 1
     phase_begin "${label}_dirty_sync"
-    run_captured python3 "$helper" "$repo" "$notes_repo/tmp/dots-sync" "$mode"
+    run_captured "${locked[@]}" python3 "$helper" "$repo" "$notes_repo/tmp/dots-sync" "$mode"
     status=$?
     if (( status != 0 )); then phase_end failed; else phase_end ok; fi
     return "$status"
@@ -406,7 +421,7 @@ sync_repo() {
 
   progress "Syncing $repo"
   phase_begin "${label}_pull"
-  run_captured "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
+  run_captured "${locked[@]}" "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
   status=$?
   if (( status != 0 )); then
     phase_end failed
@@ -438,7 +453,7 @@ sync_repo() {
     phase_end skipped
     return 0
   fi
-  run_captured "${net_timeout[@]}" git -C "$repo" push
+  run_captured "${locked[@]}" "${net_timeout[@]}" git -C "$repo" push
   status=$?
   if (( status != 0 )); then
     phase_end failed
