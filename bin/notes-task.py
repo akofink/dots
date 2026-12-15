@@ -645,6 +645,8 @@ def cmd_open(args):
         except Hold as hold:
             raise SystemExit(f"notes-task: preserving {saved}: {hold}")
         if interrupted:
+            if "locked" in entry:
+                raise SystemExit(f"notes-task: {saved} is locked; preserving it")
             restore_deleted(saved, entry["HEAD"])  # before the move: a killed restore is retried, not handed out
             if any(not os.path.lexists(saved / rel) for rel in tracked_entries(saved)):
                 raise SystemExit(f"notes-task: {saved} is missing files with no matching deletion record; preserving it")
@@ -1415,8 +1417,9 @@ def require_no_mounts(path):
     bound, folders = ROOT / RETIRED_DIR, [path, *path.parents]
     folders = folders[:folders.index(bound) + 1] if bound in folders else folders
     if not sys.platform.startswith("linux"):  # no bind mounts there: another device marks a mount
-        device = path.lstat().st_dev
-        if any(os.path.ismount(folder) for folder in folders) or any(
+        below = path.is_dir() and not path.is_symlink()
+        device = path.lstat().st_dev if below else None
+        if any(os.path.ismount(folder) for folder in folders) or below and any(
                 Path(directory, name).lstat().st_dev != device
                 for directory, dirs, _ in os.walk(path, onerror=raise_walk_error) for name in dirs):
             raise Hold("something is mounted in or above it")
@@ -1714,15 +1717,18 @@ HOLDING_PREFIX = ".removing-"
 
 
 def rename_no_replace(source, target):
-    """rename(2) that fails instead of discarding whatever already has the target name."""
-    if not sys.platform.startswith("linux"):
-        if os.path.lexists(target):  # nothing is deleted here, so the gap before the rename is not a loss
-            raise FileExistsError(errno.EEXIST, "exists", str(target))
-        os.rename(source, target)
-        return
+    """rename(2) that fails instead of discarding whatever already has the target name.
+
+    Linux has renameat2(RENAME_NOREPLACE) and macOS renamex_np(RENAME_EXCL); a test-then-rename
+    would lose the attributes of an empty folder that arrives between the two steps.
+    """
     libc = ctypes.CDLL(None, use_errno=True)
-    at_cwd, no_replace = -100, 1
-    if libc.renameat2(at_cwd, os.fsencode(source), at_cwd, os.fsencode(target), no_replace) != 0:
+    at_cwd, no_replace, exclusive = -100, 1, 4
+    if hasattr(libc, "renameat2"):  # found by name: a test may pose as another platform
+        status = libc.renameat2(at_cwd, os.fsencode(source), at_cwd, os.fsencode(target), no_replace)
+    else:
+        status = libc.renamex_np(os.fsencode(source), os.fsencode(target), exclusive)
+    if status != 0:
         raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), str(target))
 
 
@@ -1970,6 +1976,7 @@ def repair_recovery(repos, may_change):
                     entry["locked"] = ""
                 try:
                     require_no_mounts(path.parent)
+                    require_no_mounts(moved_from.parent)
                 except Hold:
                     continue
                 if not (may_change(path, entry) and may_change(moved_from, entry)):
@@ -1986,12 +1993,14 @@ def recovery_folder(folder):
 
 def move_within_recovery(path, destination):
     recovery_folder(destination.parent)
+    require_no_mounts(path.parent)  # a mount at either end would take the checkout, or its Git registration, with it
+    require_no_mounts(destination.parent)
     if os.path.lexists(destination):
         raise Hold("unexpected layout")
     git("worktree", "move", str(path), str(destination))
 
 
-def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
+def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes, relocated=lambda old, new: None):
     """Delete one recovery checkout and return its size, or raise Hold and leave it rebuildable."""
     require_deletion_platform()
     if path.resolve() != path:
@@ -2006,13 +2015,16 @@ def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
             raise Hold("its folder is gone; `open` restores it")
         if dry_run:
             raise Hold("an interrupted deletion is restored by `open` or a real reclaim")
+        returned = ROOT / RETIRED_DIR / path.parent.name / path.name
+        reclaim_owner_hold(returned, entry, owned)  # a claim on the place it returns to holds it as well
+        require_no_mounts(returned.parent)  # before restoring changes anything
         try:
             restore_deleted(path, tip)
         except SystemExit as error:
             raise Hold(str(error))
-        returned = ROOT / RETIRED_DIR / path.parent.name / path.name
         staging = path.parent
         move_within_recovery(path, returned)
+        relocated(path, returned)
         path = returned
         try:
             staging.rmdir()
@@ -2124,6 +2136,18 @@ def reclaim_run(owned, repos, dry_run, verbose):
                 unsized.popleft()
             return total > max_bytes
 
+        moved = {}
+
+        def relocated(old, new):
+            """A restored checkout counts at its returned place, with its whole size, not as the folder it left."""
+            nonlocal total
+            moved[old] = new
+            if old in remaining:
+                remaining.discard(old)
+                remaining.add(new)
+                unsized.append(new)
+                total -= sizes.pop(old, 0)
+
         def recent(path):
             return changed_since(path, time.time() - days * 86400) and \
                 (not over_limits() or changed_since(path, time.time() - 86400))
@@ -2135,7 +2159,7 @@ def reclaim_run(owned, repos, dry_run, verbose):
             repo, entry = registered[path]
             NOTES = repo
             try:
-                size = reclaim_checkout(path, entry, recent, owned, dry_run, size_of)
+                size = reclaim_checkout(path, entry, recent, owned, dry_run, size_of, relocated)
             except Hold as hold:
                 reasons[path] = str(hold)
                 continue
@@ -2143,6 +2167,7 @@ def reclaim_run(owned, repos, dry_run, verbose):
                 print(f"keep retired {path.name}: {error}", file=sys.stderr)
                 reasons[path], failed = "failed", True
                 continue
+            path = moved.get(path, path)
             if path in remaining:
                 remaining.discard(path)
                 total -= sizes.get(path, 0)
