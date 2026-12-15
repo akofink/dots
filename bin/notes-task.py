@@ -307,8 +307,9 @@ def publisher_lock(path=PUBLISH_LOCK, wait=0.0, phase="locked"):
             if path != PUBLISH_LOCK:
                 users = "a notes fetch or sync (open, publish, prune or syncdots)" if path == FETCH_LOCK else \
                     "another checkout operation (prune, park, open or publish)"
-                raise SystemExit(f"notes-task: {users} still held {path.name} after {wait:g}s ({holder}); "
-                                 "nothing was changed, retry when it finishes")
+                # The fetch lock is taken after other steps may have run, so only the retirement lock can promise this.
+                outcome = "retry when it finishes" if path == FETCH_LOCK else "nothing was changed, retry when it finishes"
+                raise SystemExit(f"notes-task: {users} still held {path.name} after {wait:g}s ({holder}); {outcome}")
             raise SystemExit(f"notes-task: another notes publication is running ({holder}; waited {wait:g}s); "
                              "preserve state and retry after it finishes")
     HELD_LOCKS[descriptor] = (path, time.time())
