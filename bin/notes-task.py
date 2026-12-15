@@ -40,7 +40,7 @@ under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. It deletes only on Linux; elsew
 recovery checkout stays. A checkout goes only when it is on
 docs/<name> with its tip an ancestor of origin/main, clean, byte-identical to that tip
 (ignored evidence is archived first), unowned, outside panes, not open or mapped by any
-process, with nothing mounted inside and no extended attribute or ACL, and unchanged for
+process, with no mount, FIFO, socket, extended attribute or ACL inside, and unchanged for
 NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
 NOTES_TASK_RECLAIM_MAX_COUNT (50) checkouts or NOTES_TASK_RECLAIM_MAX_BYTES (5 GiB), or
 the disk has less than NOTES_TASK_RECLAIM_MIN_FREE_BYTES (10 GiB) free, one day unchanged
@@ -627,7 +627,7 @@ def cmd_open(args):
         print(path)
         return
     ROOT.mkdir(parents=True, exist_ok=True)
-    repair_recovery([NOTES])
+    repair_recovery([NOTES], lambda folder, entry: folder.name == path.name)
     for entry in worktrees():
         saved = Path(entry["worktree"])
         if saved.name != path.name or entry.get("branch") != f"refs/heads/{branch}":
@@ -639,17 +639,10 @@ def cmd_open(args):
             raise SystemExit(f"notes-task: {saved} leads outside the recovery folder; preserving it")
         if interrupted:
             clear_git_overrides()
-        if interrupted and not saved.is_dir():
             try:
-                finish_reclaim(saved, entry["HEAD"])  # the folder is already gone
-            except (Hold, OSError) as error:
-                raise SystemExit(f"notes-task: preserving {saved}: {error}")
-            break
-        if interrupted:
-            try:
-                restore_pointer(saved)
-            except (Hold, OSError) as error:
-                raise SystemExit(f"notes-task: preserving {saved}: {error}")
+                require_no_mounts(saved.parent)
+            except Hold as hold:
+                raise SystemExit(f"notes-task: preserving {saved}: {hold}")
             restore_deleted(saved, entry["HEAD"])  # before the move: a killed restore is retried, not handed out
             if any(not os.path.lexists(saved / rel) for rel in tracked_entries(saved)):
                 raise SystemExit(f"notes-task: {saved} is missing files with no matching deletion record; preserving it")
@@ -1334,16 +1327,22 @@ def recovery_containers():
 
 def disk_bytes(path, bounded=False):
     """Bytes on disk under `path`; None when `bounded` and the time budget ran out before the walk did."""
-    total = 0
-    for directory, dirs, files in os.walk(path):
-        for name in [*dirs, *files]:
-            if bounded and over_budget():
-                return None
-            try:
-                info = (Path(directory) / name).lstat()
-            except OSError:
-                continue
-            total += getattr(info, "st_blocks", 0) * 512 or info.st_size
+    total, folders = 0, [path]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as entries:  # one at a time: a wide folder is not listed first
+                for entry in entries:
+                    if bounded and over_budget():
+                        return None
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    total += getattr(info, "st_blocks", 0) * 512 or info.st_size
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(entry.path)
+        except OSError:
+            continue
     return total
 
 
@@ -1408,6 +1407,8 @@ def require_deletion_platform():
 
 def require_no_mounts(path):
     """A mounted folder shows another filesystem's files, which are not part of this checkout."""
+    if not sys.platform.startswith("linux"):
+        return  # nothing is removed there
     prefix = str(path) + os.sep
     for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
         point = os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), line.split()[4]))
@@ -1421,7 +1422,6 @@ def require_unused(path):
     /proc hides other users' and non-dumpable processes. The leases below still refuse their
     open and mapped files; one whose directory is inside can lose that emptied folder.
     """
-    require_no_mounts(path)
     prefix = str(path) + os.sep
     for process in Path("/proc").glob("[0-9]*"):
         used = []
@@ -1533,8 +1533,9 @@ def tracked_entries(path, commit="HEAD"):
 def unpreserved_attributes(file):
     """Extended attributes, POSIX ACLs included, that neither Git nor the archive copy restores."""
     try:
-        # The security label is assigned by the system to whatever is rebuilt.
-        return [name for name in os.listxattr(file, follow_symlinks=False) if name != "security.selinux"]
+        # A security label is kept only if it differs from the one a file rebuilt under the root gets.
+        return [name for name in os.listxattr(file, follow_symlinks=False)
+                if name != "security.selinux" or os.getxattr(file, name, follow_symlinks=False) != os.getxattr(ROOT, name)]
     except OSError as error:
         if error.errno == errno.ENOTSUP:
             return []
@@ -1567,14 +1568,13 @@ def rebuildable_contents(path):
             if stat.S_ISLNK(info.st_mode) != (mode == "120000") or \
                     not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)) or blob_id(file) != blob:
                 raise Hold("a tracked file differs from HEAD byte for byte")
+        elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            raise Hold("has a FIFO or socket, which no lease can show to be unused")
         elif rel in expected:
             # The archive keeps the link text, which would point at nothing once the checkout is gone.
             if stat.S_ISLNK(info.st_mode) and os.readlink(file).startswith(str(ROOT) + os.sep):
                 raise Hold("an ignored link points into the worktree root")
-        elif stat.S_ISSOCK(info.st_mode):
-            if socket_may_be_live(file):
-                raise Hold("has a socket that may be live")
-        elif not (stat.S_ISFIFO(info.st_mode) or file.name in OS_CRUFT):
+        elif file.name not in OS_CRUFT:
             raise Hold("has an untracked file")
     # An empty nested repository holds no files of its own.
     if any(".git" in rel.split("/") for rel in expected):
@@ -1582,13 +1582,16 @@ def rebuildable_contents(path):
     return ignored, expected
 
 
-def independent_copy(copy, ignored, expected):
-    """True when `copy` holds the evidence itself, not links that lead back to what is being deleted."""
+def independent_copy(copy, source, ignored, expected):
+    """True when `copy` holds the evidence itself, not links or mounts that lead back to what is being deleted."""
     wanted = {rel: item for rel, item in expected.items() if item[0] not in SKIPPED_KINDS}
     try:
         base = copy.resolve()
         if base == ROOT or ROOT in base.parents or any((base / rel).parent.resolve() != (base / rel).parent
                                                        for rel in wanted):
+            return False
+        # A bind mount is no link: only the object itself tells that the copy is the original.
+        if any(os.path.samestat((base / rel).lstat(), (source / rel).lstat()) for rel in wanted):
             return False
         actual = {}
         for rel in ignored:
@@ -1608,9 +1611,9 @@ def ensure_archived(path, ignored, expected):
     if any(parent.resolve() == bad or bad in parent.resolve().parents for bad in forbidden):
         raise Hold("the evidence archive would sit inside what is being deleted")
     for copy in sorted(parent.iterdir()) if parent.is_dir() else []:
-        if not copy.is_symlink() and copy.is_dir() and independent_copy(copy, ignored, expected):
+        if not copy.is_symlink() and copy.is_dir() and independent_copy(copy, path, ignored, expected):
             return
-    if not independent_copy(archive_ignored(path), ignored, expected):
+    if not independent_copy(archive_ignored(path), path, ignored, expected):
         raise Hold("the evidence archive cannot be verified")
 
 
@@ -1643,7 +1646,7 @@ def verified_manifest(path):
 
 
 def read_manifest(path, tip):
-    """The verified files of the deletion this checkout and tip began, None when none had begun."""
+    """The record of the deletion this checkout and tip began, None when none had begun."""
     manifest = verified_manifest(path)
     if not os.path.lexists(manifest):
         return None
@@ -1651,28 +1654,31 @@ def read_manifest(path, tip):
         if manifest.is_symlink():
             raise ValueError("a link")
         record = json.loads(manifest.read_text())
-        files = record["files"]
         if record["tip"] != tip or (path.exists() and record["folder"] != path.stat().st_ino):
             raise ValueError("another checkout or tip")
-        for rel in files:
+        holding = record["holding"]
+        if Path(holding).name != holding or not holding.startswith(HOLDING_PREFIX):
+            raise ValueError("a holding folder elsewhere")
+        for rel in record["files"]:
             parts = rel.split("/")
             if parts[0] in ("", ".git") or ".." in parts:
                 raise ValueError("a path outside the checkout")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise Hold("its deletion record does not match it")
-    return files
+    return record
 
 
-def write_manifest(path, tip, signature):
-    """Appear complete or not at all, and never replace or follow what already has the name."""
+def write_record(path, record, install):
+    """Appear complete or not at all."""
     with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".verified-", delete=False) as handle:
-        json.dump({"tip": tip, "folder": path.stat().st_ino, "files": signature}, handle)
+        json.dump(record, handle)
         handle.flush()
         os.fsync(handle.fileno())
     try:
-        os.link(handle.name, verified_manifest(path))
+        install(handle.name, verified_manifest(path))
     finally:
-        os.unlink(handle.name)
+        if os.path.lexists(handle.name):
+            os.unlink(handle.name)
     descriptor = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(descriptor)
@@ -1680,20 +1686,19 @@ def write_manifest(path, tip, signature):
         os.close(descriptor)
 
 
+def write_manifest(path, tip, signature):
+    """Never replace or follow what already has the name."""
+    write_record(path, {"tip": tip, "folder": path.stat().st_ino, "files": signature,
+                        "holding": HOLDING_PREFIX + os.urandom(8).hex()}, os.link)
+
+
 def linked_parent(path, rel):
     parts = rel.split("/")[:-1]
     return any((path / "/".join(parts[:end])).is_symlink() for end in range(1, len(parts) + 1))
 
 
-# Files being removed wait in `.removing-*` folders beside the staged checkout, at their own relative paths.
+# Files being removed wait in the recorded `.removing-*` folder beside the staged checkout, at their relative paths.
 HOLDING_PREFIX = ".removing-"
-
-
-def holding_folders(path):
-    if not path.parent.is_dir():
-        return []
-    return [folder for folder in path.parent.iterdir()
-            if folder.name.startswith(HOLDING_PREFIX) and not folder.is_symlink() and folder.is_dir()]
 
 
 def rename_no_replace(source, target):
@@ -1716,6 +1721,8 @@ def put_back(held, file):
 
 
 def remove_empty_tree(folder):
+    if folder.is_symlink():
+        return
     for directory, _, _ in os.walk(folder, topdown=False):
         try:
             os.rmdir(directory)
@@ -1723,17 +1730,35 @@ def remove_empty_tree(folder):
             pass  # something is still in it
 
 
-def return_quarantined(path):
+def return_quarantined(path, holding):
     """Undo the renames of a run that stopped before removing what it had set aside."""
-    for folder in holding_folders(path):
-        for held in list(tree_files(folder)):
-            rel = held.relative_to(folder).as_posix()
+    if not os.path.lexists(holding):
+        return
+    if not holding.is_symlink() and holding.is_dir():
+        for held in list(tree_files(holding)):
+            rel = held.relative_to(holding).as_posix()
             if not linked_parent(path, rel):
                 (path / rel).parent.mkdir(parents=True, exist_ok=True)
                 put_back(held, path / rel)
-        remove_empty_tree(folder)
-    if left := holding_folders(path):
-        raise Hold(f"a file set aside during deletion cannot be put back; it is in {left[0]}")
+        remove_empty_tree(holding)
+    if os.path.lexists(holding):
+        raise Hold(f"a file set aside during deletion cannot be put back; it is in {holding}")
+
+
+def recover_staged(path, tip):
+    """Return what a stopped run set aside, then the pointer; give the deletion record, if there is one."""
+    record = read_manifest(path, tip)
+    if record is not None:
+        return_quarantined(path, path.parent / record["holding"])  # it may hold the pointer itself
+    restore_pointer(path)
+    return record
+
+
+def recreate_folder(path, record):
+    """Make a removed checkout's folder again. The record learns the new folder before it takes the name."""
+    folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=".recreating-"))
+    write_record(path, {**record, "folder": folder.stat().st_ino}, os.replace)
+    os.rename(folder, path)
 
 
 def restore_deleted(path, tip):
@@ -1742,12 +1767,17 @@ def restore_deleted(path, tip):
     Each file appears complete or not at all, and an existing one is never replaced.
     """
     try:
-        recorded = read_manifest(path, tip)
-        if recorded is None:
-            return
-        return_quarantined(path)
+        if not path.is_dir():
+            record = read_manifest(path, tip)
+            if record is None:
+                raise Hold("nothing records that its deletion was verified")
+            recreate_folder(path, record)
+        record = recover_staged(path, tip)
     except (Hold, OSError) as error:
         raise SystemExit(f"notes-task: preserving {path}: {error}")
+    if record is None:
+        return
+    recorded = record["files"]
     tracked = tracked_entries(path, tip)
     missing = [rel for rel in recorded if rel in tracked and not os.path.lexists(path / rel)]
     for rel in missing:
@@ -1774,14 +1804,26 @@ def restore_deleted(path, tip):
     verified_manifest(path).unlink()
 
 
+def publish_pointer(path, content):
+    """Give `path` a complete `.git` pointer or none, never replacing one that is there."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".pointer-", delete=False) as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        os.chmod(handle.name, 0o644)
+        os.link(handle.name, path / ".git")
+    finally:
+        os.unlink(handle.name)
+
+
 def restore_pointer(path):
     """Give a staged checkout its `.git` pointer back when a stopped removal left the folder without it."""
     if path.is_dir() and not os.path.lexists(path / ".git"):
-        with open(path / ".git", "x") as pointer:
-            pointer.write(f"gitdir: {registered_admin(path)}\n")
+        publish_pointer(path, os.fsencode(f"gitdir: {registered_admin(path)}\n"))
 
 
-def remove_emptied_folder(path):
+def remove_emptied_folder(path, admin, holding):
     """Remove the folders of a checkout with no file left. The pointer goes last and comes back if it cannot."""
     for directory, _, _ in os.walk(path, topdown=False, onerror=raise_walk_error):
         if unpreserved_attributes(directory):
@@ -1789,14 +1831,19 @@ def remove_emptied_folder(path):
         if Path(directory) != path:
             os.rmdir(directory)  # refuses anything that still holds a file, a new .DS_Store included
     pointer = path / ".git"
+    signature = entry_signature(pointer.lstat())
     content = pointer.read_bytes()
-    pointer.unlink()
+    if Path(os.path.normpath(path / os.fsdecode(content).removeprefix("gitdir:").strip())) != admin:
+        raise Hold("its Git pointer names something else")
     try:
+        unlink_unchanged(pointer, signature, holding / ".git")
         os.rmdir(path)
     except OSError:
-        with open(pointer, "xb") as handle:
-            handle.write(content)
+        if not os.path.lexists(pointer):
+            publish_pointer(path, content)
         raise
+    finally:
+        remove_empty_tree(holding)
 
 
 def finish_reclaim(path, tip):
@@ -1807,16 +1854,20 @@ def finish_reclaim(path, tip):
     require_deletion_platform()
     if path.resolve() != path:
         raise Hold("unexpected layout")
-    if read_manifest(path, tip) is None:
+    require_no_mounts(path.parent)
+    record = read_manifest(path, tip)
+    if record is None:
         raise Hold("nothing records that its deletion was verified")
-    if holding_folders(path) or path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
+    holding = path.parent / record["holding"]
+    remove_empty_tree(holding)
+    if os.path.lexists(holding) or path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
         raise OSError("a file appeared or changed during deletion and is kept; `open` restores the rest")
     admin = registered_admin(path)
     require_quiet_admin(admin, tip)
     pin_checkout_state(admin, path.name, tip)
     if path.is_dir():
         restore_pointer(path)
-        remove_emptied_folder(path)
+        remove_emptied_folder(path, admin, holding)
     git("worktree", "remove", str(path))  # the folder is gone, so this only drops the registration
     verified_manifest(path).unlink(missing_ok=True)
     for folder in (path.parent, ROOT / RETIRED_DIR / path.parent.name):
@@ -1840,7 +1891,7 @@ def unlink_unchanged(file, signature, held):
     with lease as descriptor:
         if descriptor is not None and entry_signature(os.fstat(descriptor)) != signature:
             return
-        held.parent.mkdir(parents=True, exist_ok=True)
+        held.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             rename_no_replace(file, held)
         except FileExistsError:
@@ -1849,6 +1900,8 @@ def unlink_unchanged(file, signature, held):
             moved = entry_signature(held.lstat())
             if moved[:4] + moved[5:] != signature[:4] + signature[5:]:  # renaming changes ctime
                 raise Hold("a file was replaced during deletion")
+            if unpreserved_attributes(held):  # written by name since the check; no name leads here now
+                raise Hold("has extended attributes that nothing would restore")
             if descriptor is not None and fcntl.fcntl(descriptor, F_GETLEASE) != fcntl.F_WRLCK:
                 raise Hold("a process opened a file during deletion")
             held.unlink()
@@ -1861,7 +1914,10 @@ def unlink_unchanged(file, signature, held):
 def delete_checkout(path, verified, tip):
     """Unlink only what was verified and is still unchanged, then drop the registration."""
     tracked = tracked_entries(path, tip)
-    holding = Path(tempfile.mkdtemp(dir=path.parent, prefix=HOLDING_PREFIX))
+    holding = path.parent / read_manifest(path, tip)["holding"]
+    holding.mkdir(mode=0o700, exist_ok=True)
+    if holding.is_symlink():
+        raise Hold("unexpected layout")
     try:
         # Tracked files last: a deletion resumed without its .gitignore would take the evidence for untracked work.
         for rel, signature in sorted(verified.items(), key=lambda item: item[0] in tracked):
@@ -1873,10 +1929,11 @@ def delete_checkout(path, verified, tip):
     finish_reclaim(path, tip)
 
 
-def repair_recovery(repos):
+def repair_recovery(repos, may_change):
     """A reclaim killed inside `git worktree move` leaves the folder moved and Git still naming the old path.
 
-    Only reclaim's own moves, into or out of staging, are repaired; any other mismatch stays held.
+    Only reclaim's own moves, into or out of staging, are repaired, and only of a checkout that
+    `may_change(folder, registration)` accepts; any other mismatch stays held.
     """
     admins = {common_dir(repo) / "worktrees": repo for repo in repos if repo.is_dir()}
     for container in recovery_containers():
@@ -1894,6 +1951,11 @@ def repair_recovery(repos):
             retired, staged = (base / path.parent.name / path.name for base in (ROOT / RETIRED_DIR, reclaim_staging()))
             moved_from = {retired: staged, staged: retired}.get(path)
             if moved_from and recorded == moved_from / ".git" and not recorded.exists():
+                entry = {"branch": (admin / "HEAD").read_text().removeprefix("ref:").strip()}
+                if (admin / "locked").exists():
+                    entry["locked"] = ""
+                if not may_change(path, entry):
+                    continue
                 git("worktree", "repair", str(path), cwd=repo)
 
 
@@ -1917,6 +1979,7 @@ def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
     if path.resolve() != path:
         raise Hold("unexpected layout")
     reclaim_owner_hold(path, entry, owned)  # before anything about a checkout someone holds is changed
+    require_no_mounts(path.parent)  # before anything is restored or removed through one
     tip = entry.get("HEAD", "")
     resumed = False
     if path.parent.parent == reclaim_staging():
@@ -1924,15 +1987,11 @@ def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
             if not dry_run:
                 finish_reclaim(path, tip)
             return 0
-        recorded = read_manifest(path, tip)
-        if not dry_run:
-            restore_pointer(path)
-        elif not (path / ".git").is_file():
+        recorded = read_manifest(path, tip) if dry_run else recover_staged(path, tip)
+        if dry_run and not (path / ".git").is_file():
             return 0
         if recorded is not None:  # deletion may have started: what is left is verified again, as it is now
             resumed = True
-            if not dry_run:
-                return_quarantined(path)
         elif dry_run:
             raise Hold("an interrupted run left it unchecked")
         else:
@@ -1999,8 +2058,15 @@ def reclaim_run(owned, repos, dry_run, verbose):
     deletes = not dry_run and sys.platform.startswith("linux")
     verb = "would reclaim" if dry_run else "reclaim"
     try:
+        def free_to_repair(folder, entry):
+            try:
+                reclaim_owner_hold(folder, entry, owned)
+            except Hold:
+                return False
+            return True
+
         if deletes:
-            repair_recovery(repos)
+            repair_recovery(repos, free_to_repair)
         for repo in repos:
             NOTES = repo
             try:
