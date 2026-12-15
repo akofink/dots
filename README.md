@@ -220,11 +220,16 @@ judges it again like any other, unless it is locked, claimed, or has a mount in 
 working folder instead of judging it again. Only `open` can recover a checkout whose folder the stopped
 run had already removed: reclaim keeps it and says so.
 
-Reclaim deletes only on Linux. It needs file leases to keep a file that another process opens during
-removal; macOS has none, so there every recovery checkout stays and retirement frees no disk. Open and
-mapped files are checked through `/proc` and those leases. An ordinary account cannot see every
-process's working directory, so one it cannot see can lose an emptied folder. To preview, then clear a
-backlog down to what changed in the last day, when no agents are publishing:
+Reclaim deletes on Linux and macOS, and keeps every recovery checkout elsewhere. On both, a file that
+another process has open, or opens during removal, is kept. On Linux, `/proc` and file leases check open
+and mapped files. On macOS, `lsof` checks this account's processes, and each file is removed with
+`unlinkat(AT_NODELETEBUSY)`, which the filesystem refuses while any process of any account has the file
+open or mapped. A real run there first proves the filesystem honours that refusal and deletes nothing
+where it does not; a dry run skips that proof. A file opened only to watch for changes, as Spotlight
+does, does not keep its checkout, and nor do the attributes macOS sets itself, such as provenance and
+quarantine. An ordinary account cannot see every process's working directory, so one it cannot see can
+lose an emptied folder. To preview, then clear a backlog down to what changed in the last day, when no
+agents are publishing:
 
 ```sh
 NOTES_TASK_RECLAIM_MAX_BYTES=0 notes-task reclaim --dry-run --verbose
