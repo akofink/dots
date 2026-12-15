@@ -40,7 +40,7 @@ under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. It deletes only on Linux; elsew
 recovery checkout stays. A checkout goes only when it is on
 docs/<name> with its tip an ancestor of origin/main, clean, byte-identical to that tip
 (ignored evidence is archived first), unowned, outside panes, not open or mapped by any
-process, with no mount, FIFO, live socket, extended attribute or ACL inside, and unchanged for
+process, with no mount, FIFO, socket, extended attribute or ACL inside, and unchanged for
 NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
 NOTES_TASK_RECLAIM_MAX_COUNT (50) checkouts or NOTES_TASK_RECLAIM_MAX_BYTES (5 GiB), or
 the disk has less than NOTES_TASK_RECLAIM_MIN_FREE_BYTES (10 GiB) free, one day unchanged
@@ -627,7 +627,8 @@ def cmd_open(args):
         print(path)
         return
     ROOT.mkdir(parents=True, exist_ok=True)
-    repair_recovery([NOTES], lambda folder, entry: folder.name == path.name)
+    repair_recovery([NOTES], lambda folder, entry: folder.name == path.name and "locked" not in entry
+                    and entry["branch"] == f"refs/heads/{branch}")
     for entry in worktrees():
         saved = Path(entry["worktree"])
         if saved.name != path.name or entry.get("branch") != f"refs/heads/{branch}":
@@ -639,10 +640,11 @@ def cmd_open(args):
             raise SystemExit(f"notes-task: {saved} leads outside the recovery folder; preserving it")
         if interrupted:
             clear_git_overrides()
-            try:
-                require_no_mounts(saved.parent)
-            except Hold as hold:
-                raise SystemExit(f"notes-task: preserving {saved}: {hold}")
+        try:
+            require_no_mounts(saved.parent)
+        except Hold as hold:
+            raise SystemExit(f"notes-task: preserving {saved}: {hold}")
+        if interrupted:
             restore_deleted(saved, entry["HEAD"])  # before the move: a killed restore is retried, not handed out
             if any(not os.path.lexists(saved / rel) for rel in tracked_entries(saved)):
                 raise SystemExit(f"notes-task: {saved} is missing files with no matching deletion record; preserving it")
@@ -1406,14 +1408,24 @@ def require_deletion_platform():
 
 
 def require_no_mounts(path):
-    """A mounted folder shows another filesystem's files, which are not part of this checkout."""
-    if not sys.platform.startswith("linux"):
-        return  # nothing is removed there
+    """Refuse a recovery folder that is, holds or sits under a mount: a mount shows files that are not this checkout's.
+
+    Recovery's own folders are checked from `path` up to the recovery root; the filesystem above it is the user's.
+    """
+    bound, folders = ROOT / RETIRED_DIR, [path, *path.parents]
+    folders = folders[:folders.index(bound) + 1] if bound in folders else folders
+    if not sys.platform.startswith("linux"):  # no bind mounts there: another device marks a mount
+        device = path.lstat().st_dev
+        if any(os.path.ismount(folder) for folder in folders) or any(
+                Path(directory, name).lstat().st_dev != device
+                for directory, dirs, _ in os.walk(path, onerror=raise_walk_error) for name in dirs):
+            raise Hold("something is mounted in or above it")
+        return
     prefix = str(path) + os.sep
     for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
         point = os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), line.split()[4]))
-        if point == str(path) or point.startswith(prefix):
-            raise Hold("something is mounted inside it")
+        if point.startswith(prefix) or point in map(str, folders):
+            raise Hold("something is mounted in or above it")
 
 
 def require_unused(path):
@@ -1487,14 +1499,11 @@ def reclaim_owner_hold(path, entry, owned):
         raise Hold("a tmux pane is inside it")
 
 
-def reclaim_hold(path, entry, recent, owned, resumed):
-    """The cheap reasons to keep a recovery checkout.
-
-    A `resumed` deletion already passed the age check, and its deleted files would read as changes.
-    """
+def reclaim_hold(path, entry, recent, owned):
+    """The cheap reasons to keep a recovery checkout."""
     if path.resolve() != path or not path.is_dir() or not (path / ".git").is_file():
         raise Hold("unexpected layout")
-    if not resumed and {item.name for item in path.parent.iterdir()} - OS_CRUFT != {path.name}:
+    if {item.name for item in path.parent.iterdir()} - OS_CRUFT != {path.name}:
         raise Hold("unexpected layout")
     reclaim_owner_hold(path, entry, owned)
     branch = f"docs/{path.name}"
@@ -1503,14 +1512,14 @@ def reclaim_hold(path, entry, recent, owned, resumed):
     tip = entry.get("HEAD", "")
     if git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False) != tip:
         raise Hold("branch tip differs from checkout HEAD")
-    if not resumed and recent(path):
+    if recent(path):
         raise Hold("changed too recently (or too large to scan)")
     if split_index(path):
         raise Hold("split index")
     if hidden_index_entries(path):
         raise Hold("index flags hide working-tree changes")
     require_quiet_admin(admin_dir(path), tip)
-    if not resumed and not clean(path):
+    if not clean(path):
         raise Hold("has uncommitted changes")
     # Exact ancestry: a patch-equivalent commit does not keep this one's content on origin/main.
     if not is_ancestor(tip, "origin/main"):
@@ -1533,9 +1542,7 @@ def tracked_entries(path, commit="HEAD"):
 def unpreserved_attributes(file):
     """Extended attributes, POSIX ACLs included, that neither Git nor the archive copy restores."""
     try:
-        # A security label is kept only if it differs from the one a file rebuilt under the root gets.
-        return [name for name in os.listxattr(file, follow_symlinks=False)
-                if name != "security.selinux" or os.getxattr(file, name, follow_symlinks=False) != os.getxattr(ROOT, name)]
+        return os.listxattr(file, follow_symlinks=False)  # a security label too: policy decides what a rebuilt file gets
     except OSError as error:
         if error.errno == errno.ENOTSUP:
             return []
@@ -1555,9 +1562,10 @@ def rebuildable_contents(path):
                for name in [*dirs, *files])
     if any(unpreserved_attributes(item) for item in [path, *entries]):
         raise Hold("has extended attributes that nothing would restore")
-    # Before the archive plan, which would report a live socket as a failure rather than a reason to keep it.
-    if any(stat.S_ISSOCK(file.lstat().st_mode) and socket_may_be_live(file) for file in tree_files(path)):
-        raise Hold("has a socket that may be live")
+    # Before the archive plan, which would report a socket as a failure rather than a reason to keep it.
+    # A bound socket can refuse connections, and no lease shows a process holding one.
+    if any(stat.S_ISSOCK(file.lstat().st_mode) for file in tree_files(path)):
+        raise Hold("has a socket, which no lease can show to be unused")
     ignored, expected = archive_plan(path)
     for file in tree_files(path):
         rel = file.relative_to(path).as_posix()
@@ -1577,7 +1585,7 @@ def rebuildable_contents(path):
             # The archive keeps the link text, which would point at nothing once the checkout is gone.
             if stat.S_ISLNK(info.st_mode) and os.readlink(file).startswith(str(ROOT) + os.sep):
                 raise Hold("an ignored link points into the worktree root")
-        elif not (stat.S_ISSOCK(info.st_mode) or file.name in OS_CRUFT):
+        elif file.name not in OS_CRUFT:
             raise Hold("has an untracked file")
     # An empty nested repository holds no files of its own.
     if any(".git" in rel.split("/") for rel in expected):
@@ -1593,8 +1601,9 @@ def independent_copy(copy, source, ignored, expected):
         if base == ROOT or ROOT in base.parents or any((base / rel).parent.resolve() != (base / rel).parent
                                                        for rel in wanted):
             return False
-        # A bind mount is no link: only the object itself tells that the copy is the original.
-        if any(os.path.samestat((base / rel).lstat(), (source / rel).lstat()) for rel in wanted):
+        # A bind mount is no link: only the object itself tells that a copy is one of the files being deleted.
+        objects = {(info.st_dev, info.st_ino) for info in (file.lstat() for file in tree_files(source))}
+        if any((info.st_dev, info.st_ino) in objects for info in ((base / rel).lstat() for rel in wanted)):
             return False
         actual = {}
         for rel in ignored:
@@ -1706,6 +1715,11 @@ HOLDING_PREFIX = ".removing-"
 
 def rename_no_replace(source, target):
     """rename(2) that fails instead of discarding whatever already has the target name."""
+    if not sys.platform.startswith("linux"):
+        if os.path.lexists(target):  # nothing is deleted here, so the gap before the rename is not a loss
+            raise FileExistsError(errno.EEXIST, "exists", str(target))
+        os.rename(source, target)
+        return
     libc = ctypes.CDLL(None, use_errno=True)
     at_cwd, no_replace = -100, 1
     if libc.renameat2(at_cwd, os.fsencode(source), at_cwd, os.fsencode(target), no_replace) != 0:
@@ -1761,7 +1775,7 @@ def recreate_folder(path, record):
     """Make a removed checkout's folder again. The record learns the new folder before it takes the name."""
     folder = Path(tempfile.mkdtemp(dir=path.parent, prefix=".recreating-"))
     write_record(path, {**record, "folder": folder.stat().st_ino}, os.replace)
-    os.rename(folder, path)
+    rename_no_replace(folder, path)  # an empty folder that arrived meanwhile is kept, not replaced
 
 
 def restore_deleted(path, tip):
@@ -1922,7 +1936,7 @@ def delete_checkout(path, verified, tip):
     if holding.is_symlink():
         raise Hold("unexpected layout")
     try:
-        # Tracked files last: a deletion resumed without its .gitignore would take the evidence for untracked work.
+        # Archived evidence first, so a stop leaves the files Git can rebuild.
         for rel, signature in sorted(verified.items(), key=lambda item: item[0] in tracked):
             file = path / rel
             if not linked_parent(path, rel) and os.path.lexists(file):
@@ -1957,7 +1971,11 @@ def repair_recovery(repos, may_change):
                 entry = {"branch": (admin / "HEAD").read_text().removeprefix("ref:").strip()}
                 if (admin / "locked").exists():
                     entry["locked"] = ""
-                if not may_change(path, entry):
+                try:
+                    require_no_mounts(path.parent)
+                except Hold:
+                    continue
+                if not (may_change(path, entry) and may_change(moved_from, entry)):
                     continue
                 git("worktree", "repair", str(path), cwd=repo)
 
@@ -1984,25 +2002,26 @@ def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
     reclaim_owner_hold(path, entry, owned)  # before anything about a checkout someone holds is changed
     require_no_mounts(path.parent)  # before anything is restored or removed through one
     tip = entry.get("HEAD", "")
-    resumed = False
     if path.parent.parent == reclaim_staging():
+        # An interrupted run is never finished from what it recorded: the checkout is given back whole
+        # and judged again from the start, like any other.
         if not path.is_dir():
-            if not dry_run:
-                finish_reclaim(path, tip)
-            return 0
-        recorded = read_manifest(path, tip) if dry_run else recover_staged(path, tip)
-        if dry_run and not (path / ".git").is_file():
-            return 0
-        if recorded is not None:  # deletion may have started: what is left is verified again, as it is now
-            resumed = True
-        elif dry_run:
-            raise Hold("an interrupted run left it unchecked")
-        else:
-            returned = ROOT / RETIRED_DIR / path.parent.name / path.name
-            move_within_recovery(path, returned)
-            path.parent.rmdir()
-            path = returned
-    reclaim_hold(path, entry, recent, owned, resumed)
+            raise Hold("its folder is gone; `open` restores it")
+        if dry_run:
+            raise Hold("an interrupted deletion is restored by `open` or a real reclaim")
+        try:
+            restore_deleted(path, tip)
+        except SystemExit as error:
+            raise Hold(str(error))
+        returned = ROOT / RETIRED_DIR / path.parent.name / path.name
+        staging = path.parent
+        move_within_recovery(path, returned)
+        path = returned
+        try:
+            staging.rmdir()
+        except OSError:
+            pass  # a stopped run's temporary files or someone else's folder stay where they are
+    reclaim_hold(path, entry, recent, owned)
     require_unused(path)
     signature = stat_signature(path)
     ignored, expected = rebuildable_contents(path)
@@ -2013,15 +2032,11 @@ def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
         return size
     ensure_archived(path, ignored, expected)
     # Hashing and archiving take a while: ownership, age and Git state are read again before anything moves.
-    reclaim_hold(path, entry, recent, strict_ownership(), resumed)
-    if resumed:
-        if stat_signature(path) != signature:
-            raise Hold("changed while it was being checked")
-        delete_checkout(path, signature, tip)
-        return size
+    reclaim_hold(path, entry, recent, strict_ownership())
     container = path.parent
     retired_at = container.stat()
     staged = reclaim_staging() / container.name / path.name
+    require_no_mounts(reclaim_staging())
     move_within_recovery(path, staged)
     try:
         # Nothing can reach it by the old path now, so what these two see is final.
