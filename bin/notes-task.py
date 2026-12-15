@@ -42,8 +42,8 @@ docs/<name> with its tip an ancestor of origin/main, clean, byte-identical to th
 process, and unchanged for NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
 NOTES_TASK_RECLAIM_MAX_COUNT (50) checkouts or NOTES_TASK_RECLAIM_MAX_BYTES (5 GiB), or
 the disk has less than NOTES_TASK_RECLAIM_MIN_FREE_BYTES (10 GiB) free, one day unchanged
-is enough. A checkout is kept unless every process can be inspected, which takes
-administrator rights: NOTES_TASK_RECLAIM_SUDO=1 inspects through `sudo lsof`. The tip, commits only the checkout's own refs name and its last commit message
+is enough. A process this account cannot inspect, whose directory is inside a checkout,
+can lose that emptied folder; no file content is lost. The tip, commits only the checkout's own refs name and its last commit message
 are pinned under refs/notes-task/reclaimed/<name>/.
 Prune also retires orphans: unregistered directories under the worktree root
 (typically left when macOS recreated .DS_Store during an earlier removal) whose
@@ -1370,7 +1370,6 @@ def stat_signature(path):
     return found
 
 
-UNRULED = "a holder cannot be ruled out without administrator inspection (NOTES_TASK_RECLAIM_SUDO=1)"
 F_SETLEASE, F_GETLEASE = getattr(fcntl, "F_SETLEASE", 1024), getattr(fcntl, "F_GETLEASE", 1025)
 
 
@@ -1393,8 +1392,12 @@ def write_lease(file):
 
 
 def linux_holder(path):
-    """Refuse when a process has `path` or a file under it as its directory, open or mapped, or may."""
-    prefix, hidden = str(path) + os.sep, False
+    """Refuse when any process has `path` or a file under it as its directory, open or mapped.
+
+    /proc hides other users' and non-dumpable processes. The leases below still refuse their
+    open and mapped files; one whose directory is inside can lose that emptied folder, never data.
+    """
+    prefix = str(path) + os.sep
     for process in Path("/proc").glob("[0-9]*"):
         used = []
         try:
@@ -1404,70 +1407,48 @@ def linux_holder(path):
                 fields = line.split(None, 5)
                 if len(fields) == 6:
                     used.append(os.fsdecode(fields[5]))
-        except (FileNotFoundError, ProcessLookupError):
-            pass  # exited
         except OSError:
-            hidden = True
+            pass  # hidden or exited
         if any(name == str(path) or name.startswith(prefix) for name in used):
             raise Hold("a process is using it")
     for file in tree_files(path):
         if stat.S_ISREG(file.lstat().st_mode):
             with write_lease(file):
                 pass
-    if hidden:
-        raise Hold(UNRULED)
 
 
-def lsof_holder(path, sudo=False):
-    """Ask lsof for every process's directories, open and mapped files; hold unless it saw them all."""
-    # The administrator never runs an lsof that a user-writable PATH entry could name.
-    system = next((found for found in ("/usr/sbin/lsof", "/usr/bin/lsof") if os.path.exists(found)), "/usr/sbin/lsof")
-    lsof = os.environ.get("LSOF_BIN") or (system if sudo else shutil.which("lsof") or system)
-    command = [lsof, "-w", "-n", "-P", "-F", "pfn"]
-    if sudo:
-        command = [os.environ.get("SUDO_BIN") or "sudo", "-n", *command]
+def lsof_holder(path):
+    """macOS has no /proc: lsof lists this user's working directories, open files and mapped files."""
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
     mine, own, others = str(os.getpid()).encode(), [], []
-    process = descriptor = b""
-    sees_init = denied = False
+    process = b""
     # Our own read handle proves lsof can see and spell this location, without writing anything.
     with open(path / ".git", "rb") as probe:
         try:
-            listed = subprocess.run(command, capture_output=True, timeout=30,
-                                    env={**os.environ, "LC_ALL": "en_US.UTF-8"})
+            listed = subprocess.run([lsof, "-w", "-n", "-P", "-u", str(os.getuid()), "-F", "pn"],
+                                    capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "en_US.UTF-8"})
         except (OSError, subprocess.SubprocessError):
             raise Hold("open files cannot be listed (lsof failed)")
         for line in listed.stdout.split(b"\n"):
             if line.startswith(b"p"):
                 process = line[1:]
-            elif line.startswith(b"f"):
-                descriptor = line[1:]
             elif line.startswith(b"n"):
-                name = os.fsdecode(line[1:])
-                if "Permission denied)" in name:
-                    denied = True
-                    continue
-                sees_init = sees_init or (process == b"1" and descriptor == b"cwd" and name.startswith("/"))
-                (own if process == mine else others).append(name)
-    if listed.returncode != 0 or probe.name not in own:
-        raise Hold(UNRULED if not sudo else "open files cannot be listed (is sudo ready? see the README)")
-    own.remove(probe.name)
-    # sudo may drop the locale, and lsof then escapes non-ASCII names.
-    if not str(path).isprintable() or (sudo and not str(path).isascii()):
+                (own if process == mine else others).append(os.fsdecode(line[1:]))
+        if listed.returncode != 0 or probe.name not in own:
+            raise Hold("open files cannot be listed (lsof cannot see this checkout)")
+        own.remove(probe.name)
+    if not str(path).isprintable():
         raise Hold("open files cannot be matched to this path")
     prefix = str(path) + os.sep
     if any(name == str(path) or name.startswith(prefix) for name in own + others):
         raise Hold("a process is using it")
-    # Only an account that can read process 1 can read everyone's directories.
-    if denied or not sees_init:
-        raise Hold(UNRULED)
 
 
 def require_unused(path):
-    sudo = os.environ.get("NOTES_TASK_RECLAIM_SUDO") == "1"
-    if sudo or sys.platform == "darwin":
-        lsof_holder(path, sudo)
-    elif sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux"):
         linux_holder(path)
+    elif sys.platform == "darwin":
+        lsof_holder(path)
     else:
         raise Hold("open files cannot be inspected on this platform")
 
@@ -1995,8 +1976,6 @@ def cmd_reclaim(args):
               file=sys.stderr)
         return 1
     clear_git_overrides()
-    if not args.dry_run and os.environ.get("NOTES_TASK_RECLAIM_SUDO") == "1" and sys.stdin.isatty():
-        subprocess.run([os.environ.get("SUDO_BIN") or "sudo", "-v"])  # ask once, outside the run's time limit
 
     def run():
         global NOTES

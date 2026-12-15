@@ -214,19 +214,17 @@ for one day while recovery exceeds `NOTES_TASK_RECLAIM_MAX_COUNT` (50) or
 copies under `tmp/`. A run stops after `NOTES_TASK_RECLAIM_BUDGET` (60) seconds and the next run
 continues.
 
-A checkout is also kept when a process using it cannot be ruled out. An ordinary account cannot see
-every process, so without administrator rights on Linux or macOS reclaim frees no checkout.
-`NOTES_TASK_RECLAIM_SUDO=1` asks `sudo lsof`, which sees them all; it needs `lsof`, and nothing else
-runs as the administrator. An unattended prune uses it only where `sudo` needs no password. Run from a
-terminal, `notes-task reclaim` asks for the password once. To preview, then clear a backlog, when no
-agents are publishing:
+Open and mapped files are checked through `/proc` and file leases on Linux and `lsof` on macOS. An
+ordinary account cannot see every process's working directory, so one it cannot see can lose an emptied
+folder; no file content is lost. On macOS the last comparison and the removal of a file are not locked
+together, as they are on Linux. To preview, then clear a backlog down to what changed in the last day,
+when no agents are publishing:
 
 ```sh
-sudo -v && NOTES_TASK_RECLAIM_SUDO=1 notes-task reclaim --dry-run --verbose
-NOTES_TASK_ENABLE_PRUNE=1 NOTES_TASK_RECLAIM_SUDO=1 NOTES_TASK_RECLAIM_BUDGET=1800 notes-task reclaim
+NOTES_TASK_RECLAIM_MAX_BYTES=0 notes-task reclaim --dry-run --verbose
+NOTES_TASK_ENABLE_PRUNE=1 NOTES_TASK_RECLAIM_MAX_BYTES=0 NOTES_TASK_RECLAIM_BUDGET=1800 notes-task reclaim
 ```
 
-On macOS the last comparison and the removal of a file are not locked together, as they are on Linux.
 For task publication, use `notes-task publish <task-id> --no-prune`; it forwards the option
 and refuses before integration if the selected sync script does not advertise support.
 

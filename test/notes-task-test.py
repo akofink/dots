@@ -84,19 +84,6 @@ subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
                     "AKAGENT_BIN": str(bin_dir / "akagent"), "TMUX_BIN": str(bin_dir / "tmux"),
                     "SYNCDOTS_BIN": str(bin_dir / "syncdots")}
         self.env.pop("NOTES_TASK_ENABLE_PRUNE", None)
-        # Stand-in for an account that can inspect every process: the real lsof's view of this
-        # user's processes, without its denials, plus the process 1 entry only an administrator gets.
-        self.fake(bin_dir / "sudo", "import os, sys\nsys.argv[1] == '-v' or os.execvp(sys.argv[2], sys.argv[2:])\n")
-        self.fake(bin_dir / "lsof", f"""
-import subprocess, sys
-listed = subprocess.run([{shutil.which("lsof")!r}, *sys.argv[1:]], capture_output=True)
-for line in listed.stdout.splitlines(keepends=True):
-    if b"Permission denied)" not in line:
-        sys.stdout.buffer.write(line)
-sys.stdout.buffer.write(b"p1\\nfcwd\\nn/\\n")
-sys.exit(listed.returncode)
-""")
-        self.env.update(NOTES_TASK_RECLAIM_SUDO="1", SUDO_BIN=str(bin_dir / "sudo"), LSOF_BIN=str(bin_dir / "lsof"))
         remote = self.root / "remote.git"
         self.remote = remote
         self.git(self.root, "init", "--quiet", "--bare", "--initial-branch=main", str(remote))
@@ -1797,8 +1784,6 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
 
     # Reclaim (user request: get disk back without losing anything that exists only in a recovery checkout).
     def retire(self, name, evidence="evidence"):
-        if not shutil.which("lsof"):
-            self.skipTest("needs lsof")
         path = self.open_and_commit(name)
         self.tool("publish", name)
         (path / "tmp").mkdir()
@@ -1943,7 +1928,6 @@ sys.stdin.read()
             with self.subTest(how):
                 path = self.retire(f"held-{how}")
                 self.age(path, 8)
-                self.env["NOTES_TASK_RECLAIM_SUDO"] = "" if how == "hidden-mmap" else "1"
                 holder = subprocess.Popen([sys.executable, "-c", self.HOLDER, str(path / f"held-{how}.md"), how],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
                 try:
@@ -1953,7 +1937,6 @@ sys.stdin.read()
                     holder.communicate()
                 self.assertRegex(output, f"keep retired held-{how}: (a process is using it|a file is open elsewhere)")
                 self.assertTrue((path / f"held-{how}.md").exists())
-                self.env["NOTES_TASK_RECLAIM_SUDO"] = "1"
                 self.tool("reclaim")
                 self.assertFalse(path.exists(), "once the process is gone the checkout is freed")
 
@@ -2190,35 +2173,16 @@ scope["write_manifest"] = appear
 
     @unittest.skipUnless(shutil.which("lsof"), "needs lsof")
     def test_reclaim_macos_probe_sees_holders_and_writes_nothing(self):
-        from unittest.mock import patch
-
         path = self.retire("probe")
         module = self.load_module()
         module.ROOT = self.wt_root.resolve()
         folders = (path.parent.parent, path.parent, path)
         before = [folder.stat().st_mtime_ns for folder in folders]
-        with patch.dict(os.environ, self.env):
-            module.lsof_holder(path)
-            self.assertEqual([folder.stat().st_mtime_ns for folder in folders], before)
-            with open(path / "probe.md"):
-                with self.assertRaisesRegex(module.Hold, "a process is using it"):
-                    module.lsof_holder(path)
-
-    @unittest.skipIf(os.geteuid() == 0, "an administrator can inspect every process")
-    def test_reclaim_keeps_a_checkout_when_a_holder_cannot_be_ruled_out(self):
-        path = self.retire("unsure")
-        self.age(path, 8)
-        inspecting = dict(self.env)
-        cases = {
-            "without administrator inspection": ({"NOTES_TASK_RECLAIM_SUDO": "", "LSOF_BIN": ""}, "cannot be ruled out"),
-            "lsof reports denials": ({"LSOF_BIN": ""}, "cannot be ruled out"),
-            "sudo refuses": ({"SUDO_BIN": shutil.which("false")}, "cannot be listed"),
-        }
-        for name, (settings, reason) in cases.items():
-            with self.subTest(name):
-                self.env = {**inspecting, **settings}
-                self.assertIn(reason, self.tool("reclaim").stdout)
-                self.assertTrue((path / "unsure.md").exists())
+        module.lsof_holder(path)
+        self.assertEqual([folder.stat().st_mtime_ns for folder in folders], before)
+        with open(path / "probe.md"):
+            with self.assertRaisesRegex(module.Hold, "a process is using it"):
+                module.lsof_holder(path)
 
     def test_reclaim_and_open_keep_an_emptied_checkout_nothing_verified(self):
         path = self.retire("norecord")
@@ -2346,7 +2310,7 @@ atexit.register(lambda: print("measured", sorted(measured)))
             return signature(tree)
 
         empty = module.Ownership(set(), set(), set(), set(), [])
-        with patch.dict(os.environ, self.env), patch.object(module, "strict_ownership", return_value=empty), \
+        with patch.object(module, "strict_ownership", return_value=empty), \
                 patch.object(module, "stat_signature", side_effect=write_between):
             with self.assertRaisesRegex(module.Hold, "changed while it was being checked"):
                 module.reclaim_checkout(path, entry, lambda p: False, empty, False)
