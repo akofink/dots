@@ -1,11 +1,30 @@
 #!/usr/bin/env python3
 """Synchronize committed history without stashing a shared checkout's edits."""
+import contextlib
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+
+
+@contextlib.contextmanager
+def held_signals():
+    """Delay SIGTERM and SIGHUP, which unwind this process, until the block ends."""
+    held = {signal.SIGTERM, signal.SIGHUP}
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, held)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def unwind_on_cancel():
+    """A cancelled sync must unwind, not die: the index lock and scratch checkout are removed on the way out."""
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
 
 
 def git(repo, *args, env=None):
@@ -49,11 +68,14 @@ def advance(repo, branch, old, new, remote, remote_ref, outgoing=True):
     """
     index = Path(text(repo, "rev-parse", "--path-format=absolute", "--git-path", "index"))
     lock = Path(str(index) + ".lock")
-    fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     transaction = None
     checkout_started = False
     success = False
+    created = False
     try:
+        with held_signals():  # a stop between creating the lock and recording it would strand the lock
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
         with os.fdopen(fd, "wb") as dest, index.open("rb") as source:
             shutil.copyfileobj(source, dest)
         if text(repo, "symbolic-ref", "HEAD") != branch or text(repo, "rev-parse", "HEAD") != old:
@@ -87,23 +109,24 @@ def advance(repo, branch, old, new, remote, remote_ref, outgoing=True):
         os.replace(lock, index)
         success = True
     finally:
-        if transaction is not None:
-            if not transaction.stdin.closed:
-                try:
-                    transaction.stdin.close()  # EOF aborts an uncommitted transaction.
-                except BrokenPipeError:
-                    pass
-            transaction.wait()
-        if not success and checkout_started:
-            # Do not guess a rollback after a filesystem/ref failure. Retain
-            # the candidate index for explicit recovery, outside Git's lock.
-            recovery_fd, recovery = tempfile.mkstemp(prefix="index.dots-sync-recovery-", dir=index.parent)
-            os.close(recovery_fd)
-            os.replace(lock, recovery)
-            print(f"Remote push succeeded but checkout needs inspection; candidate index retained at {recovery}",
-                  file=sys.stderr)
-        else:
-            lock.unlink(missing_ok=True)
+        with held_signals():  # cleanup already unwinding from one stop is not cut short by another
+            if transaction is not None:
+                if not transaction.stdin.closed:
+                    try:
+                        transaction.stdin.close()  # EOF aborts an uncommitted transaction.
+                    except BrokenPipeError:
+                        pass
+                transaction.wait()
+            if not success and checkout_started:
+                # Do not guess a rollback after a filesystem/ref failure. Retain
+                # the candidate index for explicit recovery, outside Git's lock.
+                recovery_fd, recovery = tempfile.mkstemp(prefix="index.dots-sync-recovery-", dir=index.parent)
+                os.close(recovery_fd)
+                os.replace(lock, recovery)
+                print(f"Remote push succeeded but checkout needs inspection; candidate index retained at {recovery}",
+                      file=sys.stderr)
+            elif created:
+                lock.unlink(missing_ok=True)
 
 
 def sync(repo, scratch_root, mode="rebase"):
@@ -147,6 +170,7 @@ def sync(repo, scratch_root, mode="rebase"):
 
 
 if __name__ == "__main__":
+    unwind_on_cancel()
     try:
         sync(*sys.argv[1:])
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:

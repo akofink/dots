@@ -421,26 +421,38 @@ sync_repo() {
 
   progress "Syncing $repo"
   phase_begin "${label}_pull"
-  run_captured "${locked[@]}" "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
-  status=$?
-  if (( status != 0 )); then
-    phase_end failed
-    if [[ "$abort_rebase" == 1 ]]; then
-      local rebase_dir
-      for rebase_dir in rebase-merge rebase-apply; do
-        if [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$rebase_dir") ]]; then
-          if ! git -C "$repo" rebase --abort; then
-            printf 'Unable to abort notes rebase in %s; inspect and preserve the integration checkout\n' "$repo" >&2
-          fi
+  # The probe, the pull and its rollback run in one locked command, so another writer cannot slip in before
+  # the abort and only a rebase or merge this pull started is aborted: a lock timeout never runs the pull,
+  # and an operation already under way is someone's work to keep.
+  run_captured "${locked[@]}" bash -c '
+    repo=$1 abort_rebase=$2 mode=$3; shift 3
+    in_progress() {
+      local d
+      for d in rebase-merge rebase-apply; do
+        [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$d") ]] && return 0
+      done
+      git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null
+    }
+    in_progress && started=0 || started=1
+    "$@"; status=$?
+    (( status == 0 || started == 0 )) && exit "$status"
+    if [[ $abort_rebase == 1 ]]; then
+      for d in rebase-merge rebase-apply; do
+        if [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$d") ]]; then
+          git -C "$repo" rebase --abort ||
+            printf "Unable to abort notes rebase in %s; inspect and preserve the integration checkout\n" "$repo" >&2
           break
         fi
       done
     fi
-    if [[ "$mode" == merge ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
-      if ! git -C "$repo" merge --abort; then
-        printf 'Unable to abort notes merge in %s; inspect and preserve the integration checkout\n' "$repo" >&2
-      fi
+    if [[ $mode == merge ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+      git -C "$repo" merge --abort ||
+        printf "Unable to abort notes merge in %s; inspect and preserve the integration checkout\n" "$repo" >&2
     fi
+    exit "$status"' bash "$repo" "$abort_rebase" "$mode" "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
+  status=$?
+  if (( status != 0 )); then
+    phase_end failed
     printf 'Failed to sync %s during pull (exit %d)\n' "$repo" "$status" >&2
     return "$status"
   fi
