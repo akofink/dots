@@ -2048,7 +2048,9 @@ def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes, re
     require_no_mounts(reclaim_staging())
     move_within_recovery(path, staged)
     try:
-        # Nothing can reach it by the old path now, so what these two see is final.
+        # Nothing can reach it by the old path now, so what these see is final. A mount can show the very
+        # same files, which no signature or lease check can tell apart: look before the first write.
+        require_no_mounts(staged.parent)
         require_unused(staged)
         if stat_signature(staged) != signature:
             raise Hold("changed while it was being checked")

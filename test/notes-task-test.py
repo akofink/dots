@@ -2508,17 +2508,21 @@ def mount(source, target):
                                                           capture_output=True).returncode:
             self.skipTest("needs an unprivileged mount namespace")
         foreign = self.another_folder()
-        for name, then in (("over-staging", ""), ("over-retired", "if '.reclaim' in path.parts: raise Hold('forced')")):
+        for name, then, onto in (
+                ("over-staging", "", "destination.parent"),
+                ("same-files", "", "destination.parent"),  # the staging folder bound onto itself shows the same files
+                ("over-retired", "if '.reclaim' in path.parts: raise Hold('forced')", "source.parent")):
             with self.subTest(name):
                 path = self.retire(f"mount-{name}")
                 self.age(path, 8)
+                shown = "destination.parent" if name == "same-files" else repr(str(foreign))
                 late_mount = self.NAMESPACE + f"""
 Hold = scope["Hold"]
 move, unused = scope["move_within_recovery"], scope["require_unused"]
 def mount_after(source, destination):
     move(source, destination)
     if destination.parent.parent.name == ".reclaim":
-        mount({str(foreign)!r}, {"destination.parent" if not then else "source.parent"})
+        mount({shown}, {onto})
 def forced(path):
     {then or "pass"}
     return unused(path)
@@ -2529,6 +2533,7 @@ scope["move_within_recovery"], scope["require_unused"] = mount_after, forced
                 self.assertIn("something is mounted in or above it", result.stdout, result.stderr)
                 self.assertTrue((self.staged(f"mount-{name}") / f"mount-{name}.md").exists())
                 self.assertEqual(sorted(file.name for file in foreign.iterdir()), ["theirs.txt"])
+                self.assertEqual(list(self.staged(f"mount-{name}").parent.glob("*.verified")), [])  # nothing was written
 
     @linux_only
     def test_reclaim_counts_a_restored_checkout_toward_the_byte_cap(self):
