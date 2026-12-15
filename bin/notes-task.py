@@ -2128,7 +2128,8 @@ def reclaim_run(owned, repos, dry_run, verbose):
                         and common_dir(repo) == common_dir(original):
                     continue  # an agent "clone" sharing the operator's Git directory is not a separate scope
                 if deletes:  # only what origin's main holds right now counts as published
-                    git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
+                    with fetch_lock("reclaim"):  # one FETCH_HEAD and origin/main per clone, shared with syncdots
+                        git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
                 failed = True

@@ -1981,6 +1981,27 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual((rebuilt / "done.md").read_text(), "report\n")
 
     @linux_only
+    def test_reclaim_waits_for_a_running_syncdots_notes_pull_before_it_fetches(self):
+        sync_env = self.use_real_syncdots()
+        self.age(self.retire("queued-reclaim"), 8)
+        git_env, ready, release = self.blocking_git("pull")
+        syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
+        waiting = None
+        try:
+            self.wait_until_blocked(ready, syncdots)
+            waiting = self.start("python3", str(TOOL), "reclaim",
+                                 NOTES_REPO=str(self.notes), NOTES_TASK_ENABLE_PRUNE="1")
+            if waiting.line_containing("waiting for fetch.lock") is None:
+                self.fail(f"it fetched during the pull: {waiting.read_rest()}")
+        finally:
+            release.touch()
+            sync_status, sync_output = syncdots.finish()
+            status, output = waiting.finish() if waiting else (None, "")
+        self.assertEqual(sync_status, 0, sync_output)
+        self.assertEqual(status, 0, output)
+        self.assertIn("reclaim 1 of 1", output)
+
+    @linux_only
     def test_reclaim_archives_evidence_written_after_retirement(self):
         path = self.retire("late-evidence")
         (path / "tmp" / "later.txt").write_text("only copy")
