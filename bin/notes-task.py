@@ -40,7 +40,7 @@ under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. It deletes only on Linux; elsew
 recovery checkout stays. A checkout goes only when it is on
 docs/<name> with its tip an ancestor of origin/main, clean, byte-identical to that tip
 (ignored evidence is archived first), unowned, outside panes, not open or mapped by any
-process, with no mount, FIFO, socket, extended attribute or ACL inside, and unchanged for
+process, with no mount, FIFO, live socket, extended attribute or ACL inside, and unchanged for
 NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
 NOTES_TASK_RECLAIM_MAX_COUNT (50) checkouts or NOTES_TASK_RECLAIM_MAX_BYTES (5 GiB), or
 the disk has less than NOTES_TASK_RECLAIM_MIN_FREE_BYTES (10 GiB) free, one day unchanged
@@ -1555,6 +1555,9 @@ def rebuildable_contents(path):
                for name in [*dirs, *files])
     if any(unpreserved_attributes(item) for item in [path, *entries]):
         raise Hold("has extended attributes that nothing would restore")
+    # Before the archive plan, which would report a live socket as a failure rather than a reason to keep it.
+    if any(stat.S_ISSOCK(file.lstat().st_mode) and socket_may_be_live(file) for file in tree_files(path)):
+        raise Hold("has a socket that may be live")
     ignored, expected = archive_plan(path)
     for file in tree_files(path):
         rel = file.relative_to(path).as_posix()
@@ -1568,13 +1571,13 @@ def rebuildable_contents(path):
             if stat.S_ISLNK(info.st_mode) != (mode == "120000") or \
                     not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)) or blob_id(file) != blob:
                 raise Hold("a tracked file differs from HEAD byte for byte")
-        elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
-            raise Hold("has a FIFO or socket, which no lease can show to be unused")
+        elif stat.S_ISFIFO(info.st_mode):
+            raise Hold("has a FIFO, which no lease can show to be unused")
         elif rel in expected:
             # The archive keeps the link text, which would point at nothing once the checkout is gone.
             if stat.S_ISLNK(info.st_mode) and os.readlink(file).startswith(str(ROOT) + os.sep):
                 raise Hold("an ignored link points into the worktree root")
-        elif file.name not in OS_CRUFT:
+        elif not (stat.S_ISSOCK(info.st_mode) or file.name in OS_CRUFT):
             raise Hold("has an untracked file")
     # An empty nested repository holds no files of its own.
     if any(".git" in rel.split("/") for rel in expected):

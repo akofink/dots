@@ -2427,8 +2427,19 @@ scope["rename_no_replace"] = tagged
         path = self.retire("piped")
         os.mkfifo(path / "tmp" / "pipe")
         self.age(path, 8)
-        self.assertIn("has a FIFO or socket", self.tool("reclaim", "--verbose").stdout)
+        self.assertIn("has a FIFO", self.tool("reclaim", "--verbose").stdout)
         self.assertTrue(stat.S_ISFIFO((path / "tmp" / "pipe").lstat().st_mode))
+
+    @linux_only
+    def test_reclaim_frees_a_dead_socket_and_keeps_a_live_one(self):
+        dead, live = self.retire("dead-socket"), self.retire("live-socket")
+        self.bind(dead / "tmp" / "s.sock")
+        self.bind(live / "tmp" / "s.sock", listen=True)
+        for path in (dead, live):
+            self.age(path, 8)
+        self.assertIn("keep retired live-socket: has a socket that may be live", self.tool("reclaim", "--verbose").stdout)
+        self.assertTrue((live / "tmp" / "s.sock").is_socket())
+        self.assertFalse(dead.exists())
 
     @linux_only
     def test_reclaim_gives_the_pointer_back_when_it_is_opened_or_replaced_at_the_last_moment(self):
