@@ -2435,6 +2435,59 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual((paths["dirty"] / "dirty.md").read_text(), "only copy")
         self.assertIn("reclaim 0 of 7", output)
 
+    # Intent: some Git builds leave an empty marker file in every checkout's Git folder, which must not
+    # keep reclaim from freeing anything; Git's own files, content and folders there still must.
+    @deletes
+    def test_reclaim_frees_a_checkout_with_an_empty_unknown_file_in_its_git_folder(self):
+        path = self.retire("marked")
+        admin = Path(self.git(path, "rev-parse", "--absolute-git-dir"))
+        (admin / "vendor-ref-updated").touch()
+        self.age(path, 8)
+        self.assertIn("reclaim 1 of 1 retired checkouts", self.tool("reclaim", "--verbose").stdout)
+        self.assertFalse(path.exists())
+        self.assertFalse(admin.exists())
+
+    def test_only_an_empty_unknown_file_passes_the_git_folder_check(self):
+        path = self.retire("admin-state")
+        tip = self.git(path, "rev-parse", "HEAD")
+        admin = Path(self.git(path, "rev-parse", "--absolute-git-dir"))
+        module = self.load_module()
+        module.require_quiet_admin(admin, tip)
+
+        def accepted(name, make):
+            item = admin / name
+            make(item)
+            try:
+                module.require_quiet_admin(admin, tip)
+                return True
+            except module.Hold as hold:
+                self.assertIn("operation in progress or unfamiliar state", str(hold))
+                return False
+            finally:
+                item.rmdir() if item.is_dir() and not item.is_symlink() else item.unlink()
+
+        for name in ("vendor-ref-updated", "tool2-seen"):
+            with self.subTest(name):
+                self.assertTrue(accepted(name, Path.touch))
+        empty_but_held = (
+            "MERGE_HEAD", "MERGE_MODE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "BISECT_ANCESTORS_OK",
+            "index.lock", "HEAD.lock", "config.worktree", "sharedindex.0", "locked", "shallow",
+            "rebase-merge", "rebase-apply", "Vendor-Marker", "vendor-marker.lock", "vendor_marker",
+        )
+        for name in empty_but_held:
+            with self.subTest(name):
+                self.assertFalse(accepted(name, Path.touch))
+        others = {
+            "non-empty": lambda item: item.write_text("only copy"),
+            "empty folder": Path.mkdir,
+            "link to an empty file": lambda item: item.symlink_to(os.devnull),
+            "dangling link": lambda item: item.symlink_to(admin / "nowhere"),
+            "pipe": os.mkfifo,
+        }
+        for kind, make in others.items():
+            with self.subTest(kind):
+                self.assertFalse(accepted("vendor-ref-updated", make))
+
     @deletes
     def test_reclaim_keeps_bytes_a_clean_filter_hides(self):
         path = self.retire("filtered")

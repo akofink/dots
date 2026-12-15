@@ -1362,6 +1362,12 @@ RECLAIM_BUDGET = float(os.environ.get("NOTES_TASK_RECLAIM_BUDGET", "60"))
 ADMIN_FILES = {"HEAD", "ORIG_HEAD", "FETCH_HEAD", "REBASE_HEAD", "AUTO_MERGE", "COMMIT_EDITMSG", "MERGE_RR",
                "commondir", "gitdir", "index", "logs", "refs"}
 
+# Some Git builds leave an empty marker file in every checkout's Git directory. Git names its pseudorefs
+# in capitals, its lock and config files with a dot and `locked` and `shallow` as single words, so only a
+# lowercase hyphenated name can be such a marker, apart from the few of Git's own spelled that way.
+MARKER_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)+")
+GIT_HYPHENATED = {"rebase-merge", "rebase-apply", "packed-refs", "rr-cache", "lost-found"}
+
 
 class Hold(Exception):
     """Why a recovery checkout stays."""
@@ -1613,9 +1619,15 @@ def registered_admin(path):
     raise Hold("its registration cannot be found")
 
 
+def empty_marker(item):
+    info = item.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_size == 0 and item.name not in GIT_HYPHENATED \
+        and MARKER_NAME.fullmatch(item.name) is not None
+
+
 def require_quiet_admin(admin, tip):
     """Refuse a checkout Git directory holding anything that dropping its registration would lose."""
-    if any(item.name not in ADMIN_FILES for item in admin.iterdir()) or \
+    if any(item.name not in ADMIN_FILES and not empty_marker(item) for item in admin.iterdir()) or \
             any(not item.is_dir() for item in (admin / "refs").rglob("*")) or \
             any(not item.is_dir() and item != admin / "logs" / "HEAD" for item in (admin / "logs").rglob("*")):
         raise Hold("its Git directory holds an operation in progress or unfamiliar state")
