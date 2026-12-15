@@ -2126,15 +2126,20 @@ scope["write_manifest"] = appear
         self.assertEqual(self.git(rebuilt, "rev-parse", "HEAD"), tip)
 
     def test_reclaim_does_not_trust_an_archive_that_links_back_to_the_checkout(self):
-        path = self.retire("linked")
+        path = self.open_and_commit("linked", name="docs/linked.md")
+        self.tool("publish", "linked")
+        (path / "docs" / "tmp").mkdir()
+        (path / "docs" / "tmp" / "shot.txt").write_text("evidence")
+        self.tool("prune", "--idle-hours", "0")
+        path = self.retired("linked")
         [archive] = (self.notes / "tmp" / "linked").iterdir()
-        shutil.rmtree(archive / "tmp")
-        (archive / "tmp").symlink_to(path / "tmp")
+        shutil.rmtree(archive / "docs")
+        (archive / "docs").symlink_to(path / "docs")  # an ancestor of the evidence, not the entry itself
         self.age(path, 8)
         self.tool("reclaim")
         self.assertFalse(path.exists())
-        copies = [copy for copy in (self.notes / "tmp" / "linked").glob("*/tmp/shot.txt")
-                  if not copy.parent.is_symlink()]
+        copies = [copy for copy in (self.notes / "tmp" / "linked").glob("*/docs/tmp/shot.txt")
+                  if not copy.parents[1].is_symlink()]
         self.assertEqual([copy.read_text() for copy in copies], ["evidence"])
 
     def test_reclaim_leaves_a_redirected_recovery_folder_alone(self):
