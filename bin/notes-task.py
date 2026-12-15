@@ -40,16 +40,21 @@ special file keep the checkout.
 The recovery checkout under .notes-task-retired retains the branch and Git index.
 Reclaim then deletes recovery checkouts and their registrations, never branch refs, so
 `open` rebuilds them at the retained tip. It runs after an opted-in prune, or alone as `notes-task reclaim`
-under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. It deletes only on Linux; elsewhere every
+under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. It deletes on Linux, where write leases keep a
+file that is opened during removal, and on macOS, where the filesystem must first show that it refuses
+to unlink a file any process has open or mapped (unlinkat AT_NODELETEBUSY); elsewhere every
 recovery checkout stays. A checkout goes only when it is on
 docs/<name> with its tip an ancestor of origin/main, clean, byte-identical to that tip
 (ignored evidence is archived first), unowned, outside panes, not open or mapped by any
-process, with no mount, FIFO, socket, extended attribute or ACL inside, and unchanged for
+process, with no mount, FIFO, socket, extended attribute (beyond those macOS sets itself) or ACL
+inside, and unchanged for
 NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
 NOTES_TASK_RECLAIM_MAX_COUNT (50) checkouts or NOTES_TASK_RECLAIM_MAX_BYTES (5 GiB), or
 the disk has less than NOTES_TASK_RECLAIM_MIN_FREE_BYTES (10 GiB) free, one day unchanged
 is enough. A process this account cannot inspect, whose directory is inside a checkout,
-can lose that emptied folder; files it has open or mapped are still kept. The tip, commits only the checkout's own refs name and its last commit message
+can lose that emptied folder; files it has open or mapped are still kept. On macOS a file
+opened only to watch for changes (O_EVTONLY, as Spotlight does) does not keep it.
+The tip, commits only the checkout's own refs name and its last commit message
 are pinned under refs/notes-task/reclaimed/<name>/.
 Prune also retires orphans: unregistered directories under the worktree root
 (typically left when macOS recreated .DS_Store during an earlier removal) whose
@@ -1444,9 +1449,66 @@ def write_lease(file):
         signal.signal(signal.SIGIO, previous)
 
 
-def require_deletion_platform():
-    if not sys.platform.startswith("linux"):
-        raise Hold("deleting is supported only on Linux")  # it relies on write leases
+# Darwin's unlinkat flag: the filesystem refuses (EBUSY) to remove a file that any process, of any account, has
+# open or mapped. Setting a macOS lease needs a private Apple entitlement, so this refusal stands in for the
+# Linux write lease. Opens made only to watch for changes (O_EVTONLY, as Spotlight's) do not count.
+AT_NODELETEBUSY = 0x4000
+DARWIN_AT_FDCWD = -2
+BUSY_PROBE_PREFIX = ".busy-probe-"
+BUSY_REFUSAL = {}  # filesystem device -> whether unlinking a file in use there is refused
+
+
+def unlink_unless_busy(file):
+    """Remove the name `file` unless the file is open or mapped anywhere; raises OSError(EBUSY) when it is."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.unlinkat(DARWIN_AT_FDCWD, os.fsencode(file), AT_NODELETEBUSY) != 0:  # `file` is absolute
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(file))
+
+
+def refuses_busy_unlink(folder):
+    """Whether the filesystem holding `folder` refuses to unlink a file this process has open, and removes it once closed.
+
+    Each filesystem decides for itself; one that ignored the flag would delete a file someone is still saving.
+    """
+    for stale in folder.glob(BUSY_PROBE_PREFIX + "*"):
+        if not stale.is_symlink() and stale.is_file() and stale.stat().st_size == 0:
+            stale.unlink()  # an empty file a stopped probe made
+    descriptor, name = tempfile.mkstemp(dir=folder, prefix=BUSY_PROBE_PREFIX)
+    probe = Path(name)
+    try:
+        unlink_unless_busy(probe)
+    except OSError as error:
+        refused = error.errno == errno.EBUSY
+    else:
+        refused = False
+    finally:
+        os.close(descriptor)
+    if os.path.lexists(probe):
+        try:
+            unlink_unless_busy(probe)
+        except OSError:
+            probe.unlink()
+            refused = False  # it refuses a closed file too, so nothing could ever be deleted through it
+    return refused
+
+
+def require_deletion_platform(folder=None):
+    """Linux keeps a file opened during removal through write leases, macOS through AT_NODELETEBUSY.
+
+    With `folder`, macOS also proves that the filesystem there honours the refusal before anything is removed.
+    """
+    if sys.platform.startswith("linux"):
+        return
+    if sys.platform != "darwin":
+        raise Hold("deleting is supported only on Linux and macOS")
+    if folder is not None:
+        recovery_folder(folder)
+        device = folder.stat().st_dev
+        if device not in BUSY_REFUSAL:
+            BUSY_REFUSAL[device] = refuses_busy_unlink(folder)
+        if not BUSY_REFUSAL[device]:
+            raise Hold("this filesystem does not refuse to delete a file in use")
 
 
 def require_no_mounts(path):
@@ -1474,9 +1536,13 @@ def require_no_mounts(path):
 def require_unused(path):
     """Refuse when any process has `path` or a file under it as its directory, open or mapped.
 
-    /proc hides other users' and non-dumpable processes. The leases below still refuse their
-    open and mapped files; one whose directory is inside can lose that emptied folder.
+    /proc hides other users' and non-dumpable processes, and lsof on macOS shows only this account's.
+    Their open and mapped files are still refused, by the leases below on Linux and at each removal on
+    macOS; one whose directory is inside can lose that emptied folder.
     """
+    if sys.platform == "darwin":
+        lsof_holder(path)
+        return
     prefix = str(path) + os.sep
     for process in Path("/proc").glob("[0-9]*"):
         used = []
@@ -1495,6 +1561,34 @@ def require_unused(path):
         if stat.S_ISREG(file.lstat().st_mode):
             with write_lease(file):
                 pass
+
+
+def lsof_holder(path):
+    """macOS has no /proc: lsof lists this account's working directories, open files and mapped files."""
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    mine, names = str(os.getpid()).encode(), {}
+    # Our own read handle proves lsof can see and spell this location, without writing anything.
+    with open(path / ".git", "rb") as probe:
+        try:
+            listed = subprocess.run([lsof, "-w", "-n", "-P", "-u", str(os.getuid()), "-F", "pn"],
+                                    capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "en_US.UTF-8"})
+        except (OSError, subprocess.SubprocessError):
+            raise Hold("open files cannot be listed (lsof failed)")
+        process = b""
+        for line in listed.stdout.split(b"\n"):
+            if line.startswith(b"p"):
+                process = line[1:]
+            elif line.startswith(b"n"):
+                names.setdefault(process, []).append(os.fsdecode(line[1:]))
+        own = names.get(mine, [])
+        if listed.returncode != 0 or probe.name not in own:
+            raise Hold("open files cannot be listed (lsof cannot see this checkout)")
+        own.remove(probe.name)
+    if not str(path).isprintable():
+        raise Hold("open files cannot be matched to this path")
+    prefix = str(path) + os.sep
+    if any(name == str(path) or name.startswith(prefix) for used in names.values() for name in used):
+        raise Hold("a process is using it")
 
 
 def admin_dir(path):
@@ -1582,8 +1676,43 @@ def tracked_entries(path, commit="HEAD"):
     return found
 
 
+# Attributes macOS sets itself; losing them loses nothing of the person's.
+DARWIN_OS_XATTRS = {"com.apple.provenance", "com.apple.quarantine", "com.apple.macl", "com.apple.lastuseddate#PS"}
+
+
+def darwin_acl(file):
+    """Whether `file` has a macOS access control list, which listxattr does not show."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.acl_get_link_np.restype = ctypes.c_void_p
+    libc.acl_get_link_np.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    acl = libc.acl_get_link_np(os.fsencode(file), 0x100)  # ACL_TYPE_EXTENDED
+    if acl:
+        libc.acl_free(ctypes.c_void_p(acl))
+        return True
+    code = ctypes.get_errno()
+    if code in (errno.ENOENT, errno.ENOTSUP):  # ENOENT: the file exists and has no list
+        return False
+    raise OSError(code, os.strerror(code), str(file))
+
+
+def darwin_attributes(file):
+    """listxattr(2) on macOS, where Python has no binding; resource forks and Finder tags are listed too."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.listxattr.restype = ctypes.c_ssize_t
+    libc.listxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+    name, buffer = os.fsencode(file), ctypes.create_string_buffer(1 << 16)
+    size = libc.listxattr(name, buffer, len(buffer), 1)  # XATTR_NOFOLLOW
+    if size < 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(file))
+    return [found for found in map(os.fsdecode, buffer.raw[:size].split(b"\0")) if found]
+
+
 def unpreserved_attributes(file):
     """Extended attributes, POSIX ACLs included, that neither Git nor the archive copy restores."""
+    if sys.platform == "darwin":
+        found = [name for name in darwin_attributes(file) if name not in DARWIN_OS_XATTRS]
+        return [*found, "access control list"] if darwin_acl(file) else found
     try:
         return os.listxattr(file, follow_symlinks=False)  # a security label too: policy decides what a rebuilt file gets
     except OSError as error:
@@ -1795,6 +1924,7 @@ def remove_empty_tree(folder):
 
 def return_quarantined(path, holding):
     """Undo the renames of a run that stopped before removing what it had set aside."""
+    discard_busy_probe(holding)
     if not os.path.lexists(holding):
         return
     if not holding.is_symlink() and holding.is_dir():
@@ -1899,7 +2029,7 @@ def remove_emptied_folder(path, admin, holding):
     if Path(os.path.normpath(path / os.fsdecode(content).removeprefix("gitdir:").strip())) != admin:
         raise Hold("its Git pointer names something else")
     try:
-        unlink_unchanged(pointer, signature, holding / ".git")
+        unlink_unchanged(pointer, signature, holding / ".git", busy_probe(holding))
         os.rmdir(path)
     except OSError:
         if not os.path.lexists(pointer):
@@ -1920,7 +2050,8 @@ def finish_reclaim(path, tip):
     require_no_mounts(path.parent)
     holding = path.parent / read_manifest(path, tip)["holding"]
     remove_empty_tree(holding)
-    if os.path.lexists(holding) or path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
+    if os.path.lexists(holding) or os.path.lexists(busy_probe(holding)) or \
+            path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
         raise OSError("a file appeared or changed during deletion and is kept; `open` restores the rest")
     admin = registered_admin(path)
     require_quiet_admin(admin, tip)
@@ -1937,17 +2068,52 @@ def finish_reclaim(path, tip):
             pass
 
 
-def unlink_unchanged(file, signature, held):
+def busy_probe(holding):
+    """The second name a file gets while macOS checks that nothing has it open: beside the holding folder,
+    so a stopped run never returns it into the checkout."""
+    return holding.with_name(holding.name + ".probe")
+
+
+def discard_busy_probe(holding):
+    """Drop a stopped run's second name for a file that still has its own; an only name stays."""
+    probe = busy_probe(holding)
+    if os.path.lexists(probe):
+        if probe.is_symlink() or not probe.is_file() or probe.lstat().st_nlink < 2:
+            raise Hold(f"a file set aside during deletion cannot be put back; it is in {probe}")
+        probe.unlink()
+
+
+def require_closed(held, probe):
+    """Prove that no process, of any account, has `held` open or mapped (macOS).
+
+    A second name is removed with AT_NODELETEBUSY, leaving `held`, a name in a private folder that
+    nothing else has. A write through an open that ended before this lands before the comparison
+    that follows, and nothing can write after it.
+    """
+    os.link(held, probe, follow_symlinks=False)
+    try:
+        unlink_unless_busy(probe)
+    except OSError as error:
+        probe.unlink()  # `held` still names the file
+        if error.errno == errno.EBUSY:
+            raise Hold("a process has a file open")
+        raise
+
+
+def unlink_unchanged(file, signature, held, probe):
     """Unlink `file` only while it is still the object that was verified.
 
     It moves to `held` first, so what is checked is what gets removed even if another file
-    was saved over the old name. A regular file is also held under a write lease, so an
-    open that arrived meanwhile shows as a broken lease and is given its file back.
+    was saved over the old name. A regular file is also held under a write lease on Linux, so an
+    open that arrived meanwhile shows as a broken lease and is given its file back; on macOS it is
+    proven closed before the comparison, and its removal is refused while anything opens it.
     """
     info = file.lstat()
     if entry_signature(info) != signature:
         return
-    lease = write_lease(file) if stat.S_ISREG(info.st_mode) else nullcontext()
+    regular = stat.S_ISREG(info.st_mode)
+    leased = regular and sys.platform != "darwin"
+    lease = write_lease(file) if leased else nullcontext()
     with lease as descriptor:
         if descriptor is not None and entry_signature(os.fstat(descriptor)) != signature:
             return
@@ -1957,15 +2123,27 @@ def unlink_unchanged(file, signature, held):
         except FileExistsError:
             raise Hold("something already has the name a file is set aside under")
         try:
+            if regular and not leased:
+                require_closed(held, probe)
             moved = entry_signature(held.lstat())
-            if moved[:4] + moved[5:] != signature[:4] + signature[5:]:  # renaming changes ctime
+            if moved[:4] + moved[5:] != signature[:4] + signature[5:]:  # renaming and linking change ctime
                 raise Hold("a file was replaced during deletion")
             if unpreserved_attributes(held):  # written by name since the check; no name leads here now
                 raise Hold("has extended attributes that nothing would restore")
             if descriptor is not None and fcntl.fcntl(descriptor, F_GETLEASE) != fcntl.F_WRLCK:
                 raise Hold("a process opened a file during deletion")
-            held.unlink()
+            if regular and not leased:
+                try:
+                    unlink_unless_busy(held)
+                except OSError as error:
+                    if error.errno == errno.EBUSY:
+                        raise Hold("a process opened a file during deletion")
+                    raise
+            else:
+                held.unlink()
         except BaseException:
+            if os.path.lexists(probe) and os.path.lexists(held) and os.path.samestat(probe.lstat(), held.lstat()):
+                probe.unlink()  # stopped between the two steps of the proof
             if os.path.lexists(held):
                 put_back(held, file)
             raise
@@ -1983,7 +2161,7 @@ def delete_checkout(path, verified, tip):
         for rel, signature in sorted(verified.items(), key=lambda item: item[0] in tracked):
             file = path / rel
             if not linked_parent(path, rel) and os.path.lexists(file):
-                unlink_unchanged(file, signature, holding / rel)
+                unlink_unchanged(file, signature, holding / rel, busy_probe(holding))
     finally:
         remove_empty_tree(holding)
     finish_reclaim(path, tip)
@@ -2042,7 +2220,7 @@ def move_within_recovery(path, destination):
 
 def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes, relocated=lambda old, new: None):
     """Delete one recovery checkout and return its size, or raise Hold and leave it rebuildable."""
-    require_deletion_platform()
+    require_deletion_platform(None if dry_run else reclaim_staging())  # a dry run writes nothing, not even a probe
     if path.resolve() != path:
         raise Hold("unexpected layout")
     reclaim_owner_hold(path, entry, owned)  # before anything about a checkout someone holds is changed
@@ -2124,7 +2302,7 @@ def reclaim_run(owned, repos, dry_run, verbose):
     registered, sizes, reasons = {}, {}, {}
     freed, freed_bytes, failed, late = 0, 0, False, False
     total, unmeasured = 0, False
-    deletes = not dry_run and sys.platform.startswith("linux")
+    deletes = not dry_run and (sys.platform.startswith("linux") or sys.platform == "darwin")
     verb = "would reclaim" if dry_run else "reclaim"
     try:
         def free_to_repair(folder, entry):
