@@ -441,10 +441,22 @@ seed_agent_workflow_defaults() {
   fi
 }
 
+seed_model_route_overrides() {
+  # The notes model router reads this file for this machine's paused providers and pins, and an
+  # operator edits it by hand, so it is created only when absent and never rewritten. A dangling
+  # symlink counts as present. The path must match the router's local.json lookup.
+  local config="${XDG_CONFIG_HOME:-$HOME/.config}/model-route/local.json"
+  if [[ ! -e "$config" && ! -L "$config" ]]; then
+    (umask 077; mkdir -p "$(dirname -- "$config")"; set -o noclobber
+      printf '%s\n' '{"paused_providers": [], "pins": []}' > "$config")
+  fi
+}
+
 link_pi_extensions() {
   link_pi_agents
   seed_pi_subagent_settings
   seed_agent_workflow_defaults
+  seed_model_route_overrides
   local pi_extensions_source="$notes_repo/agents/pi-extensions"
 
   [[ -d "$pi_extensions_source" ]] || return 0
