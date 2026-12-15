@@ -5,6 +5,8 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import queue
+import shlex
 import shutil
 import struct
 import socket
@@ -12,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -19,6 +22,51 @@ TOOL = Path(__file__).resolve().parents[1] / "bin/notes-task.py"
 # Hermetic: settings in the caller's shell must not steer the tool or Git under test.
 for key in [k for k in os.environ if k.startswith(("NOTES_", "GIT_", "AKAGENT_"))]:
     del os.environ[key]
+
+
+class Running:
+    """A started command whose combined output is read as it arrives."""
+    def __init__(self, command, env):
+        self.command = command
+        self.process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, text=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.lines, self.seen = queue.Queue(), []
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        with self.process.stdout:
+            for line in self.process.stdout:
+                self.lines.put(line)
+        self.lines.put(None)
+
+    def line_containing(self, text, timeout=60):
+        """The next output line containing `text` (with None, read to the end); None at the end of the output or
+        after `timeout` seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(deadline - time.monotonic(), 0))
+            except queue.Empty:
+                return None
+            if line is None:
+                self.lines.put(None)
+                return None
+            self.seen.append(line)
+            if text is not None and text in line:
+                return line
+
+    def read_rest(self, timeout=10):
+        self.line_containing(None, timeout)
+        return "".join(self.seen)
+
+    def finish(self, timeout=60):
+        """Exit status and whole output, stopping the command if it outlives `timeout` seconds."""
+        try:
+            status = self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            status = self.process.wait()
+        return status, self.read_rest()
 
 
 class NotesTaskTest(unittest.TestCase):
@@ -661,6 +709,108 @@ else:
         self.assertEqual(waiting.returncode, 0, out + reported + err)
         self.assertIn("waiting for publish.lock (holder pid unknown", reported)
         self.assertFalse(lock.with_name("publish.lock.holder").exists())
+
+    def blocking_git(self, block):
+        """Environment for a git that, at its first argument equal to `block`, touches `ready` and then waits for
+        `release` to exist (at most about a minute) before running; returns (environment, ready, release)."""
+        bin_dir = self.root / "blocking-bin"
+        if not bin_dir.exists():
+            bin_dir.mkdir()
+            (bin_dir / "git").write_text(f"""#!/bin/sh
+for arg in "$@"; do
+  if [ -n "$FAKE_GIT_BLOCK" ] && [ "$arg" = "$FAKE_GIT_BLOCK" ]; then
+    : > "$FAKE_GIT_READY"
+    n=0
+    while [ ! -e "$FAKE_GIT_RELEASE" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
+    break
+  fi
+done
+exec {shlex.quote(shutil.which("git"))} "$@"
+""")
+            (bin_dir / "git").chmod(0o755)
+        self.blocks = getattr(self, "blocks", 0) + 1
+        ready, release = self.root / f"git-ready-{self.blocks}", self.root / f"git-release-{self.blocks}"
+        self.addCleanup(release.touch)
+        return ({"PATH": f"{bin_dir}{os.pathsep}{self.env['PATH']}", "FAKE_GIT_BLOCK": block,
+                 "FAKE_GIT_READY": str(ready), "FAKE_GIT_RELEASE": str(release)}, ready, release)
+
+    def start(self, *command, **extra_env):
+        running = Running(command, {**self.env, **extra_env})
+        self.addCleanup(running.finish, 0)
+        return running
+
+    def wait_until_blocked(self, ready, running):
+        deadline = time.monotonic() + 60
+        while not ready.exists():
+            if running.process.poll() is not None or time.monotonic() > deadline:
+                self.fail(f"{running.command} never reached its blocked git: {running.read_rest()}")
+            time.sleep(0.05)
+
+    def use_real_syncdots(self):
+        """Publish and the tests run the real syncdots, with a dots checkout that has nothing to sync or prune."""
+        self.env["SYNCDOTS_BIN"] = str(TOOL.parent / "dots-sync.sh")
+        self.env["DOTS_REPO"] = str(self.root / "dots-empty")
+        (self.root / "dots-empty").mkdir()
+        return {"NOTES_REPO": str(self.notes), "DOTS_SYNC_NOTES_ONLY": "1"}
+
+    # Git keeps one FETCH_HEAD and one origin/main per clone, so a notes-task fetch, or publish moving main,
+    # during a syncdots notes pull fails that pull. The two take one lock; these tests hold each side inside it.
+    def test_open_publish_and_prune_wait_for_a_running_syncdots_notes_pull(self):
+        sync_env = self.use_real_syncdots()
+        self.open_and_commit("queued-publish")
+        prune_env = {"NOTES_REPO": str(self.notes), "NOTES_TASK_ENABLE_PRUNE": "1"}
+        for command, extra, effect in ((("open", "queued-open"), {}, str(self.wt_root / "queued-open")),
+                                       (("publish", "queued-publish"), {}, "published docs/queued-publish"),
+                                       (("prune", "--idle-hours", "0"), prune_env, "retire worktree queued-open")):
+            with self.subTest(command=command[0]):
+                git_env, ready, release = self.blocking_git("pull")
+                syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
+                waiting = None
+                try:
+                    self.wait_until_blocked(ready, syncdots)
+                    waiting = self.start("python3", str(TOOL), *command, **extra)
+                    reported = waiting.line_containing("waiting for fetch.lock")
+                    if reported is None:
+                        self.fail(f"it ran during the pull: {waiting.read_rest()}")
+                    self.assertIn("phase syncdots", reported)
+                    self.assertIsNone(waiting.process.poll(), "it is still waiting")
+                finally:
+                    release.touch()
+                    sync_status, sync_output = syncdots.finish()
+                    status, output = waiting.finish() if waiting else (None, "")
+                self.assertEqual(sync_status, 0, sync_output)
+                self.assertEqual(status, 0, output)
+                self.assertIn(effect, output)
+
+    def test_syncdots_notes_pull_waits_for_open_publish_and_prune(self):
+        sync_env = self.use_real_syncdots()
+        self.open_and_commit("first-publish")
+        prune_env = {"NOTES_REPO": str(self.notes), "NOTES_TASK_ENABLE_PRUNE": "1"}
+        # publish holds the lock from its fetch through its fast-forward of main, so it is blocked at the latter.
+        for block, command, extra, effect in (
+                ("fetch", ("open", "first-open"), {}, str(self.wt_root / "first-open")),
+                ("merge", ("publish", "first-publish"), {}, "published docs/first-publish"),
+                ("fetch", ("prune", "--idle-hours", "0"), prune_env, "retire worktree first-open")):
+            with self.subTest(command=command[0]):
+                git_env, ready, release = self.blocking_git(block)
+                holder = self.start("python3", str(TOOL), *command, **extra, **git_env)
+                syncdots = None
+                try:
+                    self.wait_until_blocked(ready, holder)
+                    syncdots = self.start(self.env["SYNCDOTS_BIN"], "--verbose", **sync_env)
+                    reported = syncdots.line_containing("waiting for fetch.lock")
+                    if reported is None:
+                        self.fail(f"it pulled during {command[0]}: {syncdots.read_rest()}")
+                    self.assertIn(f"phase {command[0]}", reported)
+                    self.assertIsNone(syncdots.process.poll(), "it is still waiting")
+                finally:
+                    release.touch()
+                    status, output = holder.finish()
+                    sync_status, sync_output = syncdots.finish() if syncdots else (None, "")
+                self.assertEqual(status, 0, output)
+                self.assertIn(effect, output)
+                self.assertEqual(sync_status, 0, sync_output)
+                self.assertIn("result: ok", sync_output)
 
     def test_non_fast_forward_sync_failure_is_retryable(self):
         path = self.open_and_commit("retry")
