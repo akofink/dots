@@ -13,6 +13,9 @@ Agents call this instead of running git worktree or git branch in the notes repo
                                  retire an idle, unowned, unpublished worktree; keep its branch and pin
                                  refs/notes-task/parked/<name> (--checkpoint-dirty commits edits first)
                                  use --legacy-branch <exact-branch> for a clean custom-branch checkout
+  notes-task with-fetch-lock [--wait S] -- <command>
+                                 internal: run <command> holding the lock open, publish and prune take to
+                                 fetch or fast-forward main; syncdots runs its notes pull and push in it
 
 New tasks use the separate NOTES_AGENT_REPO clone by default. Existing task worktrees and
 branches in NOTES_REPO remain attached to that legacy checkout until their owners finish.
@@ -85,6 +88,7 @@ NOTES = Path(os.environ.get("NOTES_REPO", HOME / "dev/repos/notes")).resolve()
 AGENT_NOTES = Path(os.environ.get("NOTES_AGENT_REPO", HOME / "dev/repos/notes-agent")).resolve()
 ROOT = Path(os.environ.get("NOTES_WORKTREE_ROOT", HOME / "dev/worktrees/notes")).resolve()
 PUBLISH_LOCK = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "notes-task" / "publish.lock"
+FETCH_LOCK = PUBLISH_LOCK.with_name("fetch.lock")
 AKAGENT = os.environ.get("AKAGENT_BIN", "akagent")
 TMUX = os.environ.get("TMUX_BIN", "tmux")
 HC = os.environ.get("HC_BIN", "hc")
@@ -300,8 +304,10 @@ def publisher_lock(path=PUBLISH_LOCK, wait=0.0, phase="locked"):
                 continue
             os.close(descriptor)
             if path != PUBLISH_LOCK:
-                raise SystemExit(f"notes-task: another checkout operation (prune, park, open or publish) still held "
-                                 f"{path.name} after {wait:g}s ({holder}); nothing was changed, retry when it finishes")
+                users = "a notes fetch or sync (open, publish, prune or syncdots)" if path == FETCH_LOCK else \
+                    "another checkout operation (prune, park, open or publish)"
+                raise SystemExit(f"notes-task: {users} still held {path.name} after {wait:g}s ({holder}); "
+                                 "nothing was changed, retry when it finishes")
             raise SystemExit(f"notes-task: another notes publication is running ({holder}; waited {wait:g}s); "
                              "preserve state and retry after it finishes")
     HELD_LOCKS[descriptor] = (path, time.time())
@@ -326,6 +332,20 @@ def release_publisher_lock(descriptor):
 @contextmanager
 def retirement_lock(wait=None, phase="checkout"):
     descriptor = publisher_lock(PUBLISH_LOCK.with_name("retirement.lock"), LOCK_WAIT if wait is None else wait, phase)
+    try:
+        yield
+    finally:
+        release_publisher_lock(descriptor)
+
+
+@contextmanager
+def fetch_lock(phase, wait=None):
+    """Keep this process's fetches and fast-forwards of main out of a syncdots notes pull or push, and theirs out
+    of ours (syncdots holds it through `with-fetch-lock`). Git keeps one FETCH_HEAD and one origin/main per clone:
+    a fetch during a pull rewrites the FETCH_HEAD the pull rebases onto ("Cannot rebase onto multiple branches")
+    or moves origin/main under it ("is at X but expected Y"), and moving main fails the pull's fast-forward.
+    Take no other lock while holding it: syncdots takes it inside the sync lock, notes-task inside its own."""
+    descriptor = publisher_lock(FETCH_LOCK, LOCK_WAIT if wait is None else wait, phase)
     try:
         yield
     finally:
@@ -620,7 +640,8 @@ def cmd_open(args):
                          f"refs/heads/{branch}"]).returncode != 0:
         NOTES = ensure_agent_repo()
 
-    git("fetch", "--quiet", "origin")
+    with fetch_lock("open"):
+        git("fetch", "--quiet", "origin")
     if NOTES == AGENT_NOTES:
         initialize_agent_checkout()
     if path.exists():
@@ -677,7 +698,9 @@ def rebase_in_progress(path):
 
 
 def integrate_linear(branch, path, attempts=3):
-    """Rebase the local, unpushed task branch onto main, then fast-forward main; never a merge commit."""
+    """Rebase the local, unpushed task branch onto main, then fast-forward main; never a merge commit.
+
+    The caller holds fetch_lock: this fetches and moves main in the integration clone."""
     if ref_exists(f"refs/remotes/origin/{branch}"):
         raise SystemExit(f"notes-task: {branch} exists on origin; refusing to rebase a pushed branch. "
                          "Report to the operator.")
@@ -739,7 +762,8 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
         if published(branch):
             print(f"notes-task: {branch} is already published")
         else:
-            integrate_linear(branch, path)
+            with fetch_lock("publish"):
+                integrate_linear(branch, path)
 
     # Publish syncs only the owning notes clone; dots, skill links and warmup wait for `syncdots`.
     sync_env = {**os.environ, "NOTES_REPO": str(NOTES), "DOTS_SYNC_NOTES_ONLY": "1"}
@@ -1243,7 +1267,8 @@ def prune_repo(args, owned, cutoff, stats):
     verb = "would retire" if args.dry_run else "retire"
     failed = False
     if not args.dry_run:
-        git("fetch", "--quiet", "origin")
+        with fetch_lock("prune"):
+            git("fetch", "--quiet", "origin")
     candidates = []
     for entry in worktrees():
         path = Path(entry["worktree"]).resolve()
@@ -2103,7 +2128,8 @@ def reclaim_run(owned, repos, dry_run, verbose):
                         and common_dir(repo) == common_dir(original):
                     continue  # an agent "clone" sharing the operator's Git directory is not a separate scope
                 if deletes:  # only what origin's main holds right now counts as published
-                    git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
+                    with fetch_lock("reclaim"):  # one FETCH_HEAD and origin/main per clone, shared with syncdots
+                        git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
                 failed = True
@@ -2385,6 +2411,18 @@ def cmd_inventory(args):
     return 0 if result["complete"] else 1
 
 
+def cmd_with_fetch_lock(args):
+    command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+    if not command:
+        raise SystemExit("notes-task: with-fetch-lock needs a command after --")
+    with fetch_lock(args.phase, args.wait):
+        try:
+            code = subprocess.run(command).returncode
+        except KeyboardInterrupt:
+            return 130
+    return 128 - code if code < 0 else code  # a signal, as a shell reports it
+
+
 def task_id_arg(value):
     # The id becomes both the worktree directory name and the `docs/<id>` branch suffix,
     # so a separator or a pre-applied `docs/` prefix nests the worktree where prune cannot see it.
@@ -2429,6 +2467,11 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
                    help="idle window in hours (default %(default)s)")
+    p = sub.add_parser("with-fetch-lock", help="Internal (syncdots): run a command holding the lock notes-task "
+                       "takes around its fetches and integration, then release it")
+    p.add_argument("--wait", type=float, help="seconds to wait for the lock (default NOTES_TASK_LOCK_WAIT)")
+    p.add_argument("--phase", default="syncdots", help="what the holder is doing, shown to waiters")
+    p.add_argument("argv", nargs=argparse.REMAINDER, metavar="-- command ...")
     args = parser.parse_args()
     if args.command == "open":
         # A publication syncs (pull, then push) in the integration clone after releasing retirement.lock, and
@@ -2447,7 +2490,7 @@ def main():
             return {"park": cmd_park, "prune": cmd_prune, "reclaim": cmd_reclaim}[args.command](args)
     return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
             "inventory": cmd_inventory, "park": cmd_park, "retired": cmd_retired,
-            "reclaim": cmd_reclaim}[args.command](args)
+            "reclaim": cmd_reclaim, "with-fetch-lock": cmd_with_fetch_lock}[args.command](args)
 
 
 if __name__ == "__main__":

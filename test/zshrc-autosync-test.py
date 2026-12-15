@@ -75,8 +75,11 @@ result = subprocess.run([{BASH!r}, str(home/'dev/repos/dots/bin/real-sync.sh'), 
 (home/'done.json').write_text(json.dumps(result.returncode))
 sys.exit(result.returncode)
 ''')
-        (self.dots / "bin/notes-task.py").write_text('''import os, sys
+        # The sync runs its notes pull and push through `with-fetch-lock -- <command>`; run them as given.
+        (self.dots / "bin/notes-task.py").write_text('''import os, subprocess, sys
 from pathlib import Path
+if sys.argv[1] == 'with-fetch-lock':
+    sys.exit(subprocess.run(sys.argv[sys.argv.index('--') + 1:]).returncode)
 assert sys.argv[1:] == ['prune']
 Path(os.environ['TEST_HOME'], 'pruned').write_text('fake cleanup only')
 ''')
