@@ -1836,7 +1836,8 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertIn("would reclaim swept", self.tool("prune", "--dry-run").stdout)
         self.assertTrue(path.exists())
         self.assertIn("reclaim 1 of 1 retired checkouts", self.tool("prune").stdout)
-        self.assertFalse(path.exists())
+        self.assertEqual(list((self.wt_root / ".notes-task-retired").rglob("swept.md")), [])
+        self.assertNotIn(".notes-task-retired", self.registered())
 
     def test_reclaim_keeps_what_git_cannot_rebuild(self):
         cases = {
