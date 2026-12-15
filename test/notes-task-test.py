@@ -2078,13 +2078,17 @@ scope["delete_checkout"] = die
         self.assertIn(str(path), self.registered())
 
     def test_a_move_git_did_not_record_is_repaired(self):
-        for command in ("open", "reclaim"):
-            with self.subTest(command):
-                path = self.retire(f"halfmoved-{command}")
+        for command, direction in (("open", "out"), ("reclaim", "out"), ("open", "back"), ("reclaim", "back")):
+            with self.subTest(command=command, direction=direction):
+                path = self.retire(f"halfmoved-{command}-{direction}")
                 self.age(path, 8)
                 staged = self.wt_root / ".notes-task-retired" / ".reclaim" / path.parent.name / path.name
                 staged.parent.mkdir(parents=True)
-                path.rename(staged)
+                if direction == "out":  # killed moving into staging
+                    path.rename(staged)
+                else:  # killed returning from staging
+                    self.git(self.notes, "worktree", "move", str(path), str(staged))
+                    staged.rename(path)
                 if command == "open":
                     opened = Path(self.tool("open", path.name).stdout.strip())
                     self.assertEqual((opened / f"{path.name}.md").read_text(), "report\n")

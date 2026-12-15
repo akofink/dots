@@ -1676,7 +1676,10 @@ def delete_checkout(path, verified):
 
 
 def repair_recovery(repos):
-    """A run killed inside `git worktree move` leaves the folder moved and Git still naming the old path."""
+    """A reclaim killed inside `git worktree move` leaves the folder moved and Git still naming the old path.
+
+    Only reclaim's own moves, into or out of staging, are repaired; any other mismatch stays held.
+    """
     admins = {common_dir(repo) / "worktrees": repo for repo in repos if repo.is_dir()}
     for container in recovery_containers():
         for path in container.iterdir():
@@ -1687,8 +1690,9 @@ def repair_recovery(repos):
             repo = admins.get(admin.parent.resolve())
             if repo is None or not (admin / "gitdir").is_file():
                 continue
-            recorded = admin / (admin / "gitdir").read_text().strip()
-            if not recorded.exists():
+            recorded = Path(os.path.normpath(admin / (admin / "gitdir").read_text().strip()))
+            ours = reclaim_staging() in (path.parent.parent, recorded.parent.parent.parent)
+            if ours and not recorded.exists():
                 git("worktree", "repair", str(path), cwd=repo)
 
 
