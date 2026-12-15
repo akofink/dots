@@ -851,29 +851,29 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         sync_env = {**self.use_real_syncdots(), "NOTES_REPO": str(self.operator_notes)}
         hooks = Path(self.git(self.operator_notes, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
         hooks.mkdir(exist_ok=True)
-        # Pauses, once, the git of a process started with FAKE_REF_PAUSE_WHEN as it moves a ref in that state.
-        (hooks / "reference-transaction").write_text("""#!/usr/bin/env bash
-state=$1 refs=$(cat)
-[ -n "$FAKE_REF_PAUSE_WHEN" ] && [ ! -e "$FAKE_REF_READY" ] || exit 0
-eval "$FAKE_REF_PAUSE_WHEN" || exit 0
-: > "$FAKE_REF_READY"
+        # Pauses, once, the git of a process started with FAKE_PAUSE_WHEN when that condition holds in the hook.
+        for hook in ("reference-transaction", "post-rewrite"):
+            (hooks / hook).write_text("""#!/usr/bin/env bash
+hook=${0##*/} state=$1 refs=$(cat)
+[ -n "$FAKE_PAUSE_WHEN" ] && [ ! -e "$FAKE_PAUSE_READY" ] || exit 0
+eval "$FAKE_PAUSE_WHEN" || exit 0
+: > "$FAKE_PAUSE_READY"
 n=0
-while [ ! -e "$FAKE_REF_RELEASE" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
+while [ ! -e "$FAKE_PAUSE_RELEASE" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
 """)
-        (hooks / "reference-transaction").chmod(0o755)
+            (hooks / hook).chmod(0o755)
         racer = self.root / "pull-racer"
         self.git(self.root, "clone", "--quiet", str(self.remote), str(racer))
         self.configure(racer)
         rebase_merge = Path(self.git(self.operator_notes, "rev-parse", "--path-format=absolute", "--git-path",
                                      "rebase-merge"))
         # Where each pull is held: a fast-forward has written main's new index but not yet moved main, and a
-        # rebase has put HEAD back on main but not yet removed rebase-merge.
+        # rebase has put HEAD back on main (post-rewrite runs then) but not yet removed rebase-merge.
         for task, local_commit, pause_when, held in (
-                ("pull-fast-forward", False, '[ "$state" = prepared ] && [[ $refs == *" refs/heads/main"* ]]',
+                ("pull-fast-forward", False, '[ "$hook" = reference-transaction ] && [ "$state" = prepared ] && '
+                                             '[[ $refs == *" refs/heads/main"* ]]',
                  lambda: self.git(self.operator_notes, "status", "--porcelain", "--untracked-files=no") != ""),
-                ("pull-rebase", True, '[ "$state" = committed ] && [[ $refs == *" HEAD"* ]] && git symbolic-ref '
-                                      '-q HEAD >/dev/null && [ -d "$(git rev-parse --git-path rebase-merge)" ]',
-                 rebase_merge.is_dir)):
+                ("pull-rebase", True, '[ "$hook" = post-rewrite ]', rebase_merge.is_dir)):
             with self.subTest(pull=task):
                 self.git(self.operator_notes, "branch", f"docs/{task}")
                 path = Path(self.tool("open", task).stdout.strip())
@@ -889,11 +889,11 @@ while [ ! -e "$FAKE_REF_RELEASE" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n +
                 self.git(racer, "commit", "--quiet", "-m", f"elsewhere before {task}")
                 self.git(racer, "pull", "--quiet", "--rebase")
                 self.git(racer, "push", "--quiet")
-                ready, release = self.root / f"ref-ready-{task}", self.root / f"ref-release-{task}"
+                ready, release = self.root / f"pause-ready-{task}", self.root / f"pause-release-{task}"
                 self.addCleanup(release.touch)
                 syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env,
-                                      FAKE_REF_PAUSE_WHEN=pause_when, FAKE_REF_READY=str(ready),
-                                      FAKE_REF_RELEASE=str(release))
+                                      FAKE_PAUSE_WHEN=pause_when, FAKE_PAUSE_READY=str(ready),
+                                      FAKE_PAUSE_RELEASE=str(release))
                 publish = None
                 try:
                     self.wait_until_blocked(ready, syncdots)
