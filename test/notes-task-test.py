@@ -887,6 +887,34 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                                        "--git-path", "index.lock")).exists(), "an index lock was stranded")
         self.assertEqual(list(scratch.glob("*")), [], "the scratch checkout was left behind")
 
+    def test_a_dirty_sync_cancelled_while_it_holds_the_index_lock_releases_it(self):
+        helper = TOOL.with_name("dots-sync-dirty.py")
+        old = self.git(self.notes, "rev-parse", "HEAD")
+        (self.notes / "next.md").write_text("next\n")
+        self.git(self.notes, "add", "next.md")
+        self.git(self.notes, "commit", "-q", "-m", "next")
+        new = self.git(self.notes, "rev-parse", "HEAD")
+        branch = self.git(self.notes, "symbolic-ref", "HEAD")
+        self.git(self.notes, "update-ref", branch, old)
+        self.git(self.notes, "reset", "-q", "--hard", old)
+        index_lock = Path(self.git(self.notes, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"))
+        driver = (f"import importlib.util, sys\n"
+                  f"spec = importlib.util.spec_from_file_location('dirty', {str(helper)!r})\n"
+                  f"dirty = importlib.util.module_from_spec(spec); spec.loader.exec_module(dirty)\n"
+                  f"dirty.unwind_on_cancel()\n"
+                  f"dirty.advance(dirty.Path({str(self.notes)!r}), {branch!r}, {old!r}, {new!r}, 'origin', "
+                  f"'refs/heads/main')\n")
+        git_env, ready, release = self.blocking_git("push")
+        sync = self.start("python3", "-c", driver, **git_env)
+        self.wait_until_blocked(ready, sync)
+        self.assertTrue(index_lock.exists(), "the push runs while the sync owns the index lock")
+        sync.process.terminate()
+        status, output = sync.finish()
+        release.touch()
+        self.assertEqual(status, 128 + 15, output)
+        self.assertFalse(index_lock.exists(), "the index lock was stranded")
+        self.assertEqual(self.git(self.notes, "rev-parse", branch), old)
+
     @unittest.skipUnless(sys.platform != "win32", "needs a terminal")
     def test_with_fetch_lock_command_can_still_read_the_terminal(self):
         import pty
