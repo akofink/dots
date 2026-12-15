@@ -1782,6 +1782,9 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual((path / "tmp" / "blob.bin").read_text(), "x" * 100)
         self.assertIn("docs/big", self.branches())
 
+    # Reclaim deletes only where a write lease can keep a file opened during removal.
+    linux_only = unittest.skipUnless(sys.platform.startswith("linux"), "reclaim deletes only on Linux")
+
     # Reclaim (user request: get disk back without losing anything that exists only in a recovery checkout).
     def retire(self, name, evidence="evidence"):
         path = self.open_and_commit(name)
@@ -1805,6 +1808,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
     def registered(self):
         return self.git(self.notes, "worktree", "list", "--porcelain")
 
+    @linux_only
     def test_reclaim_frees_old_published_checkout_and_open_rebuilds_it(self):
         path = self.retire("done")
         tip = self.git(path, "rev-parse", "HEAD")
@@ -1824,6 +1828,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         rebuilt = Path(self.tool("open", "done").stdout.strip())
         self.assertEqual((rebuilt / "done.md").read_text(), "report\n")
 
+    @linux_only
     def test_reclaim_archives_evidence_written_after_retirement(self):
         path = self.retire("late-evidence")
         (path / "tmp" / "later.txt").write_text("only copy")
@@ -1833,6 +1838,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         [kept] = (self.notes / "tmp" / "late-evidence").glob("*/tmp/later.txt")
         self.assertEqual(kept.read_text(), "only copy")
 
+    @linux_only
     def test_prune_reclaims_old_recovery_checkouts(self):
         path = self.retire("swept")
         self.age(path, 8)
@@ -1842,6 +1848,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual(list((self.wt_root / ".notes-task-retired").rglob("swept.md")), [])
         self.assertNotIn(".notes-task-retired", self.registered())
 
+    @linux_only
     def test_prune_frees_a_long_idle_checkout_in_the_run_that_retires_it(self):
         path = self.open_and_commit("idle-for-weeks")
         self.tool("publish", "idle-for-weeks")
@@ -1851,6 +1858,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertNotIn(".notes-task-retired", self.registered())
         self.assertFalse(path.exists())
 
+    @linux_only
     def test_reclaim_keeps_what_git_cannot_rebuild(self):
         cases = {
             "dirty": ("has uncommitted changes", lambda p: (p / "dirty.md").write_text("only copy")),
@@ -1878,6 +1886,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual((paths["dirty"] / "dirty.md").read_text(), "only copy")
         self.assertIn("reclaim 0 of 7", output)
 
+    @linux_only
     def test_reclaim_keeps_bytes_a_clean_filter_hides(self):
         path = self.retire("filtered")
         (self.notes / ".git" / "info" / "attributes").write_text("filtered.md filter=local\n")
@@ -1889,6 +1898,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertIn("differs from HEAD byte for byte", self.tool("reclaim", "--verbose").stdout)
         self.assertEqual((path / "filtered.md").read_text(), "report\nLOCAL: only copy\n")
 
+    @linux_only
     def test_reclaim_keeps_unpublished_owned_and_occupied_checkouts(self):
         unpublished = self.open_and_commit("unpublished")
         self.park("unpublished")
@@ -1922,9 +1932,9 @@ print("ready", flush=True)
 sys.stdin.read()
 """
 
+    @linux_only
     def test_reclaim_keeps_a_checkout_a_process_is_using(self):
-        hows = ["cwd", "open", "mmap"] + (["hidden-mmap"] if sys.platform.startswith("linux") else [])
-        for how in hows:
+        for how in ("cwd", "open", "mmap", "hidden-mmap"):
             with self.subTest(how):
                 path = self.retire(f"held-{how}")
                 self.age(path, 8)
@@ -1952,6 +1962,7 @@ sys.stdin.read()
         self.env.update({f"NOTES_TASK_RECLAIM_{key}": value for key, value in settings.items()})
         return self.tool("reclaim").stdout
 
+    @linux_only
     def test_reclaim_count_cap_frees_the_oldest_until_met(self):
         paths = self.aged(three=3, two=2, new=0)
         self.reclaim_with()
@@ -1959,11 +1970,13 @@ sys.stdin.read()
         self.reclaim_with(MAX_COUNT="2")
         self.assertEqual({n for n, p in paths.items() if p.exists()}, {"two", "new"})
 
+    @linux_only
     def test_reclaim_byte_cap_frees_day_old_checkouts(self):
         paths = self.aged(older=2, new=0)
         self.assertIn("changed too recently", self.reclaim_with(MAX_BYTES="0"))
         self.assertEqual({n for n, p in paths.items() if p.exists()}, {"new"})
 
+    @linux_only
     def test_reclaim_free_space_floor_frees_day_old_checkouts(self):
         paths = self.aged(older=2, new=0)
         self.reclaim_with(MIN_FREE_BYTES=str(1 << 62))
@@ -1996,7 +2009,7 @@ sys.exit(scope["main"]())
 unlink = pathlib.Path.unlink
 def die_after(self, *args, **kwargs):
     unlink(self, *args, **kwargs)
-    if ".reclaim" in self.parts:
+    if ".reclaim" in self.parts and self.parent.name != "tmp":  # evidence goes first
         os._exit(9)
 pathlib.Path.unlink = die_after
 """
@@ -2012,9 +2025,14 @@ pathlib.Path.unlink = die_after
         self.assertTrue(self.git(staged, "ls-files", "--deleted"), "a file is already gone")
         return staged
 
+    def pinned_drafts(self, name):
+        refs = self.git(self.notes, "for-each-ref", "--format=%(objectname) %(objecttype)",
+                        f"refs/notes-task/reclaimed/{name}/").splitlines()
+        return [self.git(self.notes, "cat-file", "blob", ref.split()[0]) for ref in refs if ref.endswith(" blob")]
+
+    @linux_only
     def test_interrupted_reclaim_finishes_on_the_next_run(self):
         staged = self.interrupt_reclaim("cut")
-        shutil.rmtree(self.notes / "tmp" / "cut")  # the archive must be made again before anything else goes
         admin = self.git(staged, "rev-parse", "--absolute-git-dir")
         Path(admin, "COMMIT_EDITMSG").write_text("drafted after the interruption\n")
         self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
@@ -2023,11 +2041,170 @@ pathlib.Path.unlink = die_after
         self.assertIn("docs/cut", self.branches())
         [evidence] = (self.notes / "tmp" / "cut").glob("*/tmp/shot.txt")
         self.assertEqual(evidence.read_text(), "evidence")
-        self.assertIn("drafted after the interruption", [
-            self.git(self.notes, "cat-file", "blob", ref) for ref in self.git(
-                self.notes, "for-each-ref", "--format=%(objectname)", "refs/notes-task/reclaimed/cut/").split()
-            if self.git(self.notes, "cat-file", "-t", ref) == "blob"])
+        self.assertIn("drafted after the interruption", self.pinned_drafts("cut"))
 
+    # Ignored files go first, so dying after the first delete leaves one of the two.
+    DIE_AFTER_ANY_DELETE = DIE_AFTER_FIRST_DELETE.replace(' and self.parent.name != "tmp"', "")
+
+    def interrupt_between_evidence(self, name, prepare):
+        path = self.retire(name)
+        prepare(path)
+        self.age(path, 8)
+        result = self.killed_reclaim(path, self.DIE_AFTER_ANY_DELETE)
+        self.assertEqual(result.returncode, 9, result.stderr)
+        return self.staged(name)
+
+    @linux_only
+    def test_resumed_reclaim_archives_the_surviving_evidence_again(self):
+        staged = self.interrupt_between_evidence("again", lambda p: (p / "tmp" / "other.txt").write_text("other"))
+        [survivor] = (staged / "tmp").iterdir()
+        content = survivor.read_text()
+        shutil.rmtree(self.notes / "tmp" / "again")
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+        [copy] = (self.notes / "tmp" / "again").glob(f"*/tmp/{survivor.name}")
+        self.assertEqual(copy.read_text(), content)
+
+    @linux_only
+    def test_resumed_reclaim_keeps_a_file_that_is_no_longer_ignored(self):
+        exclude = self.notes / ".git" / "info" / "exclude"
+        exclude.write_text("*.raw\n")
+        path = self.retire("unignored")
+        (path / "capture.raw").write_text("only copy")
+        self.age(path, 8)
+        die = 'scope["delete_checkout"] = lambda *args: os._exit(9)'
+        self.assertEqual(self.killed_reclaim(path, die).returncode, 9)
+        shutil.rmtree(self.notes / "tmp" / "unignored")
+        exclude.write_text("")
+        self.assertIn("has an untracked file", self.tool("reclaim", "--verbose").stdout)
+        self.assertEqual((self.staged("unignored") / "capture.raw").read_text(), "only copy")
+
+    DIE_HOLDING_A_TEMPORARY_NAME = """
+rename = os.rename
+def die_renamed(source, target):
+    rename(source, target)
+    if ".reclaiming-" in str(target) and source.parent.name != "tmp":
+        os._exit(9)
+os.rename = die_renamed
+"""
+
+    @linux_only
+    def test_a_reclaim_stopped_between_rename_and_removal_is_recoverable(self):
+        for command in ("reclaim", "open"):
+            with self.subTest(command):
+                name = f"renamed-{command}"
+                path = self.retire(name)
+                self.age(path, 8)
+                self.assertEqual(self.killed_reclaim(path, self.DIE_HOLDING_A_TEMPORARY_NAME).returncode, 9)
+                self.assertTrue(list(self.staged(name).rglob(".reclaiming-*")))
+                if command == "reclaim":
+                    self.assertIn(f"reclaim {name} (docs/{name}", self.tool("reclaim").stdout)
+                    self.assertNotIn(name, self.registered().replace(f"branch refs/heads/docs/{name}", ""))
+                else:
+                    opened = Path(self.tool("open", name).stdout.strip())
+                    self.assertEqual(self.git(opened, "status", "--porcelain"), "")
+
+    DIE_AFTER_THE_POINTER = """
+unlink = pathlib.Path.unlink
+def die_after(self, *args, **kwargs):
+    unlink(self, *args, **kwargs)
+    if self.name == ".git":
+        os._exit(9)
+pathlib.Path.unlink = die_after
+"""
+
+    @linux_only
+    def test_a_reclaim_stopped_after_the_pointer_keeps_what_git_holds_now(self):
+        for command in ("reclaim", "open"):
+            with self.subTest(command):
+                name = f"pointerless-{command}"
+                path = self.retire(name)
+                self.age(path, 8)
+                admin = Path(self.git(path, "rev-parse", "--absolute-git-dir"))
+                self.assertEqual(self.killed_reclaim(path, self.DIE_AFTER_THE_POINTER).returncode, 9)
+                (admin / "MERGE_HEAD").write_text(self.git(self.notes, "rev-parse", "HEAD") + "\n")
+                if command == "reclaim":
+                    self.assertIn("operation in progress", self.tool("reclaim", "--verbose").stdout)
+                else:
+                    self.assertIn("operation in progress", self.tool("open", name, ok=False).stderr)
+                (admin / "MERGE_HEAD").unlink()
+                (admin / "COMMIT_EDITMSG").write_text("drafted after the pointer went\n")
+                self.tool(*(["reclaim"] if command == "reclaim" else ["open", name]))
+                self.assertIn("drafted after the pointer went", self.pinned_drafts(name))
+                self.assertNotIn(".reclaim", self.registered())
+
+    # The writer acts once the file has been compared, just before it takes its temporary name.
+    SAVE_OVER = """
+rename = os.rename
+def late_save(source, target):
+    if ".reclaiming-" in str(target) and source.name == SAVED:
+        new = source.with_name(".swap")
+        new.write_text("saved over it")
+        os.replace(new, source)
+    rename(source, target)
+os.rename = late_save
+"""
+
+    @linux_only
+    def test_reclaim_keeps_a_file_saved_over_one_it_is_removing(self):
+        for kind in ("file", "link"):
+            with self.subTest(kind):
+                name, saved = f"replaced-{kind}", "shot.txt" if kind == "file" else "link"
+                path = self.retire(name)
+                if kind == "link":
+                    (path / "tmp" / "link").symlink_to("shot.txt")
+                self.age(path, 8)
+                result = self.killed_reclaim(path, f"SAVED = {saved!r}" + self.SAVE_OVER)
+                self.assertIn("a file was replaced during deletion", result.stdout + result.stderr)
+                kept = self.staged(name) / "tmp" / saved
+                self.assertEqual(kept.read_text(), "saved over it")
+                self.assertFalse(kept.is_symlink())
+
+    @linux_only
+    def test_reclaim_deletes_only_against_origins_current_main(self):
+        path = self.retire("rewound")
+        self.age(path, 8)
+        self.git(self.operator_notes, "push", "--quiet", "origin", "main:other")
+        self.git(self.operator_notes, "push", "--quiet", "--force", "origin",
+                 self.git(self.operator_notes, "rev-list", "--max-parents=0", "HEAD") + ":refs/heads/main")
+        self.git(self.notes, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+        self.assertIn("tip is not on origin/main", self.tool("reclaim", "--verbose").stdout)
+        self.git(self.remote, "update-ref", "-d", "refs/heads/main")
+        result = self.tool("reclaim", ok=False)
+        self.assertIn("skipped agent-notes", result.stderr)
+        self.assertTrue((path / "rewound.md").exists())
+
+    @linux_only
+    def test_reclaim_keeps_young_checkouts_when_it_cannot_finish_sizing(self):
+        path = self.retire("unsized")
+        self.age(path, 2)
+        self.env["NOTES_TASK_RECLAIM_MAX_BYTES"] = "0"
+        # The budget runs out inside the size walk and nowhere else.
+        spent = 'scope["over_budget"] = lambda: sys._getframe(1).f_code.co_name == "disk_bytes"'
+        output = self.killed_reclaim(path, spent).stdout
+        self.assertIn("reclaim 0 of 1", output)
+        self.assertIn("recovery size not fully measured", output)
+        self.assertTrue(path.exists())
+
+    def test_reclaim_deletes_nothing_without_write_leases(self):
+        path = self.retire("elsewhere-platform")
+        self.age(path, 8)
+        for command in ('["notes-task", "reclaim"]', '["notes-task", "reclaim", "--dry-run"]',
+                        '["notes-task", "prune"]'):
+            with self.subTest(command):
+                driver = f"""
+import runpy, sys
+tool = runpy.run_path({str(TOOL)!r}, run_name="driver")
+sys.platform = "darwin"
+sys.argv = {command}
+sys.exit(tool["main"]())
+"""
+                env = {**self.env, "NOTES_REPO": str(self.notes), "NOTES_TASK_ENABLE_PRUNE": "1"}
+                result = subprocess.run([sys.executable, "-c", driver], env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("deleting is supported only on Linux: 1", result.stdout)
+                self.assertTrue((path / "elsewhere-platform.md").exists())
+
+    @linux_only
     def test_open_restores_an_interrupted_reclaim_with_permissions_group_and_mtime(self):
         others = [group for group in os.getgroups() if group != os.getgid()]
         expected = {}
@@ -2054,6 +2231,7 @@ pathlib.Path.unlink = die_after
         [evidence] = (self.notes / "tmp" / "back").glob("*/tmp/shot.txt")
         self.assertEqual(evidence.read_text(), "evidence")
 
+    @linux_only
     def test_open_restores_wildcard_names_without_touching_their_neighbors(self):
         path = self.open_and_commit("star", name="a*.md")
         (path / "ab.md").write_text("neighbor\n")
@@ -2064,7 +2242,7 @@ pathlib.Path.unlink = die_after
         self.age(self.retired("star"), 8)
         die = """
 import json
-def die(path, verified):
+def die(path, *rest):
     (path / "a*.md").unlink()
     os._exit(9)
 scope["delete_checkout"] = die
@@ -2075,6 +2253,7 @@ scope["delete_checkout"] = die
         self.assertEqual((opened / "a*.md").read_text(), "report\n")
         self.assertEqual((opened / "ab.md").read_text(), "edited since\n")
 
+    @linux_only
     def test_reclaim_rechecks_a_checkout_staged_before_verification_finished(self):
         path = self.retire("unchecked")
         self.age(path, 8)
@@ -2086,6 +2265,7 @@ scope["delete_checkout"] = die
         self.assertEqual((path / "unchecked.md").read_text(), "written since")
         self.assertIn(str(path), self.registered())
 
+    @linux_only
     def test_a_move_git_did_not_record_is_repaired(self):
         for command, direction in (("open", "out"), ("reclaim", "out"), ("open", "back"), ("reclaim", "back")):
             with self.subTest(command=command, direction=direction):
@@ -2106,6 +2286,7 @@ scope["delete_checkout"] = die
                     self.assertFalse(staged.exists())
                 self.assertNotIn(".notes-task-retired", self.registered())
 
+    @linux_only
     def test_reclaim_never_unlinks_a_file_that_appears_during_deletion(self):
         path = self.retire("appears")
         self.age(path, 8)
@@ -2126,6 +2307,7 @@ scope["write_manifest"] = appear
         self.assertEqual((opened / "appears.md").read_text(), "report\n")
         self.assertEqual((opened / "appeared.md").read_text(), "only copy")
 
+    @linux_only
     def test_open_rebuilds_a_reclaimed_checkout_at_its_retained_tip(self):
         path = self.retire("kept-tip")
         tip = self.git(path, "rev-parse", "HEAD")
@@ -2136,6 +2318,7 @@ scope["write_manifest"] = appear
         rebuilt = Path(self.tool("open", "kept-tip").stdout.strip())
         self.assertEqual(self.git(rebuilt, "rev-parse", "HEAD"), tip)
 
+    @linux_only
     def test_reclaim_does_not_trust_an_archive_that_links_back_to_the_checkout(self):
         path = self.open_and_commit("linked", name="docs/linked.md")
         self.tool("publish", "linked")
@@ -2153,6 +2336,7 @@ scope["write_manifest"] = appear
                   if not copy.parents[1].is_symlink()]
         self.assertEqual([copy.read_text() for copy in copies], ["evidence"])
 
+    @linux_only
     def test_reclaim_leaves_a_redirected_recovery_folder_alone(self):
         path = self.retire("redirected")
         self.age(path, 8)
@@ -2162,6 +2346,7 @@ scope["write_manifest"] = appear
         self.assertIn("unexpected layout", self.tool("reclaim", "--verbose").stdout)
         self.assertTrue((elsewhere / "redirected" / "redirected.md").exists())
 
+    @linux_only
     def test_reclaim_skips_a_clone_it_cannot_fetch(self):
         path = self.retire("offline")
         self.age(path, 8)
@@ -2171,19 +2356,7 @@ scope["write_manifest"] = appear
         self.assertIn("skipped agent-notes", result.stderr)
         self.assertTrue(path.exists())
 
-    @unittest.skipUnless(shutil.which("lsof"), "needs lsof")
-    def test_reclaim_macos_probe_sees_holders_and_writes_nothing(self):
-        path = self.retire("probe")
-        module = self.load_module()
-        module.ROOT = self.wt_root.resolve()
-        folders = (path.parent.parent, path.parent, path)
-        before = [folder.stat().st_mtime_ns for folder in folders]
-        module.lsof_holder(path)
-        self.assertEqual([folder.stat().st_mtime_ns for folder in folders], before)
-        with open(path / "probe.md"):
-            with self.assertRaisesRegex(module.Hold, "a process is using it"):
-                module.lsof_holder(path)
-
+    @linux_only
     def test_reclaim_and_open_keep_an_emptied_checkout_nothing_verified(self):
         path = self.retire("norecord")
         staged = self.wt_root / ".notes-task-retired" / ".reclaim" / path.parent.name / path.name
@@ -2194,6 +2367,7 @@ scope["write_manifest"] = appear
         self.assertIn("nothing records", self.tool("open", "norecord", ok=False).stderr)
         self.assertIn(".reclaim", self.registered())
 
+    @linux_only
     def test_open_refuses_an_interrupted_reclaim_whose_tip_has_moved(self):
         staged = self.interrupt_reclaim("moved-tip")
         self.git(staged, "commit", "--quiet", "--allow-empty", "-m", "after the interruption")
@@ -2201,6 +2375,7 @@ scope["write_manifest"] = appear
         self.assertIn("deletion record does not match", self.tool("open", "moved-tip", ok=False).stderr)
         self.assertEqual(self.git(staged, "ls-files", "--deleted"), missing)
 
+    @linux_only
     def test_reclaim_never_moves_or_records_through_a_link(self):
         for planted in ("container", "record"):
             with self.subTest(planted):
@@ -2222,6 +2397,21 @@ scope["write_manifest"] = appear
                 left = path if planted == "container" else container / path.name
                 self.assertEqual((left / f"{path.name}.md").read_text(), "report\n")
 
+    @linux_only
+    def test_reclaim_does_not_repair_through_a_linked_admin_directory(self):
+        path = self.retire("linked-admin")
+        self.age(path, 8)
+        admin = Path(self.git(path, "rev-parse", "--absolute-git-dir"))
+        staged = self.wt_root / ".notes-task-retired" / ".reclaim" / path.parent.name / path.name
+        staged.parent.mkdir(parents=True)
+        path.rename(staged)
+        admin.rename(self.root / "admin")
+        admin.symlink_to(self.root / "admin")
+        self.tool("reclaim", ok=False)
+        self.assertEqual((self.root / "admin" / "gitdir").read_text().strip(), str(path / ".git"))
+        self.assertTrue((staged / "linked-admin.md").exists())
+
+    @linux_only
     def test_reclaim_does_not_rebind_an_unrelated_offline_worktree(self):
         self.retire("other")
         offline = self.open_and_commit("offline-disk")
@@ -2232,7 +2422,7 @@ scope["write_manifest"] = appear
         self.assertIn(f"worktree {offline.resolve()}", self.registered())
         self.assertNotIn(f"worktree {stale.resolve()}", self.registered())
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "write leases are Linux")
+    @linux_only
     def test_reclaim_keeps_a_file_opened_after_it_was_compared(self):
         path = self.retire("late")
         self.age(path, 8)
@@ -2251,16 +2441,19 @@ os.rename = late_writer
         staged = self.staged("late")
         self.assertEqual(self.git(staged, "status", "--porcelain"), "")
 
+    @linux_only
     def test_reclaim_keeps_extended_attributes_nothing_would_restore(self):
-        path = self.retire("tagged")
-        if sys.platform == "darwin":
-            subprocess.run(["xattr", "-w", "user.note", "only copy", str(path / "tagged.md")], check=True)
-        else:
-            os.setxattr(path / "tagged.md", "user.note", b"only copy")
-        self.age(path, 8)
-        self.assertIn("extended attributes", self.tool("reclaim", "--verbose").stdout)
-        self.assertTrue((path / "tagged.md").exists())
+        for name, tagged in (("tagged-file", "tagged-file.md"), ("tagged-folder", "tmp"), ("tagged-cruft", "tmp/.DS_Store")):
+            with self.subTest(tagged):
+                path = self.retire(name)
+                if tagged.endswith(".DS_Store"):
+                    (path / tagged).write_text("Finder")
+                os.setxattr(path / tagged, "user.note", b"only copy")
+                self.age(path, 8)
+                self.assertIn(f"keep retired {name}: has extended attributes", self.tool("reclaim", "--verbose").stdout)
+                self.assertTrue((path / f"{name}.md").exists())
 
+    @linux_only
     def test_prune_does_not_count_a_redirected_fetch_for_the_clone(self):
         path = self.retire("redirected-fetch")
         self.age(path, 8)
@@ -2273,6 +2466,7 @@ os.rename = late_writer
         self.assertIn("skipped agent-notes", result.stderr)
         self.assertTrue(path.exists())
 
+    @linux_only
     def test_reclaim_sizes_each_checkout_at_most_once_and_only_when_needed(self):
         clean, dirty = self.retire("clean"), self.retire("dirty")
         (dirty / "dirty.md").write_text("only copy")
@@ -2281,7 +2475,7 @@ os.rename = late_writer
         count = """
 import atexit
 measured, real = [], scope["disk_bytes"]
-scope["disk_bytes"] = lambda path: measured.append(path.name) or real(path)
+scope["disk_bytes"] = lambda path, *bounded: measured.append(path.name) or real(path, *bounded)
 atexit.register(lambda: print("measured", sorted(measured)))
 """
         self.assertIn("measured ['clean']", self.killed_reclaim(None, count).stdout)
@@ -2291,6 +2485,7 @@ atexit.register(lambda: print("measured", sorted(measured)))
         self.assertIn("measured ['dirty', 'older']", self.killed_reclaim(None, count).stdout)
         self.assertTrue(young["new"].exists())
 
+    @linux_only
     def test_reclaim_returns_a_checkout_that_changes_while_being_checked(self):
         from unittest.mock import patch
 
@@ -2318,6 +2513,7 @@ atexit.register(lambda: print("measured", sorted(measured)))
         self.assertEqual(path.parent.stat().st_mtime_ns, retired_at)
         self.assertIn(str(path), self.registered())
 
+    @linux_only
     def test_reclaim_pins_commits_only_the_checkout_reflog_names(self):
         path = self.retire("reflog")
         self.git(path, "checkout", "--quiet", "--detach")

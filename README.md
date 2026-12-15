@@ -214,11 +214,11 @@ for one day while recovery exceeds `NOTES_TASK_RECLAIM_MAX_COUNT` (50) or
 copies under `tmp/`. A run stops after `NOTES_TASK_RECLAIM_BUDGET` (60) seconds and the next run
 continues.
 
-Open and mapped files are checked through `/proc` and file leases on Linux and `lsof` on macOS. An
-ordinary account cannot see every process's working directory, so one it cannot see can lose an emptied
-folder; no file content is lost. On macOS the last comparison and the removal of a file are not locked
-together, as they are on Linux. To preview, then clear a backlog down to what changed in the last day,
-when no agents are publishing:
+Reclaim deletes only on Linux. It needs file leases to keep a file that another process opens during
+removal; macOS has none, so there every recovery checkout stays and retirement frees no disk. Open and
+mapped files are checked through `/proc` and those leases. An ordinary account cannot see every
+process's working directory, so one it cannot see can lose an emptied folder. To preview, then clear a
+backlog down to what changed in the last day, when no agents are publishing:
 
 ```sh
 NOTES_TASK_RECLAIM_MAX_BYTES=0 notes-task reclaim --dry-run --verbose
