@@ -214,9 +214,10 @@ for one day while recovery exceeds `NOTES_TASK_RECLAIM_MAX_COUNT` (50) or
 (10 GiB). The caps cannot free what is kept for another reason, unregistered leftovers, or the evidence
 copies under `tmp/`. A run stops after `NOTES_TASK_RECLAIM_BUDGET` (60) seconds and the next run
 continues. A reclaim that finds a deletion a stopped run left half done gives the checkout back whole and
-judges it again like any other, unless it is locked, claimed, or has a mount in or above it; `open` does
-the same. Only `open` can recover a checkout whose folder the stopped run had already removed: reclaim
-keeps it and says so.
+judges it again like any other, unless it is locked, claimed, or has a mount in or above it. An explicit
+`open` of that task restores it the same way, stopping only at a lock or a mount, and moves it to the
+working folder instead of judging it again. Only `open` can recover a checkout whose folder the stopped
+run had already removed: reclaim keeps it and says so.
 
 Reclaim deletes only on Linux. It needs file leases to keep a file that another process opens during
 removal; macOS has none, so there every recovery checkout stays and retirement frees no disk. Open and

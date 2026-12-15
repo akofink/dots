@@ -2007,7 +2007,7 @@ sys.stdin.read()
         self.assertIn("NOTES_TASK_RECLAIM_DAYS must be a whole number of at least 1",
                       self.tool("reclaim", ok=False).stderr)
 
-    def killed_reclaim(self, path, patch_body, *flags, command="reclaim"):
+    def killed_reclaim(self, path, patch_body, *flags, command="reclaim", launcher=()):
         """Run the real reclaim in a process that `patch_body` kills or disturbs partway."""
         driver = f"""
 import os, pathlib, runpy, sys
@@ -2018,7 +2018,7 @@ sys.argv = ["notes-task", {command!r}, *{list(flags)!r}]
 sys.exit(scope["main"]())
 """
         env = {**self.env, "NOTES_REPO": str(self.notes), "NOTES_TASK_ENABLE_PRUNE": "1"}
-        return subprocess.run([sys.executable, "-c", driver], env=env, text=True, capture_output=True)
+        return subprocess.run([*launcher, sys.executable, "-c", driver], env=env, text=True, capture_output=True)
 
     def staged(self, name):
         [path] = (self.wt_root / ".notes-task-retired" / ".reclaim").glob(f"*/{name}")
@@ -2498,11 +2498,6 @@ scope["rename_no_replace"] = arrive
 
     NAMESPACE = """
 import ctypes
-uid, gid = os.getuid(), os.getgid()
-os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-pathlib.Path("/proc/self/setgroups").write_text("deny")
-pathlib.Path("/proc/self/uid_map").write_text(f"0 {uid} 1")
-pathlib.Path("/proc/self/gid_map").write_text(f"0 {gid} 1")
 def mount(source, target):
     assert ctypes.CDLL(None, use_errno=True).mount(os.fsencode(source), os.fsencode(target), None, 4096, None) == 0
 """
@@ -2529,7 +2524,8 @@ def forced(path):
     return unused(path)
 scope["move_within_recovery"], scope["require_unused"] = mount_after, forced
 """
-                result = self.killed_reclaim(path, late_mount, "--verbose")
+                result = self.killed_reclaim(path, late_mount, "--verbose",
+                                             launcher=("unshare", "--user", "--map-root-user", "--mount"))
                 self.assertIn("something is mounted in or above it", result.stdout, result.stderr)
                 self.assertTrue((self.staged(f"mount-{name}") / f"mount-{name}.md").exists())
                 self.assertEqual(sorted(file.name for file in foreign.iterdir()), ["theirs.txt"])
