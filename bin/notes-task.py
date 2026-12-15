@@ -38,8 +38,8 @@ recovery checkout); a socket that accepts connections, or cannot be proven dead,
 special file keep the checkout.
 The recovery checkout under .notes-task-retired retains the branch and Git index.
 Reclaim then deletes recovery checkouts and their registrations, never branch refs, so
-`open` rebuilds them at the retained tip. It runs after an opted-in prune, or alone as `notes-task reclaim`
-under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. It deletes on Linux, where write leases keep a
+`open` rebuilds them at the retained tip. It runs after a prune, or alone as `notes-task reclaim`,
+unless NOTES_TASK_ENABLE_PRUNE=0 turns cleanup off. It deletes on Linux, where write leases keep a
 file that is opened during removal, and on macOS, where the filesystem must first show that it refuses
 to unlink a file any process has open or mapped (unlinkat AT_NODELETEBUSY); elsewhere every
 recovery checkout stays. A checkout goes only when it is on
@@ -2405,9 +2405,23 @@ def reclaim_run(owned, repos, dry_run, verbose):
     return failed
 
 
+def prune_switch():
+    """Why cleanup is off, or None when it runs: it does unless NOTES_TASK_ENABLE_PRUNE=0.
+
+    Any other value but 1 also holds it, so a mistyped opt-out never deletes.
+    """
+    value = os.environ.get("NOTES_TASK_ENABLE_PRUNE", "")
+    if value in ("", "1"):
+        return None
+    if value == "0":
+        return "off (NOTES_TASK_ENABLE_PRUNE=0)"
+    return "held (NOTES_TASK_ENABLE_PRUNE must be 0 or 1)"
+
+
 def cmd_reclaim(args):
-    if not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") != "1":
-        print("notes-task: reclaim held (opt in with NOTES_TASK_ENABLE_PRUNE=1)")
+    off = None if args.dry_run else prune_switch()
+    if off:
+        print(f"notes-task: reclaim {off}")
         return 0
     repos = prune_repos()
     if repos is None:
@@ -2450,8 +2464,9 @@ def cmd_prune(args):
 
 def prune_run(args):
     global NOTES, PRUNE_DEADLINE
-    if not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") != "1":
-        print("notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)")
+    off = None if args.dry_run else prune_switch()
+    if off:
+        print(f"notes-task: pruning {off}")
         return 0
     repos = prune_repos()
     if repos is None:
@@ -2630,8 +2645,8 @@ def main():
         if name == "publish":
             p.add_argument("--no-prune", action="store_true",
                            help="skip managed pruning during this publication; preserve task resources and evidence")
-    p = sub.add_parser("prune", description="Deletion is held pending safety fixes. Set "
-                       "NOTES_TASK_ENABLE_PRUNE=1 to opt in. --dry-run previews without opting in.")
+    p = sub.add_parser("prune", description="Retires idle published worktrees, then reclaims old ones. Set "
+                       "NOTES_TASK_ENABLE_PRUNE=0 to turn it off. --dry-run previews without changing anything.")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--idle-hours", type=float, default=DEFAULT_IDLE_HOURS,
@@ -2643,7 +2658,7 @@ def main():
     p = sub.add_parser("retired", help="Read-only list of recovery checkouts with age and size")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("reclaim", help="Delete recovery checkouts Git can rebuild, keeping branches "
-                       "(needs NOTES_TASK_ENABLE_PRUNE=1)")
+                       "(off with NOTES_TASK_ENABLE_PRUNE=0)")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--verbose", action="store_true")
     p = sub.add_parser("park", help="Remove an idle unowned worktree, keeping its branch and a pinned parked ref")
@@ -2674,7 +2689,7 @@ def main():
             release_publisher_lock(descriptor)
     if (args.command == "park" and not args.dry_run) or (
             args.command in ("prune", "reclaim") and not args.dry_run
-            and os.environ.get("NOTES_TASK_ENABLE_PRUNE") == "1"):
+            and prune_switch() is None):
         with retirement_lock(phase=args.command):
             return {"park": cmd_park, "prune": cmd_prune, "reclaim": cmd_reclaim}[args.command](args)
     return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
