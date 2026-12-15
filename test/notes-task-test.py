@@ -183,8 +183,8 @@ subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
         env = dict(self.env)
         if args and args[0] in ("prune", "reclaim"):
             env["NOTES_REPO"] = str(self.notes)
-            if enable_prune and "--dry-run" not in args:
-                env["NOTES_TASK_ENABLE_PRUNE"] = "1"
+            if not enable_prune and "--dry-run" not in args:
+                env["NOTES_TASK_ENABLE_PRUNE"] = "0"
         result = subprocess.run(["python3", str(TOOL), *args], env=env, text=True, capture_output=True)
         if ok:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -515,9 +515,9 @@ else:
         self.assertIn("pruning skipped (--no-prune)", result.stderr)
         self.assertFalse(marker.exists())
         self.git(self.notes, "merge-base", "--is-ancestor", "docs/real-sync-preserve", "origin/main")
-        del self.env["NOTES_TASK_ENABLE_PRUNE"]
+        self.env["NOTES_TASK_ENABLE_PRUNE"] = "0"
         result = self.tool("publish", "real-sync-preserve")
-        self.assertIn("pruning held pending safety fixes", result.stderr)
+        self.assertIn("pruning off (NOTES_TASK_ENABLE_PRUNE=0)", result.stderr)
         self.assertFalse(marker.exists())
         self.assertTrue((self.wt_root / "real-sync-preserve").is_dir())
 
@@ -554,7 +554,7 @@ else:
         marker = self.root / "state/dots-sync/guidance-changed"
         self.assertEqual(marker.read_text().strip(), "commit=" + self.git(self.notes, "rev-parse", "HEAD"))
 
-    def test_prune_without_opt_in_preserves_eligible_worktree_branch_and_evidence(self):
+    def test_prune_switched_off_preserves_eligible_worktree_branch_and_evidence(self):
         path = self.open_and_commit("held")
         self.tool("publish", "held")
         evidence = path / "tmp/evidence"
@@ -563,13 +563,12 @@ else:
         preview = self.tool("prune", "--dry-run", "--idle-hours", "0")
         self.assertIn("would retire worktree held", preview.stdout)
         before = self.git_metadata()
-        for value in (None, "true"):
-            if value is not None:
-                self.env["NOTES_TASK_ENABLE_PRUNE"] = value
-            result = self.tool("prune", "--idle-hours", "0", enable_prune=False)
-            self.assertEqual(result.stdout.splitlines(), [
-                "notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)"
-            ])
+        # A value that is neither 0 nor 1, such as a mistyped opt-out, holds it too.
+        for value, said in (("0", "off (NOTES_TASK_ENABLE_PRUNE=0)"),
+                            ("true", "held (NOTES_TASK_ENABLE_PRUNE must be 0 or 1)")):
+            self.env["NOTES_TASK_ENABLE_PRUNE"] = value
+            result = self.tool("prune", "--idle-hours", "0")
+            self.assertEqual(result.stdout.splitlines(), [f"notes-task: pruning {said}"])
             self.assertEqual(self.git_metadata(), before)
             self.assertEqual(evidence.read_text(), "keep in place")
 
@@ -2206,7 +2205,7 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         tip = self.git(path, "rev-parse", "HEAD")
         self.age(path, 8)
         held = self.tool("reclaim", enable_prune=False).stdout
-        self.assertIn("reclaim held (opt in with NOTES_TASK_ENABLE_PRUNE=1)", held)
+        self.assertIn("reclaim off (NOTES_TASK_ENABLE_PRUNE=0)", held)
         self.assertIn("would reclaim done (docs/done", self.tool("reclaim", "--dry-run").stdout)
         self.assertTrue((path / "done.md").exists())
 

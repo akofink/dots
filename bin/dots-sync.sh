@@ -17,7 +17,7 @@ pushes. Running it is a side-effecting sync; --help only prints this text.
   --verbose       Show Git and link-setup output; otherwise only on failure.
   --no-prune      Preserve all notes task worktrees, branches, and ignored evidence;
                   skip managed pruning for this invocation only.
-  NOTES_TASK_ENABLE_PRUNE=1 opts in to managed pruning during the safety hold.
+  NOTES_TASK_ENABLE_PRUNE=0 turns managed pruning off.
 
   With --quiet or no terminal on stdin, credential prompts are disabled and each
   network Git command is stopped after DOTS_SYNC_GIT_TIMEOUT seconds (120).
@@ -514,8 +514,12 @@ if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; t
   if [[ "$no_prune" -eq 1 ]]; then
     printf 'Notes task pruning skipped (--no-prune); retained resources are unchanged by cleanup\n' >&2
     phase_end skipped
-  elif [[ "${NOTES_TASK_ENABLE_PRUNE:-}" != 1 ]]; then
-    printf 'notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)\n' >&2
+  elif [[ "${NOTES_TASK_ENABLE_PRUNE:-1}" == 0 ]]; then
+    printf 'notes-task: pruning off (NOTES_TASK_ENABLE_PRUNE=0)\n' >&2
+    phase_end held
+  elif [[ "${NOTES_TASK_ENABLE_PRUNE:-1}" != 1 ]]; then
+    # Like notes-task itself: a mistyped opt-out never deletes.
+    printf 'notes-task: pruning held (NOTES_TASK_ENABLE_PRUNE must be 0 or 1)\n' >&2
     phase_end held
   else
     # Stdout is reserved for the sync result; retained leftovers and errors stay on stderr.

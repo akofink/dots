@@ -187,14 +187,20 @@ for order in '--quiet --no-prune' '--no-prune --quiet'; do
     assertion_failed 'the preservation flag was not reported'
   [[ ! -e "$prune_log" ]] || assertion_failed 'the preservation flag allowed pruning'
 done
-hold_output=$(PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/default-prune-state" \
-  DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1)
-[[ "$hold_output" == *'notes-task: pruning held pending safety fixes (opt in with NOTES_TASK_ENABLE_PRUNE=1)'* ]] ||
-  assertion_failed 'the default pruning hold was not reported'
-[[ ! -e "$prune_log" ]] || assertion_failed 'the default pruning hold allowed pruning'
-NOTES_TASK_ENABLE_PRUNE=1 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
-  XDG_STATE_HOME="$tmpdir/opt-in-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet
-[[ $(<"$prune_log") == pruned ]] || assertion_failed 'the explicit pruning opt-in did not run pruning'
+off_output=$(NOTES_TASK_ENABLE_PRUNE=0 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
+  XDG_STATE_HOME="$tmpdir/off-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1)
+[[ "$off_output" == *'notes-task: pruning off (NOTES_TASK_ENABLE_PRUNE=0)'* ]] ||
+  assertion_failed 'turning pruning off was not reported'
+[[ ! -e "$prune_log" ]] || assertion_failed 'pruning ran while turned off'
+held_output=$(NOTES_TASK_ENABLE_PRUNE=false PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
+  XDG_STATE_HOME="$tmpdir/held-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1)
+[[ "$held_output" == *'notes-task: pruning held (NOTES_TASK_ENABLE_PRUNE must be 0 or 1)'* ]] ||
+  assertion_failed 'a mistyped pruning switch was not reported'
+[[ ! -e "$prune_log" ]] || assertion_failed 'a mistyped pruning switch allowed pruning'
+# Cleanup on every machine by default (requested): an unset switch prunes.
+PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
+  XDG_STATE_HOME="$tmpdir/default-prune-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet
+[[ $(<"$prune_log") == pruned ]] || assertion_failed 'pruning did not run by default'
 rm "$prune_log"
 PRUNE_LOG_FILE="$prune_log" XDG_STATE_HOME="$tmpdir/full-preserve-state" \
   DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --no-prune --quiet
