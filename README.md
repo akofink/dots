@@ -206,8 +206,9 @@ reclaim, which deletes recovery checkouts that Git can rebuild and keeps their b
 `notes-task open` recreates them at the same commit. Ignored files are not recreated; their copy stays
 under the clone's `tmp/`. `notes-task reclaim` runs that step alone, under the same opt-in.
 It keeps anything unpublished (not an ancestor of `origin/main`), modified, owned, in a pane, open or
-mapped by a process, locked, holding a nested repository, or carrying extended attributes nothing would
-restore; `--verbose` prints why. A checkout goes once unchanged for `NOTES_TASK_RECLAIM_DAYS` (7), or
+mapped by a process, locked, holding a nested repository or a mount, or carrying extended attributes or
+ACLs nothing would restore; `--verbose` prints why. A checkout goes once unchanged for
+`NOTES_TASK_RECLAIM_DAYS` (7), or
 for one day while recovery exceeds `NOTES_TASK_RECLAIM_MAX_COUNT` (50) or
 `NOTES_TASK_RECLAIM_MAX_BYTES` (5 GiB), or free space is under `NOTES_TASK_RECLAIM_MIN_FREE_BYTES`
 (10 GiB). The caps cannot free what is kept for another reason, unregistered leftovers, or the evidence

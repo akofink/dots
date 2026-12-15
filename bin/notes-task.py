@@ -40,7 +40,8 @@ under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. It deletes only on Linux; elsew
 recovery checkout stays. A checkout goes only when it is on
 docs/<name> with its tip an ancestor of origin/main, clean, byte-identical to that tip
 (ignored evidence is archived first), unowned, outside panes, not open or mapped by any
-process, and unchanged for NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
+process, with nothing mounted inside and no extended attribute or ACL, and unchanged for
+NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
 NOTES_TASK_RECLAIM_MAX_COUNT (50) checkouts or NOTES_TASK_RECLAIM_MAX_BYTES (5 GiB), or
 the disk has less than NOTES_TASK_RECLAIM_MIN_FREE_BYTES (10 GiB) free, one day unchanged
 is enough. A process this account cannot inspect, whose directory is inside a checkout,
@@ -55,6 +56,7 @@ import argparse
 import collections
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+import ctypes
 from dataclasses import dataclass
 import errno
 try:
@@ -68,6 +70,7 @@ import json
 from multiprocessing import get_context
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -636,13 +639,17 @@ def cmd_open(args):
             raise SystemExit(f"notes-task: {saved} leads outside the recovery folder; preserving it")
         if interrupted:
             clear_git_overrides()
-        if interrupted and not (saved / ".git").is_file():
+        if interrupted and not saved.is_dir():
             try:
-                finish_reclaim(saved, entry["HEAD"])  # every file was already deleted
+                finish_reclaim(saved, entry["HEAD"])  # the folder is already gone
             except (Hold, OSError) as error:
                 raise SystemExit(f"notes-task: preserving {saved}: {error}")
             break
         if interrupted:
+            try:
+                restore_pointer(saved)
+            except (Hold, OSError) as error:
+                raise SystemExit(f"notes-task: preserving {saved}: {error}")
             restore_deleted(saved, entry["HEAD"])  # before the move: a killed restore is retried, not handed out
             if any(not os.path.lexists(saved / rel) for rel in tracked_entries(saved)):
                 raise SystemExit(f"notes-task: {saved} is missing files with no matching deletion record; preserving it")
@@ -1329,9 +1336,9 @@ def disk_bytes(path, bounded=False):
     """Bytes on disk under `path`; None when `bounded` and the time budget ran out before the walk did."""
     total = 0
     for directory, dirs, files in os.walk(path):
-        if bounded and over_budget():
-            return None
         for name in [*dirs, *files]:
+            if bounded and over_budget():
+                return None
             try:
                 info = (Path(directory) / name).lstat()
             except OSError:
@@ -1394,12 +1401,27 @@ def write_lease(file):
         signal.signal(signal.SIGIO, previous)
 
 
+def require_deletion_platform():
+    if not sys.platform.startswith("linux"):
+        raise Hold("deleting is supported only on Linux")  # it relies on write leases
+
+
+def require_no_mounts(path):
+    """A mounted folder shows another filesystem's files, which are not part of this checkout."""
+    prefix = str(path) + os.sep
+    for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+        point = os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), line.split()[4]))
+        if point == str(path) or point.startswith(prefix):
+            raise Hold("something is mounted inside it")
+
+
 def require_unused(path):
     """Refuse when any process has `path` or a file under it as its directory, open or mapped.
 
     /proc hides other users' and non-dumpable processes. The leases below still refuse their
     open and mapped files; one whose directory is inside can lose that emptied folder.
     """
+    require_no_mounts(path)
     prefix = str(path) + os.sep
     for process in Path("/proc").glob("[0-9]*"):
         used = []
@@ -1509,9 +1531,10 @@ def tracked_entries(path, commit="HEAD"):
 
 
 def unpreserved_attributes(file):
-    """Extended attributes that neither Git nor the archive copy restores."""
+    """Extended attributes, POSIX ACLs included, that neither Git nor the archive copy restores."""
     try:
-        return [name for name in os.listxattr(file, follow_symlinks=False) if name.startswith("user.")]
+        # The security label is assigned by the system to whatever is rebuilt.
+        return [name for name in os.listxattr(file, follow_symlinks=False) if name != "security.selinux"]
     except OSError as error:
         if error.errno == errno.ENOTSUP:
             return []
@@ -1662,27 +1685,55 @@ def linked_parent(path, rel):
     return any((path / "/".join(parts[:end])).is_symlink() for end in range(1, len(parts) + 1))
 
 
-def quarantined(file, inode):
-    """The temporary name a file takes while it is checked for the last time and removed."""
-    return file.with_name(f".reclaiming-{inode}")
+# Files being removed wait in `.removing-*` folders beside the staged checkout, at their own relative paths.
+HOLDING_PREFIX = ".removing-"
 
 
-def put_back(doomed, file):
-    """Give a quarantined file its name again, never over a file that has taken it since."""
+def holding_folders(path):
+    if not path.parent.is_dir():
+        return []
+    return [folder for folder in path.parent.iterdir()
+            if folder.name.startswith(HOLDING_PREFIX) and not folder.is_symlink() and folder.is_dir()]
+
+
+def rename_no_replace(source, target):
+    """rename(2) that fails instead of discarding whatever already has the target name."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    at_cwd, no_replace = -100, 1
+    if libc.renameat2(at_cwd, os.fsencode(source), at_cwd, os.fsencode(target), no_replace) != 0:
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), str(target))
+
+
+def put_back(held, file):
+    """Give a set-aside file its name again, never over a file that has taken it since."""
     try:
-        os.link(doomed, file, follow_symlinks=False)
+        os.link(held, file, follow_symlinks=False)
     except FileExistsError:
-        return  # both stay
-    doomed.unlink()
+        if not os.path.samestat(held.lstat(), file.lstat()):
+            return  # both stay
+        # stopped between the two steps of an earlier return: the file already has its name
+    held.unlink()
 
 
-def return_quarantined(path, recorded):
-    """Undo the renames of a run that stopped between quarantining a file and removing it."""
-    for rel, signature in recorded.items():
-        file = path / rel
-        doomed = quarantined(file, signature[0])
-        if not linked_parent(path, rel) and os.path.lexists(doomed) and doomed.lstat().st_ino == signature[0]:
-            put_back(doomed, file)
+def remove_empty_tree(folder):
+    for directory, _, _ in os.walk(folder, topdown=False):
+        try:
+            os.rmdir(directory)
+        except OSError:
+            pass  # something is still in it
+
+
+def return_quarantined(path):
+    """Undo the renames of a run that stopped before removing what it had set aside."""
+    for folder in holding_folders(path):
+        for held in list(tree_files(folder)):
+            rel = held.relative_to(folder).as_posix()
+            if not linked_parent(path, rel):
+                (path / rel).parent.mkdir(parents=True, exist_ok=True)
+                put_back(held, path / rel)
+        remove_empty_tree(folder)
+    if left := holding_folders(path):
+        raise Hold(f"a file set aside during deletion cannot be put back; it is in {left[0]}")
 
 
 def restore_deleted(path, tip):
@@ -1692,11 +1743,11 @@ def restore_deleted(path, tip):
     """
     try:
         recorded = read_manifest(path, tip)
-    except Hold as hold:
-        raise SystemExit(f"notes-task: preserving {path}: {hold}")
-    if recorded is None:
-        return
-    return_quarantined(path, recorded)
+        if recorded is None:
+            return
+        return_quarantined(path)
+    except (Hold, OSError) as error:
+        raise SystemExit(f"notes-task: preserving {path}: {error}")
     tracked = tracked_entries(path, tip)
     missing = [rel for rel in recorded if rel in tracked and not os.path.lexists(path / rel)]
     for rel in missing:
@@ -1723,24 +1774,49 @@ def restore_deleted(path, tip):
     verified_manifest(path).unlink()
 
 
+def restore_pointer(path):
+    """Give a staged checkout its `.git` pointer back when a stopped removal left the folder without it."""
+    if path.is_dir() and not os.path.lexists(path / ".git"):
+        with open(path / ".git", "x") as pointer:
+            pointer.write(f"gitdir: {registered_admin(path)}\n")
+
+
+def remove_emptied_folder(path):
+    """Remove the folders of a checkout with no file left. The pointer goes last and comes back if it cannot."""
+    for directory, _, _ in os.walk(path, topdown=False, onerror=raise_walk_error):
+        if unpreserved_attributes(directory):
+            raise Hold("has extended attributes that nothing would restore")
+        if Path(directory) != path:
+            os.rmdir(directory)  # refuses anything that still holds a file, a new .DS_Store included
+    pointer = path / ".git"
+    content = pointer.read_bytes()
+    pointer.unlink()
+    try:
+        os.rmdir(path)
+    except OSError:
+        with open(pointer, "xb") as handle:
+            handle.write(content)
+        raise
+
+
 def finish_reclaim(path, tip):
     """Drop the registration of a checkout with no file left, keeping what its Git directory names now.
 
     The record alone only says deletion was meant to happen: the empty tree says it did.
     """
+    require_deletion_platform()
     if path.resolve() != path:
         raise Hold("unexpected layout")
     if read_manifest(path, tip) is None:
         raise Hold("nothing records that its deletion was verified")
-    if path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
+    if holding_folders(path) or path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
         raise OSError("a file appeared or changed during deletion and is kept; `open` restores the rest")
     admin = registered_admin(path)
     require_quiet_admin(admin, tip)
     pin_checkout_state(admin, path.name, tip)
     if path.is_dir():
-        (path / ".git").unlink(missing_ok=True)
-        for directory, _, _ in os.walk(path, topdown=False, onerror=raise_walk_error):
-            os.rmdir(directory)  # refuses anything that still holds a file, a new .DS_Store included
+        restore_pointer(path)
+        remove_emptied_folder(path)
     git("worktree", "remove", str(path))  # the folder is gone, so this only drops the registration
     verified_manifest(path).unlink(missing_ok=True)
     for folder in (path.parent, ROOT / RETIRED_DIR / path.parent.name):
@@ -1750,11 +1826,11 @@ def finish_reclaim(path, tip):
             pass
 
 
-def unlink_unchanged(file, signature):
+def unlink_unchanged(file, signature, held):
     """Unlink `file` only while it is still the object that was verified.
 
-    It takes a temporary name first, so what is checked is what gets removed even if another
-    file was saved over the old name. A regular file is also held under a write lease, so an
+    It moves to `held` first, so what is checked is what gets removed even if another file
+    was saved over the old name. A regular file is also held under a write lease, so an
     open that arrived meanwhile shows as a broken lease and is given its file back.
     """
     info = file.lstat()
@@ -1764,31 +1840,36 @@ def unlink_unchanged(file, signature):
     with lease as descriptor:
         if descriptor is not None and entry_signature(os.fstat(descriptor)) != signature:
             return
-        doomed = quarantined(file, info.st_ino)
-        if os.path.lexists(doomed):
-            raise Hold("an interrupted run left a file under a temporary name")
-        os.rename(file, doomed)
+        held.parent.mkdir(parents=True, exist_ok=True)
         try:
-            moved = entry_signature(doomed.lstat())
+            rename_no_replace(file, held)
+        except FileExistsError:
+            raise Hold("something already has the name a file is set aside under")
+        try:
+            moved = entry_signature(held.lstat())
             if moved[:4] + moved[5:] != signature[:4] + signature[5:]:  # renaming changes ctime
                 raise Hold("a file was replaced during deletion")
             if descriptor is not None and fcntl.fcntl(descriptor, F_GETLEASE) != fcntl.F_WRLCK:
                 raise Hold("a process opened a file during deletion")
-            doomed.unlink()
+            held.unlink()
         except BaseException:
-            if os.path.lexists(doomed):
-                put_back(doomed, file)
+            if os.path.lexists(held):
+                put_back(held, file)
             raise
 
 
 def delete_checkout(path, verified, tip):
     """Unlink only what was verified and is still unchanged, then drop the registration."""
     tracked = tracked_entries(path, tip)
-    # Tracked files last: a deletion resumed without its .gitignore would take the evidence for untracked work.
-    for rel, signature in sorted(verified.items(), key=lambda item: item[0] in tracked):
-        file = path / rel
-        if not linked_parent(path, rel) and os.path.lexists(file):
-            unlink_unchanged(file, signature)
+    holding = Path(tempfile.mkdtemp(dir=path.parent, prefix=HOLDING_PREFIX))
+    try:
+        # Tracked files last: a deletion resumed without its .gitignore would take the evidence for untracked work.
+        for rel, signature in sorted(verified.items(), key=lambda item: item[0] in tracked):
+            file = path / rel
+            if not linked_parent(path, rel) and os.path.lexists(file):
+                unlink_unchanged(file, signature, holding / rel)
+    finally:
+        remove_empty_tree(holding)
     finish_reclaim(path, tip)
 
 
@@ -1832,23 +1913,26 @@ def move_within_recovery(path, destination):
 
 def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
     """Delete one recovery checkout and return its size, or raise Hold and leave it rebuildable."""
-    if not sys.platform.startswith("linux"):
-        raise Hold("deleting is supported only on Linux")  # it relies on write leases
+    require_deletion_platform()
     if path.resolve() != path:
         raise Hold("unexpected layout")
+    reclaim_owner_hold(path, entry, owned)  # before anything about a checkout someone holds is changed
     tip = entry.get("HEAD", "")
     resumed = False
     if path.parent.parent == reclaim_staging():
-        if not (path / ".git").is_file():
-            reclaim_owner_hold(path, entry, owned)
+        if not path.is_dir():
             if not dry_run:
                 finish_reclaim(path, tip)
             return 0
         recorded = read_manifest(path, tip)
+        if not dry_run:
+            restore_pointer(path)
+        elif not (path / ".git").is_file():
+            return 0
         if recorded is not None:  # deletion may have started: what is left is verified again, as it is now
             resumed = True
             if not dry_run:
-                return_quarantined(path, recorded)
+                return_quarantined(path)
         elif dry_run:
             raise Hold("an interrupted run left it unchecked")
         else:
@@ -1860,7 +1944,9 @@ def reclaim_checkout(path, entry, recent, owned, dry_run, size_of=disk_bytes):
     require_unused(path)
     signature = stat_signature(path)
     ignored, expected = rebuildable_contents(path)
-    size = size_of(path)
+    size = size_of(path, bounded=True)
+    if size is None:
+        raise Hold("the time budget ran out before it was measured")
     if dry_run:
         return size
     ensure_archived(path, ignored, expected)
@@ -1910,9 +1996,10 @@ def reclaim_run(owned, repos, dry_run, verbose):
     registered, sizes, reasons = {}, {}, {}
     freed, freed_bytes, failed, late = 0, 0, False, False
     total, unmeasured = 0, False
+    deletes = not dry_run and sys.platform.startswith("linux")
     verb = "would reclaim" if dry_run else "reclaim"
     try:
-        if not dry_run:
+        if deletes:
             repair_recovery(repos)
         for repo in repos:
             NOTES = repo
@@ -1920,7 +2007,7 @@ def reclaim_run(owned, repos, dry_run, verbose):
                 if repo != original and os.environ.get("NOTES_TASK_PRUNE_REPOS") and original.is_dir() \
                         and common_dir(repo) == common_dir(original):
                     continue  # an agent "clone" sharing the operator's Git directory is not a separate scope
-                if not dry_run:  # only what origin's main holds right now counts as published
+                if deletes:  # only what origin's main holds right now counts as published
                     git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
