@@ -2480,8 +2480,9 @@ atexit.register(lambda: print("measured", sorted(measured)))
 """
         self.assertIn("measured ['clean']", self.killed_reclaim(None, count).stdout)
         young = self.aged(older=2, new=0)
+        self.age(dirty, 1.5)  # retired after "older", so the cap is first judged on "older" itself
         self.env["NOTES_TASK_RECLAIM_MAX_BYTES"] = "0"
-        # the oldest alone is over the cap, so "new" is never walked and "older" is walked once
+        # one checkout is enough to be over the cap: "new" is never walked and "older" is walked once
         self.assertIn("measured ['dirty', 'older']", self.killed_reclaim(None, count).stdout)
         self.assertTrue(young["new"].exists())
 
