@@ -2418,52 +2418,81 @@ def cmd_inventory(args):
     return 0 if result["complete"] else 1
 
 
+def process_tree(root):
+    """pids below `root` now (ps is on macOS and Linux); a process that has already left is simply absent."""
+    listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+    children = collections.defaultdict(list)
+    for line in listing.splitlines():
+        fields = line.split()  # ps pads its columns
+        if len(fields) == 2 and all(field.isdigit() for field in fields):
+            children[int(fields[1])].append(int(fields[0]))
+    found, queue = [], list(children[root])
+    while queue:
+        pid = queue.pop()
+        found.append(pid)
+        queue.extend(children[pid])
+    return found
+
+
+def signal_pids(pids, number):
+    for pid in pids:
+        try:
+            os.kill(pid, number)
+        except OSError:
+            pass
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 def cmd_with_fetch_lock(args):
     command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
     if not command:
         raise SystemExit("notes-task: with-fetch-lock needs a command after --")
     with fetch_lock(args.phase, args.wait):
-        # The lock must outlive the command: a signal that killed only this wrapper would release it while Git
-        # still writes, so the command (in its own process group, with whatever it started) is stopped and
-        # reaped before the lock is let go.
-        child = subprocess.Popen(command, process_group=0) if sys.version_info >= (3, 11) else subprocess.Popen(command)
-        stopped = []
-        previous = {}
-
-        def stop(number, frame):
-            stopped.append(number)
-
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            previous[number] = signal.signal(number, stop)
+        # The command stays in this terminal's foreground group so a credential or signing prompt still works.
+        # A signal that killed only this wrapper would release the lock while Git still writes, so on one the
+        # command is asked to stop first (a sync helper unwinds its index lock), then whatever it started
+        # that outlived it, and only after all have exited does the lock go.
+        stopped = []  # handlers first: a signal in the instant after the command starts must not kill the wrapper
+        previous = {number: signal.signal(number, lambda number, frame: stopped.append(number))
+                    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
         try:
-            kill_at = None
+            child = subprocess.Popen(command)
+            code, stop_at, below, asked = None, None, [], False
             while True:
-                try:
-                    code = child.wait(timeout=0.2)
+                if code is None:
+                    try:
+                        code = child.wait(timeout=0.2)
+                    except subprocess.TimeoutExpired:
+                        pass
+                else:
+                    time.sleep(0.1)
+                if stopped and stop_at is None:
+                    below, stop_at = process_tree(child.pid), time.monotonic()
+                    signal_pids([child.pid], signal.SIGTERM)
+                if code is not None and not any(alive(pid) for pid in below):
                     break
-                except subprocess.TimeoutExpired:
-                    pass
-                if stopped and kill_at is None:
-                    kill_at = time.monotonic() + 10
-                    signal_group(child, signal.SIGTERM)
-                elif kill_at is not None and time.monotonic() > kill_at:
-                    signal_group(child, signal.SIGKILL)
+                if stop_at is not None:
+                    waited = time.monotonic() - stop_at
+                    if not asked and (code is not None or waited > 10):
+                        signal_pids(below, signal.SIGTERM)
+                        asked = True
+                    if waited > 20:
+                        signal_pids([child.pid, *below], signal.SIGKILL)
+                    if waited > 40:
+                        break  # something unkillable or unreaped; do not hold the lock forever
         finally:
             for number, handler in previous.items():
                 signal.signal(number, handler)
     if stopped:
         return 128 + stopped[0]
     return 128 - code if code < 0 else code  # a signal, as a shell reports it
-
-
-def signal_group(child, number):
-    try:
-        if sys.version_info >= (3, 11):
-            os.killpg(child.pid, number)
-        else:
-            child.send_signal(number)
-    except ProcessLookupError:
-        pass
 
 
 def task_id_arg(value):

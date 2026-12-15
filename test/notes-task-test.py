@@ -812,10 +812,16 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                 self.assertEqual(sync_status, 0, sync_output)
                 self.assertIn("result: ok", sync_output)
 
+    def stop_at_first_commit_editor(self):
+        editor = self.root / "stop-editor.sh"
+        editor.write_text("#!/bin/sh\nsed 's/^pick/edit/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n")
+        editor.chmod(0o755)
+        return str(editor)
+
     def test_syncdots_keeps_a_notes_rebase_it_did_not_start(self):
         sync_env = self.use_real_syncdots()
         # Stopped at its first commit, as a person's own rebase would be when a pull finds it.
-        self.git(self.notes, "-c", "sequence.editor=sed -i s/^pick/edit/", "rebase", "-i", "--root")
+        self.git(self.notes, "-c", f"sequence.editor={self.stop_at_first_commit_editor()}", "rebase", "-i", "--root")
         stopped = Path(self.git(self.notes, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge"))
         self.assertTrue(stopped.is_dir())
         syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env)
@@ -823,11 +829,29 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         self.assertNotEqual(status, 0, output)
         self.assertTrue(stopped.is_dir(), f"syncdots aborted a rebase it did not start: {output}")
 
-    def test_with_fetch_lock_keeps_the_lock_until_a_cancelled_command_has_stopped(self):
+    def test_syncdots_rolls_back_the_notes_rebase_its_own_pull_started(self):
+        sync_env = self.use_real_syncdots()
+        racer = self.root / "rollback-racer"
+        self.git(self.root, "clone", "--quiet", str(self.remote), str(racer))
+        self.configure(racer)
+        for clone, text in ((racer, "remote side\n"), (self.notes, "local side\n")):
+            (clone / "same.md").write_text(text)
+            self.git(clone, "add", "same.md")
+            self.git(clone, "commit", "-q", "-m", "same file")
+        self.git(racer, "push", "-q", "origin", "HEAD:main")
+        syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env)
+        status, output = syncdots.finish()
+        self.assertNotEqual(status, 0, output)
+        rebase = Path(self.git(self.notes, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge"))
+        self.assertFalse(rebase.exists(), f"the failed pull left its rebase behind: {output}")
+        self.assertEqual((self.notes / "same.md").read_text(), "local side\n")
+
+    def test_with_fetch_lock_keeps_the_lock_until_what_a_cancelled_command_started_has_stopped(self):
         lock = [sys.executable, str(TOOL), "with-fetch-lock", "--wait", "0", "--"]
         ready, seen, finished = self.root / "cmd-ready", self.root / "cmd-term", self.root / "cmd-finish"
-        script = (f'trap ": > {seen}" TERM; : > {ready}; while [ ! -e {finished} ]; do sleep 0.05; done')
-        wrapper = subprocess.Popen([*lock, "sh", "-c", script], env=self.env, stdin=subprocess.DEVNULL)
+        # The command leaves at once on SIGTERM; its background writer, like git under timeout(1), outlives it.
+        writer = f'(trap ": > {seen}" TERM; : > {ready}; while [ ! -e {finished} ]; do sleep 0.05; done) & wait'
+        wrapper = subprocess.Popen([*lock, "sh", "-c", writer], env=self.env, stdin=subprocess.DEVNULL)
         self.addCleanup(finished.touch)
         self.addCleanup(wrapper.kill)
         deadline = time.monotonic() + 30
@@ -837,13 +861,67 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         wrapper.terminate()
         while not seen.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertTrue(seen.exists(), "the command was told to stop")
-        self.assertIsNone(wrapper.poll(), "the wrapper waits for the command")
+        self.assertTrue(seen.exists(), "the writer was told to stop")
+        self.assertIsNone(wrapper.poll(), "the wrapper waits for the writer")
         contender = subprocess.run([*lock, "true"], env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(contender.returncode, 0, "the lock is still held while the command runs")
+        self.assertNotEqual(contender.returncode, 0, "the lock is still held while the writer runs")
         finished.touch()
         self.assertEqual(wrapper.wait(timeout=30), 128 + 15)
         self.assertEqual(subprocess.run([*lock, "true"], env=self.env).returncode, 0)
+
+    def test_a_cancelled_dirty_sync_unwinds_and_removes_its_scratch_checkout(self):
+        helper = TOOL.with_name("dots-sync-dirty.py")
+        (self.notes / "local.md").write_text("committed locally\n")
+        self.git(self.notes, "add", "local.md")
+        self.git(self.notes, "commit", "-q", "-m", "local")
+        (self.notes / "README.md").write_text("an uncommitted edit\n")
+        git_env, ready, release = self.blocking_git("rebase")
+        scratch = self.root / "dirty-scratch"
+        sync = self.start("python3", str(helper), str(self.notes), str(scratch), "rebase", **git_env)
+        self.wait_until_blocked(ready, sync)
+        sync.process.terminate()
+        status, output = sync.finish()
+        release.touch()
+        self.assertEqual(status, 128 + 15, output)
+        self.assertFalse(Path(self.git(self.notes, "rev-parse", "--path-format=absolute",
+                                       "--git-path", "index.lock")).exists(), "an index lock was stranded")
+        self.assertEqual(list(scratch.glob("*")), [], "the scratch checkout was left behind")
+
+    @unittest.skipUnless(sys.platform != "win32", "needs a terminal")
+    def test_with_fetch_lock_command_can_still_read_the_terminal(self):
+        import pty
+        command = [sys.executable, str(TOOL), "with-fetch-lock", "--", "sh", "-c",
+                   'printf "Password: "; read answer < /dev/tty; echo "got $answer"']
+        pid, master = pty.fork()
+        if pid == 0:
+            os.execve(command[0], command, self.env)
+        import select
+        deadline, seen = time.monotonic() + 30, b""
+
+        def read_until(text):
+            nonlocal seen
+            while text not in seen and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.2)[0]:
+                    try:
+                        seen += os.read(master, 1024)
+                    except OSError:
+                        return
+
+        read_until(b"Password:")
+        os.write(master, b"hunter\n")
+        read_until(b"got hunter")
+        try:
+            end = time.monotonic() + 10
+            while not (done := os.waitpid(pid, os.WNOHANG))[0] and time.monotonic() < end:
+                time.sleep(0.05)
+            if not done[0]:
+                os.kill(pid, 9)
+                done = os.waitpid(pid, 0)
+            status = done[1]
+        finally:
+            os.close(master)
+        self.assertIn(b"got hunter", seen)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
     def test_non_fast_forward_sync_failure_is_retryable(self):
         path = self.open_and_commit("retry")

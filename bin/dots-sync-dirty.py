@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -147,6 +148,9 @@ def sync(repo, scratch_root, mode="rebase"):
 
 
 if __name__ == "__main__":
+    # A cancelled sync must unwind, not die: the index lock and scratch checkout are removed on the way out.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
     try:
         sync(*sys.argv[1:])
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
