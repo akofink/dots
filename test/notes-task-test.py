@@ -2012,14 +2012,15 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
         try:
             self.wait_until_blocked(ready, syncdots)
-            for command in (("reclaim",), ("prune", "--idle-hours", "0")):
+            for command, phase in ((("reclaim",), "(reclaiming)"),
+                                   (("prune", "--idle-hours", "0"), "(retiring)")):
                 started = time.monotonic()
                 result = subprocess.run(["python3", str(TOOL), *command], text=True, capture_output=True, timeout=60,
                                         env={**self.env, "NOTES_REPO": str(self.notes), "NOTES_TASK_ENABLE_PRUNE": "1",
                                              "NOTES_TASK_FETCH_WAIT": "0.5", "NOTES_TASK_LOCK_WAIT": "300"})
                 self.assertLess(time.monotonic() - started, 30, command)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("skipped", result.stderr, command)
+                self.assertIn(phase, result.stderr, command)
                 self.assertIn("fetch.lock", result.stderr, command)
                 self.assertTrue(reclaimable.exists(), command)
         finally:

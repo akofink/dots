@@ -2141,7 +2141,7 @@ def reclaim_run(owned, repos, dry_run, verbose):
                     with fetch_lock("reclaim", cleanup_fetch_wait()):
                         git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
             except SystemExit as error:
-                print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
+                print(f"notes-task: skipped {repo.name} (reclaiming): {error}", file=sys.stderr)
                 failed = True
                 continue
             for entry in worktrees():
@@ -2296,7 +2296,7 @@ def prune_run(args):
             try:
                 failed |= prune_repo(args, owned, cutoff, stats)
             except SystemExit as error:
-                print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
+                print(f"notes-task: skipped {repo.name} (retiring): {error}", file=sys.stderr)
                 stats["failed"] += 1
                 failed = True
     finally:
