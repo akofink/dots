@@ -12,8 +12,10 @@ Usage: syncdots [--quiet] [--verbose] [--no-prune] [--warmup-child] [-h | --help
 
 Syncs the dots and notes repositories: pulls both, then pushes. A pull
 fast-forwards; only a branch that diverged from its upstream is rebased,
-with its merge commits kept. Running it is a side-effecting sync; --help
-only prints this text.
+with its merge commits kept. A rebase that conflicts is aborted, leaving
+the branch where it was, and its conflicting paths are listed for you to
+integrate by hand. Running it is a side-effecting sync; --help only prints
+this text.
 
   --quiet         Suppress progress messages.
   --verbose       Show Git and link-setup output; otherwise only on failure.
@@ -399,13 +401,11 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 
 # Notes publishes task branches by rebase and fast-forward, so main stays linear
-# and task branches stay ancestors of main. Notes pulls with rebase too; an
-# in-progress notes rebase is aborted on failure so publication can be retried.
+# and task branches stay ancestors of main. Notes pulls with rebase too.
 sync_repo() {
   local repo=$1
   local mode=${2:-rebase}
-  local abort_rebase=${3:-0}
-  local label=$4
+  local label=$3
   local status
   local dirty_paths
   local locked=()
@@ -446,7 +446,7 @@ sync_repo() {
   # "$@" is the network time limit (none at a terminal). It also bounds the rebase or merge, which can wait
   # on a signing prompt.
   run_captured "${locked[@]}" bash -c '
-    repo=$1 abort_rebase=$2 mode=$3; shift 3
+    repo=$1 mode=$2; shift 2
     in_progress() {
       local d
       for d in rebase-merge rebase-apply; do
@@ -477,20 +477,36 @@ sync_repo() {
     fi
     pull "$@"; status=$?
     (( status == 0 )) && exit 0
-    if [[ $abort_rebase == 1 ]]; then
-      for d in rebase-merge rebase-apply; do
-        if [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$d") ]]; then
-          git -C "$repo" rebase --abort ||
-            printf "Unable to abort notes rebase in %s; inspect and preserve the integration checkout\n" "$repo" >&2
-          break
-        fi
-      done
+    # Undo the rebase or merge this pull could not finish. Left in place, it detaches the branch and leaves
+    # conflict markers in the checkout, and the dots checkout holds the syncdots and notes-task that the rest
+    # of this sync and every later one run. The conflict is reported for a person to integrate instead.
+    operation=
+    for d in rebase-merge rebase-apply; do
+      [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$d") ]] && operation=rebase
+    done
+    [[ $mode == merge ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null && operation=merge
+    [[ -n $operation ]] || exit "$status"
+    conflicts=$(git -C "$repo" diff --name-only --diff-filter=U)
+    if ! git -C "$repo" "$operation" --abort; then
+      printf "Unable to abort the %s in %s; inspect and preserve the checkout\n" "$operation" "$repo" >&2
+      exit "$status"
     fi
-    if [[ $mode == merge ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
-      git -C "$repo" merge --abort ||
-        printf "Unable to abort notes merge in %s; inspect and preserve the integration checkout\n" "$repo" >&2
+    branch=$(git -C "$repo" symbolic-ref -q --short HEAD)
+    upstream=$(git -C "$repo" rev-parse --abbrev-ref "@{upstream}")
+    tip=$(git -C "$repo" rev-parse --short HEAD)
+    if [[ -n $conflicts ]]; then
+      if [[ $operation == rebase ]]; then
+        printf "Conflict: rebasing %s onto %s in %s stopped at\n" "$branch" "$upstream" "$repo" >&2
+      else
+        printf "Conflict: merging %s into %s in %s stopped at\n" "$upstream" "$branch" "$repo" >&2
+      fi
+      sed "s/^/  /" <<<"$conflicts" >&2
+      printf "Aborted the %s: %s is back at %s, as before the pull, with no conflict markers.\n" "$operation" "$branch" "$tip" >&2
+      printf "Integrate %s into %s by hand, resolving the conflict, then run syncdots again.\n" "$upstream" "$branch" >&2
+    else
+      printf "Aborted the unfinished %s in %s: %s is back at %s, as before the pull.\n" "$operation" "$repo" "$branch" "$tip" >&2
     fi
-    exit "$status"' bash "$repo" "$abort_rebase" "$mode" "${net_timeout[@]}"
+    exit "$status"' bash "$repo" "$mode" "${net_timeout[@]}"
   status=$?
   if (( status != 0 )); then
     phase_end failed
@@ -542,10 +558,10 @@ dots_head_before=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
 notes_head_before=$(git -C "$notes_repo" rev-parse HEAD 2>/dev/null || :)
 sync_status=0
 if [[ "$notes_only" != 1 ]]; then
-  sync_repo "$dots_repo" rebase 0 dots || sync_status=$?
+  sync_repo "$dots_repo" rebase dots || sync_status=$?
 fi
 notes_status=0
-sync_repo "$notes_repo" rebase 1 notes || notes_status=$?
+sync_repo "$notes_repo" rebase notes || notes_status=$?
 (( notes_status == 0 )) || sync_status=$notes_status
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.

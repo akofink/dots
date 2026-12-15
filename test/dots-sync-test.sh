@@ -513,6 +513,60 @@ set -e
 [[ $(git -C "$conflict_remote" show main:README) == *'remote conflicting content'* ]] ||
   assertion_failed 'the failed rebase changed the upstream notes commit'
 
+# A conflicting dots rebase is aborted too, and the conflict reported for a person to integrate. Left in
+# progress, it detached the branch and put conflict markers in the notes-task the same sync went on to run.
+conflict_dots=$(setup_repo conflict-dots)
+conflict_dots_notes=$(setup_repo conflict-dots-notes)
+conflict_dots_external="$tmpdir/conflict-dots-external"
+notes_task_stand_in() {
+  printf '# notes-task stand-in, %s wording\n' "$1"
+  cat <<'EOF'
+import os, sys
+from pathlib import Path
+assert sys.argv[1:] == ['prune']
+Path(os.environ['PRUNE_LOG_FILE']).write_text('pruned')
+EOF
+}
+mkdir -p "$conflict_dots/bin"
+notes_task_stand_in first > "$conflict_dots/bin/notes-task.py"
+git -C "$conflict_dots" add bin/notes-task.py
+git -C "$conflict_dots" commit -qm 'add notes-task'
+git -C "$conflict_dots" push -q
+git clone -q "$tmpdir/conflict-dots.git" "$conflict_dots_external"
+git -C "$conflict_dots_external" config user.email test@example.com
+git -C "$conflict_dots_external" config user.name test
+notes_task_stand_in upstream > "$conflict_dots_external/bin/notes-task.py"
+git -C "$conflict_dots_external" commit -qam 'upstream wording'
+git -C "$conflict_dots_external" push -q
+notes_task_stand_in local > "$conflict_dots/bin/notes-task.py"
+git -C "$conflict_dots" commit -qam 'local wording'
+conflict_dots_head=$(git -C "$conflict_dots" rev-parse HEAD)
+printf 'local notes beside the dots conflict\n' >> "$conflict_dots_notes/README"
+git -C "$conflict_dots_notes" commit -qam 'local notes beside the dots conflict'
+prune_log="$tmpdir/conflict-dots-prune.log"
+set +e
+conflict_output=$(PRUNE_LOG_FILE="$prune_log" XDG_STATE_HOME="$tmpdir/conflict-dots-state" \
+  DOTS_REPO="$conflict_dots" NOTES_REPO="$conflict_dots_notes" "$script" --quiet 2>&1)
+conflict_status=$?
+set -e
+[[ $conflict_status -ne 0 && "$conflict_output" == *'  dots_pull,failed,'* ]] ||
+  assertion_failed 'sync did not fail the dots pull on a conflicting rebase'
+[[ "$conflict_output" == *"Conflict: rebasing main onto origin/main in $conflict_dots stopped at"$'\n  bin/notes-task.py\n'* ]] ||
+  assertion_failed 'sync did not report the conflicting dots path'
+[[ "$conflict_output" == *'Integrate origin/main into main by hand'* ]] ||
+  assertion_failed 'sync did not leave integrating the dots conflict to a person'
+[[ $(git -C "$conflict_dots" symbolic-ref -q HEAD) == refs/heads/main &&
+  $(git -C "$conflict_dots" rev-parse HEAD) == "$conflict_dots_head" ]] ||
+  assertion_failed 'the dots checkout was not returned to its branch tip'
+[[ ! -e "$(git -C "$conflict_dots" rev-parse --path-format=absolute --git-path rebase-merge)" ]] ||
+  assertion_failed 'the failed dots rebase left rebase-merge state'
+[[ -z $(git -C "$conflict_dots" status --porcelain --untracked-files=no) ]] ||
+  assertion_failed 'the failed dots rebase left conflict markers or changes in the checkout'
+[[ "$conflict_output" == *'  notes_pull,ok,'* && "$conflict_output" == *'  prune,ok,'* && $(<"$prune_log") == pruned ]] ||
+  { printf 'the notes sync after the dots conflict did not run the restored notes-task:\n%s\n' "$conflict_output" >&2; exit 1; }
+[[ $(git -C "$conflict_dots_notes" rev-list --count '@{u}..') -eq 0 ]] ||
+  assertion_failed 'the dots conflict kept the notes commit from being published'
+
 # Unpublished merge commits are published as they are, never flattened. A plain `pull --rebase` replayed both
 # sides of a merge that had resolved a conflict, hit that conflict again and published nothing.
 merges_repo=$(setup_repo merges)
