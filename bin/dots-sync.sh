@@ -369,11 +369,27 @@ run_captured() {
   return "$status"
 }
 
+# Like run_captured, but the command's standard output is this function's, for the caller to read.
+read_captured() {
+  if [[ $verbose -eq 1 ]]; then
+    "$@"
+    return $?
+  fi
+  local output="$state_dir/output.$$" status
+  "$@" 2> "$output"
+  status=$?
+  (( status == 0 )) || cat "$output" >&2
+  rm -f "$output"
+  return "$status"
+}
+
 # notes-task open, publish and prune fetch in the notes clones, and publish fast-forwards main.
 # Git keeps one FETCH_HEAD and one origin/main per clone, so either one during a notes pull fails
 # the pull. The notes pull and push therefore hold the lock notes-task takes for those, through the
-# notes-task beside this script (a DOTS_REPO copy may predate with-fetch-lock). Without python3
-# notes-task cannot run, so there is nothing to wait for.
+# notes-task beside this script (a DOTS_REPO copy may predate with-fetch-lock). So does the check
+# for tracked edits that chooses between the pull and the dirty-checkout sync: publish's fast-forward
+# writes the index before it moves main, so outside the lock its half-done fast-forward reads as
+# staged changes. Without python3 notes-task cannot run, so there is nothing to wait for.
 notes_fetch_lock=()
 if command -v python3 >/dev/null 2>&1; then
   notes_task_tool=$(python3 -c 'import os, sys; print(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), "notes-task.py"))' "${BASH_SOURCE[0]}")
@@ -397,13 +413,18 @@ sync_repo() {
 
   [[ -d "$repo/.git" ]] || return 0
 
-  dirty_paths=$(git -C "$repo" status --short --untracked-files=no)
+  # The check waits for the notes lock, so the phase starts before it and a dirty-checkout sync keeps that start.
+  phase_begin "${label}_pull"
+  dirty_paths=$(read_captured "${locked[@]}" git -C "$repo" status --short --untracked-files=no)
   status=$?
   if (( status != 0 )); then
+    phase_end failed
     printf 'Failed to inspect tracked changes in %s (exit %d)\n' "$repo" "$status" >&2
     return "$status"
   fi
   if [[ -n "$dirty_paths" ]]; then
+    phase_name="${label}_dirty_sync"
+    set_phase "$phase_name"
     progress "Syncing committed changes in dirty checkout $repo"
     local helper
     if ! command -v python3 >/dev/null 2>&1; then
@@ -412,7 +433,6 @@ sync_repo() {
     fi
     # syncdots is normally invoked through a symlink in ~/.local/bin.
     helper=$(python3 -c 'import os, sys; print(os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), "dots-sync-dirty.py"))' "${BASH_SOURCE[0]}") || return 1
-    phase_begin "${label}_dirty_sync"
     run_captured "${locked[@]}" python3 "$helper" "$repo" "$notes_repo/tmp/dots-sync" "$mode"
     status=$?
     if (( status != 0 )); then phase_end failed; else phase_end ok; fi
@@ -420,7 +440,6 @@ sync_repo() {
   fi
 
   progress "Syncing $repo"
-  phase_begin "${label}_pull"
   # The probe, the pull and its rollback run in one locked command, so another writer cannot slip in before
   # the abort and only a rebase or merge this pull started is aborted: a lock timeout never runs the pull,
   # and an operation already under way is someone's work to keep, so the pull refuses to run beside it.

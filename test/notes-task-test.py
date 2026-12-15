@@ -845,13 +845,15 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                 self.assertEqual(sync_status, 0, sync_output)
                 self.assertIn("result: ok", sync_output)
 
-    def test_legacy_publish_waits_for_a_syncdots_pull_part_way_through_instead_of_refusing(self):
-        # The bug fixed: publish checked the integration clone before taking fetch.lock, so a syncdots pull
-        # part-way through read as local changes or a rebase in progress there, and publish refused.
-        sync_env = {**self.use_real_syncdots(), "NOTES_REPO": str(self.operator_notes)}
-        hooks = Path(self.git(self.operator_notes, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+    # Held where a fast-forward of main has written main's new index but not yet moved main.
+    FAST_FORWARD_OF_MAIN = ('[ "$hook" = reference-transaction ] && [ "$state" = prepared ] && '
+                            '[[ $refs == *" refs/heads/main"* ]]')
+
+    def install_pause_hooks(self, repo):
+        """Hooks in `repo` that pause, once, the git of a process started with FAKE_PAUSE_WHEN when that condition
+        holds in the hook: touch FAKE_PAUSE_READY, then wait for FAKE_PAUSE_RELEASE (at most about a minute)."""
+        hooks = Path(self.git(repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
         hooks.mkdir(exist_ok=True)
-        # Pauses, once, the git of a process started with FAKE_PAUSE_WHEN when that condition holds in the hook.
         for hook in ("reference-transaction", "post-rewrite"):
             (hooks / hook).write_text("""#!/usr/bin/env bash
 hook=${0##*/} state=$1 refs=$(cat)
@@ -862,16 +864,21 @@ n=0
 while [ ! -e "$FAKE_PAUSE_RELEASE" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done
 """)
             (hooks / hook).chmod(0o755)
+
+    def test_legacy_publish_waits_for_a_syncdots_pull_part_way_through_instead_of_refusing(self):
+        # The bug fixed: publish checked the integration clone before taking fetch.lock, so a syncdots pull
+        # part-way through read as local changes or a rebase in progress there, and publish refused.
+        sync_env = {**self.use_real_syncdots(), "NOTES_REPO": str(self.operator_notes)}
+        self.install_pause_hooks(self.operator_notes)
         racer = self.root / "pull-racer"
         self.git(self.root, "clone", "--quiet", str(self.remote), str(racer))
         self.configure(racer)
         rebase_merge = Path(self.git(self.operator_notes, "rev-parse", "--path-format=absolute", "--git-path",
                                      "rebase-merge"))
-        # Where each pull is held: a fast-forward has written main's new index but not yet moved main, and a
-        # rebase has put HEAD back on main (post-rewrite runs then) but not yet removed rebase-merge.
+        # Where each pull is held: part-way through a fast-forward of main, and a rebase that has put HEAD back on
+        # main (post-rewrite runs then) but not yet removed rebase-merge.
         for task, local_commit, pause_when, held in (
-                ("pull-fast-forward", False, '[ "$hook" = reference-transaction ] && [ "$state" = prepared ] && '
-                                             '[[ $refs == *" refs/heads/main"* ]]',
+                ("pull-fast-forward", False, self.FAST_FORWARD_OF_MAIN,
                  lambda: self.git(self.operator_notes, "status", "--porcelain", "--untracked-files=no") != ""),
                 ("pull-rebase", True, '[ "$hook" = post-rewrite ]', rebase_merge.is_dir)):
             with self.subTest(pull=task):
@@ -911,6 +918,42 @@ while [ ! -e "$FAKE_PAUSE_RELEASE" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n
                 self.assertEqual(sync_status, 0, sync_output)
                 self.assertEqual(status, 0, output)
                 self.assertIn(f"published docs/{task}", output)
+
+    def test_syncdots_waits_for_a_legacy_publish_part_way_through_its_fast_forward_instead_of_a_dirty_sync(self):
+        # The bug fixed: syncdots checked the notes clone for tracked edits before taking fetch.lock, so publish's
+        # fast-forward of main, part-way through, read as staged changes there, and syncdots took its
+        # dirty-checkout sync instead of the pull.
+        sync_env = {**self.use_real_syncdots(), "NOTES_REPO": str(self.operator_notes)}
+        self.install_pause_hooks(self.operator_notes)
+        self.git(self.operator_notes, "branch", "docs/legacy")
+        path = Path(self.tool("open", "legacy").stdout.strip())
+        (path / "legacy.md").write_text("legacy\n")
+        self.git(path, "add", "--all")
+        self.git(path, "commit", "--quiet", "-m", "docs: legacy")
+        ready, release = self.root / "pause-ready", self.root / "pause-release"
+        self.addCleanup(release.touch)
+        publish = self.start("python3", str(TOOL), "publish", "legacy", FAKE_PAUSE_WHEN=self.FAST_FORWARD_OF_MAIN,
+                             FAKE_PAUSE_READY=str(ready), FAKE_PAUSE_RELEASE=str(release))
+        syncdots = None
+        try:
+            self.wait_until_blocked(ready, publish)
+            self.assertNotEqual(self.git(self.operator_notes, "status", "--porcelain", "--untracked-files=no"), "",
+                                "the fast-forward is held part-way through")
+            # --verbose shows the wait for fetch.lock, which syncdots otherwise shows only on failure.
+            syncdots = self.start(self.env["SYNCDOTS_BIN"], "--verbose", **sync_env)
+            reported = syncdots.line_containing("waiting for fetch.lock")
+            if reported is None:
+                self.fail(f"it never waited for fetch.lock: {syncdots.read_rest()}")
+            self.assertIn("phase publish", reported)
+        finally:
+            release.touch()
+            sync_status, sync_output = syncdots.finish() if syncdots else (None, "")
+            status, output = publish.finish()
+        self.assertEqual(sync_status, 0, sync_output)
+        self.assertIn("  notes_pull,ok,", sync_output)
+        self.assertNotIn("notes_dirty_sync", sync_output)
+        self.assertEqual(status, 0, output)
+        self.assertIn("published docs/legacy", output)
 
     def stop_at_first_commit_editor(self):
         editor = self.root / "stop-editor.sh"
