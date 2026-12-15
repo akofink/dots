@@ -761,11 +761,11 @@ def integrate_linear(branch, path, attempts=3):
                      f"kept moving; retry publish: {merged.stderr.strip()}")
 
 
-def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
-    if not ref_exists(f"refs/heads/{branch}"):
-        raise SystemExit(f"notes-task: expected task branch {branch} does not exist; refusing to publish")
-    if not clean(path):
-        raise SystemExit(f"notes-task: {path} has uncommitted changes; commit owned paths first")
+def require_integration_checkout_at_rest():
+    """Refuse unless the integration clone is on main with no local changes and no merge or rebase under way.
+
+    The caller holds fetch_lock: a syncdots notes pull moves the index before HEAD and rebases on a detached
+    HEAD, so checked outside the lock, its half-done state reads as local changes or a rebase in progress."""
     if git("symbolic-ref", "--short", "HEAD") != "main":
         raise SystemExit("notes-task: integration checkout is not on main; leave it for the owner")
     status_args = ["status", "--porcelain", "--untracked-files=all"] if NOTES == AGENT_NOTES else [
@@ -776,13 +776,21 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
     for marker in ("MERGE_HEAD", "rebase-merge", "rebase-apply"):
         if Path(git("rev-parse", "--path-format=absolute", "--git-path", marker)).exists():
             raise SystemExit(f"notes-task: integration checkout has {marker} in progress; leave it for the owner")
+
+
+def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
+    if not ref_exists(f"refs/heads/{branch}"):
+        raise SystemExit(f"notes-task: expected task branch {branch} does not exist; refusing to publish")
+    if not clean(path):
+        raise SystemExit(f"notes-task: {path} has uncommitted changes; commit owned paths first")
     record_holder(descriptor, "integrate")
     with retirement_lock(phase="publish"):
         require_task_worktree(path.name, path, branch)
-        if published(branch):
-            print(f"notes-task: {branch} is already published")
-        else:
-            with fetch_lock("publish"):
+        with fetch_lock("publish"):
+            require_integration_checkout_at_rest()
+            if published(branch):
+                print(f"notes-task: {branch} is already published")
+            else:
                 integrate_linear(branch, path)
 
     # Publish syncs only the owning notes clone; dots, skill links and warmup wait for `syncdots`.
