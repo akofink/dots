@@ -812,6 +812,39 @@ exec {shlex.quote(shutil.which("git"))} "$@"
                 self.assertEqual(sync_status, 0, sync_output)
                 self.assertIn("result: ok", sync_output)
 
+    def test_syncdots_keeps_a_notes_rebase_it_did_not_start(self):
+        sync_env = self.use_real_syncdots()
+        # Stopped at its first commit, as a person's own rebase would be when a pull finds it.
+        self.git(self.notes, "-c", "sequence.editor=sed -i s/^pick/edit/", "rebase", "-i", "--root")
+        stopped = Path(self.git(self.notes, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge"))
+        self.assertTrue(stopped.is_dir())
+        syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env)
+        status, output = syncdots.finish()
+        self.assertNotEqual(status, 0, output)
+        self.assertTrue(stopped.is_dir(), f"syncdots aborted a rebase it did not start: {output}")
+
+    def test_with_fetch_lock_keeps_the_lock_until_a_cancelled_command_has_stopped(self):
+        lock = [sys.executable, str(TOOL), "with-fetch-lock", "--wait", "0", "--"]
+        ready, seen, finished = self.root / "cmd-ready", self.root / "cmd-term", self.root / "cmd-finish"
+        script = (f'trap ": > {seen}" TERM; : > {ready}; while [ ! -e {finished} ]; do sleep 0.05; done')
+        wrapper = subprocess.Popen([*lock, "sh", "-c", script], env=self.env, stdin=subprocess.DEVNULL)
+        self.addCleanup(finished.touch)
+        self.addCleanup(wrapper.kill)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists())
+        wrapper.terminate()
+        while not seen.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(seen.exists(), "the command was told to stop")
+        self.assertIsNone(wrapper.poll(), "the wrapper waits for the command")
+        contender = subprocess.run([*lock, "true"], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(contender.returncode, 0, "the lock is still held while the command runs")
+        finished.touch()
+        self.assertEqual(wrapper.wait(timeout=30), 128 + 15)
+        self.assertEqual(subprocess.run([*lock, "true"], env=self.env).returncode, 0)
+
     def test_non_fast_forward_sync_failure_is_retryable(self):
         path = self.open_and_commit("retry")
         initial = self.git(self.remote, "rev-parse", "refs/heads/main")
@@ -2000,6 +2033,28 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertEqual(sync_status, 0, sync_output)
         self.assertEqual(status, 0, output)
         self.assertIn("reclaim 1 of 1", output)
+
+    @linux_only
+    def test_reclaim_gives_up_a_fetch_lock_wait_within_its_own_budget(self):
+        sync_env = self.use_real_syncdots()
+        path = self.retire("lock-bound")
+        self.age(path, 8)
+        git_env, ready, release = self.blocking_git("pull")
+        syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
+        try:
+            self.wait_until_blocked(ready, syncdots)
+            # A budget of 8 s allows a wait of 2 s; the general lock allowance is 420 s.
+            started = time.monotonic()
+            reclaim = self.start("python3", str(TOOL), "reclaim", NOTES_REPO=str(self.notes),
+                                 NOTES_TASK_ENABLE_PRUNE="1", NOTES_TASK_RECLAIM_BUDGET="8")
+            status, output = reclaim.finish(timeout=40)
+            elapsed = time.monotonic() - started
+        finally:
+            release.touch()
+            syncdots.finish()
+        self.assertRegex(output, r"still held fetch.lock after (1\.9\d*|2)s")
+        self.assertLess(elapsed, 30, output)
+        self.assertTrue(path.exists(), "a skipped clone keeps its checkouts")
 
     @linux_only
     def test_reclaim_archives_evidence_written_after_retirement(self):

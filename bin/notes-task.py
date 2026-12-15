@@ -352,6 +352,13 @@ def fetch_lock(phase, wait=None):
         release_publisher_lock(descriptor)
 
 
+def budgeted_fetch_wait():
+    """How long a cleanup fetch may wait for a syncdots pull: a quarter of what the run has left, at most 20 s.
+    A longer wait would spend the window meant for freeing storage; the clone is skipped and retried next run."""
+    left = PRUNE_DEADLINE - time.monotonic() if PRUNE_DEADLINE is not None else 20
+    return max(0.0, min(20.0, left / 4))
+
+
 def ownership_timeout(deadline, maximum):
     if deadline is None:
         return maximum
@@ -1267,7 +1274,7 @@ def prune_repo(args, owned, cutoff, stats):
     verb = "would retire" if args.dry_run else "retire"
     failed = False
     if not args.dry_run:
-        with fetch_lock("prune"):
+        with fetch_lock("prune", budgeted_fetch_wait()):
             git("fetch", "--quiet", "origin")
     candidates = []
     for entry in worktrees():
@@ -2128,7 +2135,7 @@ def reclaim_run(owned, repos, dry_run, verbose):
                         and common_dir(repo) == common_dir(original):
                     continue  # an agent "clone" sharing the operator's Git directory is not a separate scope
                 if deletes:  # only what origin's main holds right now counts as published
-                    with fetch_lock("reclaim"):  # one FETCH_HEAD and origin/main per clone, shared with syncdots
+                    with fetch_lock("reclaim", budgeted_fetch_wait()):  # one FETCH_HEAD and origin/main per clone, shared with syncdots
                         git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
@@ -2416,11 +2423,47 @@ def cmd_with_fetch_lock(args):
     if not command:
         raise SystemExit("notes-task: with-fetch-lock needs a command after --")
     with fetch_lock(args.phase, args.wait):
+        # The lock must outlive the command: a signal that killed only this wrapper would release it while Git
+        # still writes, so the command (in its own process group, with whatever it started) is stopped and
+        # reaped before the lock is let go.
+        child = subprocess.Popen(command, process_group=0) if sys.version_info >= (3, 11) else subprocess.Popen(command)
+        stopped = []
+        previous = {}
+
+        def stop(number, frame):
+            stopped.append(number)
+
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous[number] = signal.signal(number, stop)
         try:
-            code = subprocess.run(command).returncode
-        except KeyboardInterrupt:
-            return 130
+            kill_at = None
+            while True:
+                try:
+                    code = child.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if stopped and kill_at is None:
+                    kill_at = time.monotonic() + 10
+                    signal_group(child, signal.SIGTERM)
+                elif kill_at is not None and time.monotonic() > kill_at:
+                    signal_group(child, signal.SIGKILL)
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+    if stopped:
+        return 128 + stopped[0]
     return 128 - code if code < 0 else code  # a signal, as a shell reports it
+
+
+def signal_group(child, number):
+    try:
+        if sys.version_info >= (3, 11):
+            os.killpg(child.pid, number)
+        else:
+            child.send_signal(number)
+    except ProcessLookupError:
+        pass
 
 
 def task_id_arg(value):

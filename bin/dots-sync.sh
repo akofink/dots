@@ -421,11 +421,26 @@ sync_repo() {
 
   progress "Syncing $repo"
   phase_begin "${label}_pull"
-  run_captured "${locked[@]}" "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
+  # Recorded inside the lock, just before the pull: only a rebase or merge this pull started may be aborted.
+  # A lock timeout never runs the pull, and a rebase already under way is someone's work to keep.
+  local before_pull="$state_dir/before-pull.$$"
+  rm -f "$before_pull"
+  run_captured "${locked[@]}" bash -c '
+    repo=$1 record=$2; shift 2
+    busy=clean
+    for d in rebase-merge rebase-apply; do
+      [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$d") ]] && busy=busy
+    done
+    git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null && busy=busy
+    printf "%s" "$busy" > "$record"
+    exec "$@"' bash "$repo" "$before_pull" "${net_timeout[@]}" git -C "$repo" -c rebase.autoStash=false "${pull_args[@]}"
   status=$?
+  local own_pull=0
+  [[ $(cat "$before_pull" 2>/dev/null) == clean ]] && own_pull=1
+  rm -f "$before_pull"
   if (( status != 0 )); then
     phase_end failed
-    if [[ "$abort_rebase" == 1 ]]; then
+    if [[ "$abort_rebase" == 1 && $own_pull == 1 ]]; then
       local rebase_dir
       for rebase_dir in rebase-merge rebase-apply; do
         if [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$rebase_dir") ]]; then
@@ -436,7 +451,7 @@ sync_repo() {
         fi
       done
     fi
-    if [[ "$mode" == merge ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+    if [[ "$mode" == merge && $own_pull == 1 ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
       if ! git -C "$repo" merge --abort; then
         printf 'Unable to abort notes merge in %s; inspect and preserve the integration checkout\n' "$repo" >&2
       fi
