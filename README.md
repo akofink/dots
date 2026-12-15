@@ -183,7 +183,6 @@ The shared index and branch are locked during the final checks, push, and checko
 This dirty-checkout path requires Python 3. A deferred sync returns nonzero but still tries the other repository and reapplies skill links.
 After synchronization, it reapplies the configured notes-backed agent skill links and links `agent-board` and `card-open` into `~/.local/bin` without rerunning CLI installers. The link pass finds an installed `envsubst` on PATH or in standard Homebrew and system locations.
 It is also launched asynchronously at most once every six hours when a managed zsh shell starts, so it never delays shell startup.
-On `MACHINE_CLASS=work`, this automatic invocation passes `--no-prune` to preserve task worktrees and ignored evidence.
 Missing repositories remain harmless no-ops, but Git, lock, and link failures are reported. The link pass fails if `envsubst` is unavailable or a board command name collides with an unrelated file or link; it preserves the existing destination.
 With `--quiet` or no terminal on stdin, `syncdots` disables credential prompts and stops each network Git command after 120 seconds (`DOTS_SYNC_GIT_TIMEOUT=<seconds>`), so a hung credential helper cannot hold the lock indefinitely.
 

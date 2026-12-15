@@ -130,14 +130,13 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
         self.assertTrue((self.state / "last-attempt").exists())
         self.assertFalse((self.state / "lock").exists())
 
-    def test_work_auto_preserves_and_still_syncs_and_sets_up(self):
+    def test_work_auto_prunes_and_still_syncs_and_sets_up(self):
         self.run_auto()
-        self.assertEqual(json.loads((self.home / "args.json").read_text()), ["--quiet", "--no-prune"])
-        self.assertFalse((self.home / "pruned").exists())
-        self.assertIn("pruning skipped (--no-prune)", self.log())
+        self.assertEqual(json.loads((self.home / "args.json").read_text()), ["--quiet"])
+        self.assertTrue((self.home / "pruned").exists(), self.log())
         self.assert_sync_and_setup()
 
-    # Cleanup runs on every machine by default (requested); only the work role's automatic sync opts out.
+    # Cleanup runs on every machine by default (requested), the work role's automatic sync included.
     def test_personal_auto_prunes(self):
         self.run_auto(role="personal")
         self.assertEqual(json.loads((self.home / "args.json").read_text()), ["--quiet"])
@@ -156,9 +155,8 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
         self.run_auto(age=21500, should_run=False)
         self.assertFalse((self.state / "sync.log").exists())
 
-    def test_old_attempt_still_runs_preserving(self):
+    def test_old_attempt_still_runs(self):
         self.run_auto(age=21700)
-        self.assertFalse((self.home / "pruned").exists())
         self.assert_sync_and_setup()
 
     def test_missing_sync_binary_still_does_nothing(self):
