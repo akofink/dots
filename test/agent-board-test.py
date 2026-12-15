@@ -231,6 +231,40 @@ class AgentBoardTest(unittest.TestCase):
             self.assertNotIn(unexpected, page)
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
 
+    # Intent (task DOTS-25): the board shows the level the dispatcher asked for, struck through when
+    # the served level fell, and the model with its effort, from the route.* facts akagent lists.
+    def task_line(self, output, ident):
+        return next(line for line in output.splitlines() if line.startswith(f'- {ident} |'))
+
+    def test_route_metadata_shows_level_and_model(self):
+        route = {'route.execution': 'exec-1', 'route.escalations': '0', 'route.rule': 'kind table',
+                 'route.reason': 'selected ranked; premium asked', 'route.effort': 'high',
+                 'route.level_asked': 'high', 'route.level_served': 'medium',
+                 'route.model': 'anthropic/claude-sonnet-5-5'}
+        tasks = [
+            {'id': 'fell', 'title': 'Fell', 'status': 'created', 'metadata': route},
+            {'id': 'held', 'title': 'Held', 'status': 'created',
+             'metadata': dict(route, **{'route.level_asked': 'medium', 'route.effort': 'xhigh', 'route.model': 'xai/grok-4-7'})},
+            {'id': 'other', 'title': 'Other', 'status': 'created', 'metadata': {'owner': 'someone'}},
+            {'id': 'plain', 'title': 'Plain', 'status': 'created'},
+        ]
+        self.tasks_file.write_text(json.dumps({'tasks': tasks}))
+        self.run_board('--medium', 'both', '--output', str(self.output))
+        self.assertIn('level: h\u0336i\u0336g\u0336h\u0336 medium, model: anthropic/claude-sonnet-5-5 high', self.output.read_text())
+        text = self.run_board().stdout
+        self.assertTrue(self.task_line(text, 'fell').endswith('| level: h\u0336i\u0336g\u0336h\u0336 medium, model: anthropic/claude-sonnet-5-5 high'))
+        self.assertTrue(self.task_line(text, 'held').endswith('| level: medium, model: xai/grok-4-7 xhigh'))
+        for ident in ('other', 'plain'):
+            self.assertNotIn('level:', self.task_line(text, ident))
+            self.assertNotIn('model:', self.task_line(text, ident))
+            self.assertTrue(self.task_line(text, ident).rstrip().endswith('| created |'))
+
+    def test_route_metadata_survives_notes_fields(self):
+        self.tasks_file.write_text(json.dumps({'tasks': [{'id': 'workflow-review', 'title': 'Review local workflow', 'status': 'created',
+                                                          'metadata': {'route.level_served': 'low', 'route.model': 'openai/luna-6', 'route.effort': 'medium'}}]}))
+        line = self.task_line(self.run_board().stdout, 'workflow-review')
+        self.assertTrue(line.endswith('kind: change, parent: workflow-port, needs: [cards], found_from: none, level: low, model: openai/luna-6 medium'), line)
+
     def test_live_notes_fresh_asks_and_work_scope(self):
         base = Path(self.tmp.name)
         root = base / 'worktrees'

@@ -143,6 +143,30 @@ def fields(note, task):
     return ', '.join(result)
 
 
+LEVELS = ('low', 'medium', 'high', 'premium')
+
+
+def route_fields(task):
+    """Level and model from the route.* facts akagent keeps; nothing when the dispatcher recorded none."""
+    facts = task.get('metadata')
+    if not isinstance(facts, dict):
+        return ''
+
+    def fact(key):
+        value = facts.get('route.' + key)
+        return printable(value).strip() if isinstance(value, str) else ''
+
+    asked, served, model, effort = (fact(key) for key in ('level_asked', 'level_served', 'model', 'effort'))
+    result = []
+    if served:
+        # U+0336 draws the strike in a terminal and in the HTML board alike, with no markup to escape.
+        fell = asked in LEVELS and served in LEVELS and LEVELS.index(asked) > LEVELS.index(served)
+        result.append('level: ' + (''.join(c + '\u0336' for c in asked) + ' ' if fell else '') + served)
+    if model:
+        result.append('model: ' + model + (' ' + effort if effort else ''))
+    return ', '.join(result)
+
+
 def directions(root):
     text = read(root / 'agents/directions.md')
     groups = {}
@@ -199,7 +223,7 @@ def collect():
         notes, warnings = notes_index(root, tasks)
     except (OSError, UnicodeError, subprocess.SubprocessError) as error:
         notes, warnings = {}, [f'Notes index unavailable: {error}']
-    task_lines = [f"{t.get('id', '')} | {t.get('title', '')} | {t.get('status', '')} | {fields(notes.get(t.get('id', ''), ''), t)}" for t in tasks]
+    task_lines = [f"{t.get('id', '')} | {t.get('title', '')} | {t.get('status', '')} | {', '.join(x for x in (fields(notes.get(t.get('id', ''), ''), t), route_fields(t)) if x)}" for t in tasks]
     other = [('Directions: ' + scope, entries) for scope, entries in directions(root).items()]
     other += [('Host operator actions', actions(root)), ('Workflow backlog', backlog(root))]
     asks = inventory('operator')
