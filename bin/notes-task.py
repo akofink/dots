@@ -7,6 +7,8 @@ Agents call this instead of running git worktree or git branch in the notes repo
   notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync
   notes-task prune [--dry-run]   retire published idle task worktrees into recovery (syncdots runs this)
   notes-task retired [--json]   read-only list of recovery checkouts with age and size
+  notes-task reclaim [--dry-run]
+                                 delete recovery checkouts that Git can rebuild (prune runs this)
   notes-task park <name> --reason <text>
                                  retire an idle, unowned, unpublished worktree; keep its branch and pin
                                  refs/notes-task/parked/<name> (--checkpoint-dirty commits edits first)
@@ -32,6 +34,16 @@ FIFOs and dead sockets there are not copied but listed in <stamp>-<n>.skipped.tx
 recovery checkout); a socket that accepts connections, or cannot be proven dead, and any other
 special file keep the checkout.
 The recovery checkout under .notes-task-retired retains the branch and Git index.
+Reclaim then deletes recovery checkouts and their registrations, never branch refs, so
+`open` rebuilds them. It runs after an opted-in prune, or alone as `notes-task reclaim`
+under the same NOTES_TASK_ENABLE_PRUNE=1 opt-in. A checkout goes only when it is on
+docs/<name> with its tip an ancestor of origin/main, clean, byte-identical to that tip
+(ignored evidence is archived first), unowned, outside panes, not open or mapped by any
+process, and unchanged for NOTES_TASK_RECLAIM_DAYS (7). While recovery holds more than
+NOTES_TASK_RECLAIM_MAX_COUNT (50) checkouts or NOTES_TASK_RECLAIM_MAX_BYTES (5 GiB), or
+the disk has less than NOTES_TASK_RECLAIM_MIN_FREE_BYTES (10 GiB) free, one day unchanged
+is enough. Commits only the checkout's own reflog names are pinned under
+refs/notes-task/reclaimed/<name>/.
 Prune also retires orphans: unregistered directories under the worktree root
 (typically left when macOS recreated .DS_Store during an earlier removal) whose
 every file is OS cruft or a blob reachable from origin/main. One item's failure
@@ -611,8 +623,15 @@ def cmd_open(args):
     ROOT.mkdir(parents=True, exist_ok=True)
     for entry in worktrees():
         saved = Path(entry["worktree"])
-        if (saved.name == path.name and saved.parent.parent == ROOT / ".notes-task-retired"
-                and entry.get("branch") == f"refs/heads/{branch}"):
+        if saved.name != path.name or entry.get("branch") != f"refs/heads/{branch}":
+            continue
+        interrupted = saved.parent.parent == reclaim_staging()
+        if interrupted and not (saved / ".git").is_file():
+            finish_reclaim(saved)  # everything but empty folders was already deleted
+            break
+        if saved.parent.parent == ROOT / RETIRED_DIR or interrupted:
+            if interrupted:
+                restore_deleted(saved)  # before the move: a killed restore is then retried, not handed out
             git("worktree", "move", str(saved), str(path))
             register(args.task_id, branch, path)
             print(path)
@@ -885,7 +904,7 @@ OS_CRUFT = {".DS_Store"}
 
 def blob_id(path):
     if path.is_symlink():
-        data = os.readlink(path).encode()
+        data = os.fsencode(os.readlink(path))
         return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
     digest = hashlib.sha1(b"blob %d\0" % path.stat().st_size)
     with open(path, "rb") as handle:
@@ -1241,27 +1260,14 @@ def retired_checkouts():
                 registered[Path(entry["worktree"])] = (repo, entry.get("branch", "").removeprefix("refs/heads/"))
     finally:
         NOTES = original
-    base = ROOT / ".notes-task-retired"
-    if base.is_symlink() or not base.is_dir():
-        return []
     items = []
-    for container in sorted(base.iterdir()):
-        if container.is_symlink() or not container.is_dir():
-            continue
+    for container in recovery_containers():
         for path in sorted(container.iterdir()):
             repo, branch = registered.get(path, ("", ""))
-            size = 0
-            for directory, dirs, files in os.walk(path):
-                for name in [*dirs, *files]:
-                    try:
-                        info = (Path(directory) / name).lstat()
-                    except OSError:
-                        continue
-                    size += getattr(info, "st_blocks", 0) * 512 or info.st_size
             # The container's mtime is the retirement time.
             items.append({"name": path.name, "path": str(path), "repository": str(repo), "branch": branch,
                           "age_days": round((time.time() - container.stat().st_mtime) / 86400, 1),
-                          "bytes": size})
+                          "bytes": disk_bytes(path)})
     return items
 
 
@@ -1274,8 +1280,443 @@ def cmd_retired(args):
         print(f"{item['age_days']:6.1f}d  {item['bytes'] / 2**20:8.1f}M  {item['name']}  "
               f"{item['branch'] or '(unregistered)'}")
     print(f"notes-task: {len(items)} retired checkouts, {sum(i['bytes'] for i in items) / 2**30:.2f}G "
-          "(read-only; nothing expires them)")
+          "(read-only; `notes-task reclaim` frees the rebuildable ones)")
     return 0
+
+
+RETIRED_DIR = ".notes-task-retired"
+RECLAIM_BUDGET = float(os.environ.get("NOTES_TASK_RECLAIM_BUDGET", "60"))
+# What Git itself leaves in a linked checkout's admin directory; anything else may be the only copy of something.
+ADMIN_FILES = {"HEAD", "ORIG_HEAD", "FETCH_HEAD", "REBASE_HEAD", "AUTO_MERGE", "COMMIT_EDITMSG", "MERGE_RR",
+               "commondir", "gitdir", "index", "logs", "refs"}
+
+
+class Hold(Exception):
+    """Why a recovery checkout stays."""
+
+
+def reclaim_staging():
+    """Where a checkout sits while it is being deleted, so no one can open it by its old path."""
+    return ROOT / RETIRED_DIR / ".reclaim"
+
+
+def recovery_containers():
+    found = []
+    for base in (ROOT / RETIRED_DIR, reclaim_staging()):
+        if base.is_symlink() or not base.is_dir():
+            continue
+        found += [c for c in sorted(base.iterdir())
+                  if c != reclaim_staging() and not c.is_symlink() and c.is_dir() and any(c.iterdir())]
+    return found
+
+
+def disk_bytes(path):
+    total = 0
+    for directory, dirs, files in os.walk(path):
+        for name in [*dirs, *files]:
+            try:
+                info = (Path(directory) / name).lstat()
+            except OSError:
+                continue
+            total += getattr(info, "st_blocks", 0) * 512 or info.st_size
+    return total
+
+
+def reclaim_setting(name, default, minimum):
+    text = os.environ.get(name, "")
+    if not text:
+        return default
+    if not text.isdecimal() or int(text) < minimum:
+        raise SystemExit(f"notes-task: {name} must be a whole number of at least {minimum}; reclaim held")
+    return int(text)
+
+
+def raise_walk_error(error):
+    raise error
+
+
+def tree_files(path):
+    """Every non-directory under `path`, symlinked directories included, without following links."""
+    for directory, dirs, files in os.walk(path, onerror=raise_walk_error):
+        for name in [*files, *(d for d in dirs if os.path.islink(os.path.join(directory, d)))]:
+            yield Path(directory) / name
+
+
+def stat_signature(path):
+    found = {}
+    for file in tree_files(path):
+        if file == path / ".git":
+            continue  # `git worktree move` rewrites the pointer
+        info = file.lstat()
+        found[file.relative_to(path).as_posix()] = (info.st_ino, info.st_mode, info.st_size,
+                                                    info.st_mtime_ns, info.st_ctime_ns)
+    return found
+
+
+def linux_holder(path):
+    """Refuse when any process has `path` or a file under it as its directory, open or mapped."""
+    prefix = str(path) + os.sep
+    for process in Path("/proc").glob("[0-9]*"):
+        used = []
+        try:
+            used.append(os.readlink(process / "cwd"))
+            used += [os.readlink(link) for link in (process / "fd").iterdir()]
+        except OSError:
+            pass  # another user's, exited, or non-dumpable: the leases below still see its files
+        try:
+            for line in (process / "maps").read_bytes().splitlines():
+                fields = line.split(None, 5)
+                if len(fields) == 6:
+                    used.append(os.fsdecode(fields[5]))
+        except OSError:
+            pass
+        if any(name == str(path) or name.startswith(prefix) for name in used):
+            raise Hold("a process is using it")
+    # /proc hides non-dumpable processes. The kernel grants a write lease only when no other open
+    # file description or mapping refers to the file, whoever holds it.
+    set_lease = getattr(fcntl, "F_SETLEASE", 1024)
+    previous = signal.signal(signal.SIGIO, signal.SIG_IGN)  # a lease break must not kill this process
+    try:
+        for file in tree_files(path):
+            if not stat.S_ISREG(file.lstat().st_mode):
+                continue
+            descriptor = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                fcntl.fcntl(descriptor, set_lease, fcntl.F_WRLCK)
+                fcntl.fcntl(descriptor, set_lease, fcntl.F_UNLCK)
+            except OSError:
+                raise Hold("a file is open elsewhere, or this filesystem cannot show that it is not")
+            finally:
+                os.close(descriptor)
+    finally:
+        signal.signal(signal.SIGIO, previous)
+
+
+def lsof_holder(path):
+    """macOS has no /proc: lsof lists this user's working directories, open files and mapped files."""
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"
+    # A file of our own beside the checkouts proves lsof can see and spell this location.
+    with tempfile.NamedTemporaryFile(dir=ROOT / RETIRED_DIR, prefix=".canary-") as canary:
+        try:
+            listed = subprocess.run([lsof, "-w", "-n", "-P", "-u", str(os.getuid()), "-F", "n"],
+                                    capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "en_US.UTF-8"})
+        except (OSError, subprocess.SubprocessError):
+            raise Hold("open files cannot be listed (lsof failed)")
+        names = [os.fsdecode(line[1:]) for line in listed.stdout.split(b"\n") if line.startswith(b"n")]
+        if os.path.realpath(canary.name) not in names:
+            raise Hold("open files cannot be listed (lsof cannot see this process)")
+    if not str(path).isprintable():
+        raise Hold("open files cannot be matched to this path")
+    prefix = str(path) + os.sep
+    if any(name == str(path) or name.startswith(prefix) for name in names):
+        raise Hold("a process is using it")
+
+
+def require_unused(path):
+    if sys.platform.startswith("linux"):
+        linux_holder(path)
+    elif sys.platform == "darwin":
+        lsof_holder(path)
+    else:
+        raise Hold("open files cannot be inspected on this platform")
+
+
+def admin_dir(path):
+    return Path(git("rev-parse", "--path-format=absolute", "--git-dir", cwd=path))
+
+
+def reclaim_hold(path, entry, cutoff, owned, interrupted):
+    """The cheap reasons to keep a recovery checkout. An interrupted reclaim already passed age and status."""
+    if path.is_symlink() or not path.is_dir() or not (path / ".git").is_file():
+        raise Hold("unexpected layout")
+    if not interrupted and {item.name for item in path.parent.iterdir()} - OS_CRUFT != {path.name}:
+        raise Hold("unexpected layout")
+    if "locked" in entry:
+        raise Hold("worktree is locked")
+    branch = entry.get("branch", "").removeprefix("refs/heads/")
+    if branch != f"docs/{path.name}":
+        raise Hold("not on the docs/<name> branch that `open` rebuilds")
+    if git("symbolic-ref", "--quiet", f"refs/heads/{branch}", check=False):
+        raise Hold("branch is a symbolic ref")
+    tip = entry.get("HEAD", "")
+    if git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False) != tip:
+        raise Hold("branch tip differs from checkout HEAD")
+    original = ROOT / path.name
+    if {str(path), str(original)} & set(owned.paths) or branch in owned.branches:
+        raise Hold("owned by a live task")
+    if any(pane == path or path in pane.parents for pane in owned.panes):
+        raise Hold("a tmux pane is inside it")
+    admin = admin_dir(path)
+    if any(item.name not in ADMIN_FILES for item in admin.iterdir()) or \
+            any(not item.is_dir() for item in (admin / "refs").rglob("*")):
+        raise Hold("its Git directory holds an operation in progress or unfamiliar state")
+    if not interrupted and (any(newer(item.stat().st_mtime, cutoff) for item in (admin / "HEAD", admin / "index"))
+                            or scan_recent(path, cutoff)):
+        raise Hold("changed too recently (or too large to scan)")
+    if split_index(path):
+        raise Hold("split index")
+    if hidden_index_entries(path):
+        raise Hold("index flags hide working-tree changes")
+    staged = subprocess.run(["git", "-C", str(path), "diff-index", "--cached", "--quiet", "HEAD"],
+                            capture_output=True, timeout=GIT_TIMEOUT)
+    if staged.returncode != 0 or (not interrupted and not clean(path)):
+        raise Hold("has uncommitted changes")
+    # Exact ancestry: a patch-equivalent commit does not keep this one's content on origin/main.
+    if not is_ancestor(tip, "origin/main"):
+        raise Hold("tip is not on origin/main")
+
+
+def rebuildable_contents(path):
+    """Raise unless every file is HEAD's exact bytes, ignored evidence, or nothing. Returns the archive plan.
+
+    `git status` alone is not enough: clean filters and line-ending conversion can report a
+    file clean while the disk holds bytes that no object has.
+    """
+    listing = subprocess.run(["git", "-C", str(path), "ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+                             capture_output=True, check=True, timeout=GIT_TIMEOUT).stdout
+    tracked = {}
+    for record in listing.split(b"\0"):
+        if record:
+            meta, name = record.split(b"\t", 1)
+            mode, _, blob = meta.decode().split()
+            if mode == "160000":
+                raise Hold("has a submodule")
+            tracked[os.fsdecode(name)] = (mode, blob)
+    ignored, expected = archive_plan(path)
+    for file in tree_files(path):
+        rel = file.relative_to(path).as_posix()
+        info = file.lstat()
+        if rel == ".git" and stat.S_ISREG(info.st_mode):
+            continue
+        if ".git" in rel.split("/"):
+            raise Hold("contains a nested repository")
+        if rel in tracked:
+            mode, blob = tracked[rel]
+            if stat.S_ISLNK(info.st_mode) != (mode == "120000") or \
+                    not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)) or blob_id(file) != blob:
+                raise Hold("a tracked file differs from HEAD byte for byte")
+        elif rel in expected:
+            # The archive keeps the link text, which would point at nothing once the checkout is gone.
+            if stat.S_ISLNK(info.st_mode) and os.readlink(file).startswith(str(ROOT) + os.sep):
+                raise Hold("an ignored link points into the worktree root")
+        elif stat.S_ISSOCK(info.st_mode):
+            if socket_may_be_live(file):
+                raise Hold("has a socket that may be live")
+        elif not (stat.S_ISFIFO(info.st_mode) or file.name in OS_CRUFT):
+            raise Hold("has an untracked file")
+    # A directory named .git inside an ignored folder holds no files of its own when empty.
+    if any(".git" in rel.split("/") for rel in expected):
+        raise Hold("contains a nested repository")
+    return ignored, expected
+
+
+def ensure_archived(path, ignored, expected):
+    """A verified copy of the ignored evidence outside recovery: the one made at retirement, or a new one."""
+    if not ignored:
+        return
+    parent = NOTES / "tmp" / path.name
+    forbidden = [(ROOT / RETIRED_DIR).resolve(), common_dir(NOTES)]
+    if any(parent.resolve() == bad or bad in parent.resolve().parents for bad in forbidden):
+        raise Hold("the evidence archive would sit inside what is being deleted")
+    wanted = {rel: item for rel, item in expected.items() if item[0] not in SKIPPED_KINDS}
+    for copy in sorted(parent.iterdir()) if parent.is_dir() else []:
+        if copy.is_symlink() or not copy.is_dir():
+            continue
+        try:
+            actual = {}
+            for rel in ignored:
+                if expected[rel][0] not in SKIPPED_KINDS:
+                    actual.update(archive_manifest(copy, rel))
+        except (SystemExit, OSError):
+            continue
+        if actual == wanted:
+            return
+    archive_ignored(path)
+
+
+def pin_reflog_commits(path, tip):
+    """Keep commits that only this checkout's reflog names reachable after its Git directory goes."""
+    admin = admin_dir(path)
+    commits = git("rev-list", "--walk-reflogs", "HEAD", cwd=path, check=False).split()
+    for name in ("ORIG_HEAD", "REBASE_HEAD"):  # FETCH_HEAD only names what a remote already has
+        if (admin / name).exists():
+            commits += (admin / name).read_text().split()
+    if not commits:
+        return
+    for commit in git("rev-list", "--no-walk", *sorted(set(commits)), "--not", tip, "origin/main", cwd=path).split():
+        git("update-ref", f"refs/notes-task/reclaimed/{path.name}/{commit}", commit, cwd=path)
+
+
+def restore_deleted(path):
+    """Write back the tracked files an interrupted reclaim removed; existing files are never touched."""
+    deleted = subprocess.run(["git", "-C", str(path), "ls-files", "--deleted", "-z"],
+                             capture_output=True, check=True, timeout=GIT_TIMEOUT).stdout
+    if deleted:
+        subprocess.run(["git", "-C", str(path), "checkout", "--quiet", "--pathspec-from-file=-",
+                        "--pathspec-file-nul"], input=deleted, check=True, timeout=GIT_TIMEOUT)
+
+
+def finish_reclaim(path):
+    """Remove the empty folders of an emptied checkout and only its own registration."""
+    if path.is_dir():
+        for directory, _, files in os.walk(path, topdown=False, onerror=raise_walk_error):
+            for name in OS_CRUFT.intersection(files):  # Finder may write one back at any moment
+                os.unlink(os.path.join(directory, name))
+            os.rmdir(directory)  # refuses anything that still holds a file
+    git("worktree", "remove", str(path))  # the folder is gone, so this only drops the registration
+    for folder in (path.parent, ROOT / RETIRED_DIR / path.parent.name):
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+
+
+def delete_checkout(path):
+    """Delete the .git pointer last, so an interrupted run can still be read, finished or reopened."""
+    for file in list(tree_files(path)):
+        if file != path / ".git":
+            file.unlink()
+    (path / ".git").unlink()
+    finish_reclaim(path)
+
+
+def reclaim_checkout(path, entry, cutoff, owned, interrupted, dry_run):
+    if interrupted and not (path / ".git").is_file():
+        if not dry_run:
+            finish_reclaim(path)
+        return
+    reclaim_hold(path, entry, cutoff, owned, interrupted)
+    require_unused(path)
+    signature = stat_signature(path)
+    ignored, expected = rebuildable_contents(path)
+    if dry_run:
+        return
+    ensure_archived(path, ignored, expected)
+    pin_reflog_commits(path, entry["HEAD"])
+    # Hashing and archiving take a while: ownership, age and Git state are read again before anything moves.
+    reclaim_hold(path, entry, cutoff, strict_ownership(), interrupted)
+    if interrupted:
+        delete_checkout(path)
+        return
+    container = path.parent
+    retired_at = container.stat()
+    staged = reclaim_staging() / container.name / path.name
+    if reclaim_staging().is_symlink():
+        raise Hold("unexpected layout")
+    staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    git("worktree", "move", str(path), str(staged))
+    try:
+        # Nothing can reach it by the old path now, so what these two see is final.
+        require_unused(staged)
+        if stat_signature(staged) != signature:
+            raise Hold("changed while it was being checked")
+    except BaseException:
+        git("worktree", "move", str(staged), str(path))
+        staged.parent.rmdir()
+        os.utime(container, ns=(retired_at.st_atime_ns, retired_at.st_mtime_ns))
+        raise
+    delete_checkout(staged)
+
+
+def reclaim_run(owned, repos, dry_run, verbose):
+    """Free recovery checkouts, oldest retirement first; returns True when one could not be handled."""
+    global NOTES, PRUNE_DEADLINE
+    days = reclaim_setting("NOTES_TASK_RECLAIM_DAYS", 7, 1)
+    max_count = reclaim_setting("NOTES_TASK_RECLAIM_MAX_COUNT", 50, 0)
+    max_bytes = reclaim_setting("NOTES_TASK_RECLAIM_MAX_BYTES", 5 << 30, 0)
+    min_free = reclaim_setting("NOTES_TASK_RECLAIM_MIN_FREE_BYTES", 10 << 30, 0)
+    containers = recovery_containers()
+    if not (ROOT / RETIRED_DIR).is_dir():
+        return False
+    # Variables such as GIT_INDEX_FILE would make Git answer about a different index than the one deleted.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        os.environ.pop(name, None)
+    original, PRUNE_DEADLINE = NOTES, time.monotonic() + RECLAIM_BUDGET
+    registered, sizes, reasons = {}, {}, {}
+    freed, freed_bytes, failed, late = 0, 0, False, False
+    verb = "would reclaim" if dry_run else "reclaim"
+    try:
+        for repo in repos:
+            NOTES = repo
+            if repo != original and os.environ.get("NOTES_TASK_PRUNE_REPOS") and original.is_dir() \
+                    and common_dir(repo) == common_dir(original):
+                continue  # an agent "clone" sharing the operator's Git directory is not a separate scope
+            for entry in worktrees():
+                path = Path(entry["worktree"])
+                if path.parent.parent in (ROOT / RETIRED_DIR, reclaim_staging()):
+                    registered[path] = (repo, entry)
+        pending = sorted(registered, key=lambda p: (p.parent.parent != reclaim_staging(), p.parent.stat().st_mtime
+                                                    if p.parent.is_dir() else 0, str(p)))
+        remaining = len(containers)
+
+        def over_limits():
+            if remaining > max_count or shutil.disk_usage(ROOT).free + (freed_bytes if dry_run else 0) < min_free:
+                return True
+            for container in recovery_containers():
+                if container not in sizes:
+                    sizes[container] = disk_bytes(container)
+            return sum(sizes.get(c, 0) for c in containers) > max_bytes
+
+        for minimum_days in (days, 1):
+            for path in list(pending):
+                if over_budget():
+                    late = True
+                    break
+                if minimum_days != days and not over_limits():
+                    break
+                repo, entry = registered[path]
+                NOTES = repo
+                container = path.parent
+                interrupted = container.parent == reclaim_staging()
+                try:
+                    size = disk_bytes(path)
+                    reclaim_checkout(path, entry, time.time() - minimum_days * 86400, owned, interrupted, dry_run)
+                except Hold as hold:
+                    reasons[path] = str(hold)
+                    continue
+                except (SystemExit, OSError, subprocess.SubprocessError) as error:
+                    print(f"keep retired {path.name}: {error}", file=sys.stderr)
+                    reasons[path], failed = "failed", True
+                    pending.remove(path)
+                    continue
+                pending.remove(path)
+                reasons.pop(path, None)
+                remaining -= 1
+                freed, freed_bytes = freed + 1, freed_bytes + size
+                sizes[container] = 0
+                print(f"{verb} {path.name} ({entry['branch'].removeprefix('refs/heads/')}, {size / 2**20:.1f}M)")
+    finally:
+        NOTES = original
+    if verbose:
+        for path, reason in reasons.items():
+            print(f"keep retired {path.name}: {reason}")
+    counts = collections.Counter(reasons.values())
+    held = ", ".join(f"{reason}: {count}" for reason, count in sorted(counts.items()))
+    print(f"notes-task: {verb} {freed} of {len(containers)} retired checkouts, {freed_bytes / 2**20:.1f}M"
+          f"{f'; kept ({held})' if held else ''}"
+          f"{' (dry run: nothing changed)' if dry_run else ''}"
+          f"{'; time budget reached, the rest wait for the next run' if late else ''}")
+    return failed
+
+
+def cmd_reclaim(args):
+    if not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") != "1":
+        print("notes-task: reclaim held (opt in with NOTES_TASK_ENABLE_PRUNE=1)")
+        return 0
+    repos = prune_repos()
+    if repos is None:
+        print("notes-task: unknown NOTES_TASK_PRUNE_REPOS value (only 'agent' is supported); reclaim held",
+              file=sys.stderr)
+        return 1
+    global NOTES
+    original = NOTES
+    try:
+        for repo in [] if args.dry_run else repos:
+            NOTES = repo
+            git("fetch", "--quiet", "origin")
+    finally:
+        NOTES = original
+    return 1 if reclaim_run(strict_ownership(), repos, args.dry_run, args.verbose) else 0
 
 
 class HardStop(BaseException):
@@ -1362,6 +1803,8 @@ def prune_run(args):
           f"{f' ({reasons})' if reasons else ''}; {stats['failed']} failed"
           f"{' (dry run: nothing changed); origin/main as of last fetch' if args.dry_run else ''}"
           f"{'; stopped early: prune time budget exhausted' if stats.get('budget') else ''}")
+    signal.setitimer(signal.ITIMER_REAL, max(RECLAIM_BUDGET, 0) + HARD_STOP_SLACK)  # reclaim has its own allowance
+    failed |= reclaim_run(owned, repos, args.dry_run, args.verbose)
     return 1 if failed or stats.get("budget") else 0
 
 
@@ -1478,6 +1921,10 @@ def main():
                    help="idle window in hours (default %(default)s)")
     p = sub.add_parser("retired", help="Read-only list of recovery checkouts with age and size")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("reclaim", help="Delete recovery checkouts Git can rebuild, keeping branches "
+                       "(needs NOTES_TASK_ENABLE_PRUNE=1)")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--verbose", action="store_true")
     p = sub.add_parser("park", help="Remove an idle unowned worktree, keeping its branch and a pinned parked ref")
     p.add_argument("name", help="worktree directory name under the notes worktree root")
     p.add_argument("--reason", required=True)
@@ -1500,11 +1947,13 @@ def main():
         finally:
             release_publisher_lock(descriptor)
     if (args.command == "park" and not args.dry_run) or (
-            args.command == "prune" and not args.dry_run and os.environ.get("NOTES_TASK_ENABLE_PRUNE") == "1"):
+            args.command in ("prune", "reclaim") and not args.dry_run
+            and os.environ.get("NOTES_TASK_ENABLE_PRUNE") == "1"):
         with retirement_lock(phase=args.command):
-            return {"park": cmd_park, "prune": cmd_prune}[args.command](args)
+            return {"park": cmd_park, "prune": cmd_prune, "reclaim": cmd_reclaim}[args.command](args)
     return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
-            "inventory": cmd_inventory, "park": cmd_park, "retired": cmd_retired}[args.command](args)
+            "inventory": cmd_inventory, "park": cmd_park, "retired": cmd_retired,
+            "reclaim": cmd_reclaim}[args.command](args)
 
 
 if __name__ == "__main__":

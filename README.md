@@ -199,7 +199,22 @@ Managed pruning is held by default in `syncdots`, `notes-task publish`, and manu
 Set `NOTES_TASK_ENABLE_PRUNE=1` for a single invocation to opt in. The `--no-prune` option takes precedence.
 Optionally set `NOTES_TASK_PRUNE_REPOS=agent` to limit an enabled prune to the agent clone (`NOTES_AGENT_REPO`);
 the operator clone is not scanned and orphan retirement is skipped. Unset keeps the existing both-clone walk; other values hold.
-`notes-task inventory` and `notes-task prune --dry-run` remain available during the hold.
+`notes-task inventory`, `notes-task prune --dry-run` and `notes-task reclaim --dry-run` remain available during the hold.
+
+Prune alone frees no disk: it moves a checkout into `.notes-task-retired`. An opted-in prune then runs
+reclaim, which deletes recovery checkouts that Git can rebuild and keeps their branches, so
+`notes-task open` recreates them. `notes-task reclaim` runs that step alone, under the same opt-in.
+It keeps anything unpublished (not an ancestor of `origin/main`), modified, owned, in a pane, open or
+mapped by a process (checked through `/proc` and file leases on Linux, `lsof` on macOS), locked, or
+holding a nested repository; `--verbose` prints why. Ignored evidence stays archived under the clone's
+`tmp/`. A checkout goes once unchanged for `NOTES_TASK_RECLAIM_DAYS` (7), or for one day while recovery
+exceeds `NOTES_TASK_RECLAIM_MAX_COUNT` (50) or `NOTES_TASK_RECLAIM_MAX_BYTES` (5 GiB), or free space is
+under `NOTES_TASK_RECLAIM_MIN_FREE_BYTES` (10 GiB). A run stops after `NOTES_TASK_RECLAIM_BUDGET`
+(60) seconds and the next run continues. To clear a large backlog at once, when no agents are publishing:
+
+```sh
+NOTES_TASK_ENABLE_PRUNE=1 NOTES_TASK_RECLAIM_BUDGET=1800 notes-task reclaim
+```
 For task publication, use `notes-task publish <task-id> --no-prune`; it forwards the option
 and refuses before integration if the selected sync script does not advertise support.
 
