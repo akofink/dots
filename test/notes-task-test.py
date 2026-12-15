@@ -2002,6 +2002,32 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertIn("reclaim 1 of 1", output)
 
     @linux_only
+    def test_cleanup_skips_a_clone_whose_fetch_lock_a_long_syncdots_pull_holds(self):
+        # Review of the fetch-lock repair: reclaim and prune hold retirement.lock and a time budget, so a pull
+        # that outlasts a short wait must make them skip the clone, not wait out the 420 s general allowance.
+        sync_env = self.use_real_syncdots()
+        reclaimable = self.retire("held-reclaim")
+        self.age(reclaimable, 8)
+        git_env, ready, release = self.blocking_git("pull")
+        syncdots = self.start(self.env["SYNCDOTS_BIN"], "--quiet", **sync_env, **git_env)
+        try:
+            self.wait_until_blocked(ready, syncdots)
+            for command in (("reclaim",), ("prune", "--idle-hours", "0")):
+                started = time.monotonic()
+                result = subprocess.run(["python3", str(TOOL), *command], text=True, capture_output=True, timeout=60,
+                                        env={**self.env, "NOTES_REPO": str(self.notes), "NOTES_TASK_ENABLE_PRUNE": "1",
+                                             "NOTES_TASK_FETCH_WAIT": "0.5", "NOTES_TASK_LOCK_WAIT": "300"})
+                self.assertLess(time.monotonic() - started, 30, command)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("skipped", result.stderr, command)
+                self.assertIn("fetch.lock", result.stderr, command)
+                self.assertTrue(reclaimable.exists(), command)
+        finally:
+            release.touch()
+            sync_status, sync_output = syncdots.finish()
+        self.assertEqual(sync_status, 0, sync_output)
+
+    @linux_only
     def test_reclaim_archives_evidence_written_after_retirement(self):
         path = self.retire("late-evidence")
         (path / "tmp" / "later.txt").write_text("only copy")

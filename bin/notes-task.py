@@ -101,6 +101,7 @@ SYNC_TIMEOUT = float(os.environ.get("NOTES_TASK_SYNC_TIMEOUT", "900"))
 TERMINAL_STATUS = {"finished", "failed", "stopped"}
 TERMINAL_DISPOSITION = "terminal"
 LOCK_WAIT = float(os.environ.get("NOTES_TASK_LOCK_WAIT", "420"))
+FETCH_WAIT = float(os.environ.get("NOTES_TASK_FETCH_WAIT", "20"))  # cap for prune and reclaim, see cleanup_fetch_wait
 LOCK_POLL = 0.2
 LOCK_POLL_MAX = 5.0
 LOCK_REPORT_INTERVAL = 30.0
@@ -350,6 +351,14 @@ def fetch_lock(phase, wait=None):
         yield
     finally:
         release_publisher_lock(descriptor)
+
+
+def cleanup_fetch_wait():
+    """How long prune and reclaim wait for fetch.lock: they hold retirement.lock and a time budget, so a long
+    syncdots pull must make them skip the clone, not spend the budget or trip the hard stop."""
+    if PRUNE_DEADLINE is None:
+        return LOCK_WAIT
+    return max(0.0, min(FETCH_WAIT, (PRUNE_DEADLINE - time.monotonic()) / 4))
 
 
 def ownership_timeout(deadline, maximum):
@@ -1267,7 +1276,7 @@ def prune_repo(args, owned, cutoff, stats):
     verb = "would retire" if args.dry_run else "retire"
     failed = False
     if not args.dry_run:
-        with fetch_lock("prune"):
+        with fetch_lock("prune", cleanup_fetch_wait()):
             git("fetch", "--quiet", "origin")
     candidates = []
     for entry in worktrees():
@@ -2128,7 +2137,8 @@ def reclaim_run(owned, repos, dry_run, verbose):
                         and common_dir(repo) == common_dir(original):
                     continue  # an agent "clone" sharing the operator's Git directory is not a separate scope
                 if deletes:  # only what origin's main holds right now counts as published
-                    with fetch_lock("reclaim"):  # one FETCH_HEAD and origin/main per clone, shared with syncdots
+                    # One FETCH_HEAD and origin/main per clone, shared with syncdots.
+                    with fetch_lock("reclaim", cleanup_fetch_wait()):
                         git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
             except SystemExit as error:
                 print(f"notes-task: skipped {repo.name}: {error}", file=sys.stderr)
