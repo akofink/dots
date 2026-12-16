@@ -19,6 +19,30 @@
       "Bash(git -C * --config-env*)"
     ]
   },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"${AGENT_INBOX_PARENT_ADDRESS:-}\" ] || exit 0; s=\"$HOME/.claude/skills/agent-orchestrator/scripts/repeat-call-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"${AGENT_INBOX_PARENT_ADDRESS:-}\" ] || exit 0; s=\"$HOME/.claude/skills/agent-orchestrator/scripts/repeat-call-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
   "feedbackDrafts": "off",
   "effortLevel": "high",
   "theme": "light",

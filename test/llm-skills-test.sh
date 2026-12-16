@@ -332,6 +332,12 @@ test "$(jq -r .permissions.defaultMode "$home/.claude/settings.json")" = auto
 # Personal hosts get exactly the personal fragment's allow rules.
 test "$(jq -c .permissions.allow "$home/.claude/settings.json")" = "$(jq -c .permissions.allow "$repo_root/templates/dot_claude/personal-settings.json")"
 
+# And the repeated-call notice hooks, which exit silently in a session without a parent route.
+for event in PostToolUse PostToolUseFailure; do
+  command=$(jq -er --arg e "$event" '[.hooks[$e][].hooks[].command | select(contains("/repeat-call-notice"))] | if length == 1 then .[0] else error("expected one hook") end' "$home/.claude/settings.json")
+  test -z "$(env -u AGENT_INBOX_PARENT_ADDRESS sh -c "$command" < /dev/null 2>&1)"
+done
+
 mv "$notes_repo/agents/global-personal.md" "$notes_repo/agents/global-personal.missing"
 run_setup
 for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do
