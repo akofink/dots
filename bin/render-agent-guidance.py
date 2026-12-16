@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 
@@ -13,6 +14,11 @@ from pathlib import Path
 ENTRY = re.compile(r"(?m)^## (d-[a-z0-9]{6})[ \t]*\r?$")
 SCOPE = re.compile(r"(?m)^- scope: ([^\r\n]+)\r?$")
 VALID_SCOPE = re.compile(r"(?:everywhere|personal|work|agent|orchestrator|repo:[^\s]+)")
+# Quoted operator words stay in the source file; the rendered entry carries the active text.
+HEARD = re.compile(r"(?ms)^- heard:.*?(?=^- (?:scope|date|until|text):|\Z)")
+SOURCE_ONLY = re.compile(r"(?ms)^<!-- source-only -->[ \t]*\r?\n.*?^<!-- /source-only -->[ \t]*\r?\n(?:[ \t]*\r?\n)?")
+# Every session loads the rendered file, so growth is paid on every launch.
+WORD_BUDGET = 2000
 
 
 def render(notes: Path, machine_class: str, destination: Path) -> None:
@@ -36,13 +42,23 @@ def render(notes: Path, machine_class: str, destination: Path) -> None:
         if len(scopes) != 1 or not VALID_SCOPE.fullmatch(scopes[0]):
             raise ValueError(f"invalid scope for {identifier}")
         if scopes[0] in ("everywhere", machine_class):
-            selected.append(entry.encode("utf-8"))
+            selected.append(HEARD.sub("", entry).encode("utf-8"))
 
     preamble_end = entries[0].start() if entries else len(directions)
-    preamble = directions[:preamble_end].encode("utf-8")
-    content = global_guidance + b"\n\n" + preamble
-    content += b"\nOrchestrator and repository-scoped entries remain in the source directions file.\n\n"
+    preamble = SOURCE_ONLY.sub("", directions[:preamble_end])
+    if "source-only -->" in preamble:
+        raise ValueError("unbalanced source-only marker in directions preamble")
+    content = global_guidance + b"\n\n" + preamble.encode("utf-8")
+    content += b"\nOrchestrator and repository-scoped entries remain in the source directions file."
+    content += b" So does each entry's `heard` quote.\n\n"
     content += b"\n".join(selected)
+    words = len(content.decode("utf-8").split())
+    if words > WORD_BUDGET:
+        print(
+            f"warning: rendered {machine_class} agent guidance is {words} words, above the {WORD_BUDGET}-word budget;"
+            " move rare procedures into the owning skill",
+            file=sys.stderr,
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:

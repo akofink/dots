@@ -70,6 +70,57 @@ class GuidanceRenderingTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(entry.lstrip("\n"), self.output("agent").read_text(encoding="utf-8"))
 
+    def test_heard_quote_stays_in_the_source(self):
+        entry = (
+            "\n## d-hrd123\n\n- scope: everywhere\n- date: 2026-01-02\n"
+            "- heard: chat: \u201cpush it\n  and tell me\u201d\n- until: some-task\n- text: Push after review.\n"
+        )
+        with self.directions.open("a", encoding="utf-8") as directions:
+            directions.write(entry)
+        source = self.directions.read_bytes()
+        result = self.run_renderer("personal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = self.output("personal").read_text(encoding="utf-8")
+        self.assertIn(
+            "## d-hrd123\n\n- scope: everywhere\n- date: 2026-01-02\n- until: some-task\n- text: Push after review.\n", rendered
+        )
+        self.assertNotIn("push it", rendered)
+        self.assertNotIn("and tell me", rendered)
+        self.assertEqual(self.directions.read_bytes(), source)
+
+    def test_source_only_preamble_is_not_rendered(self):
+        self.directions.write_text(
+            self.preamble + "<!-- source-only -->\nHow to write an entry.\n<!-- /source-only -->\n\nScopes match classes.\n\n"
+            + self.entries["everywhere"], encoding="utf-8",
+        )
+        result = self.run_renderer("agent")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rendered = self.output("agent").read_text(encoding="utf-8")
+        self.assertIn(self.preamble + "Scopes match classes.\n", rendered)
+        self.assertNotIn("How to write an entry.", rendered)
+        self.assertNotIn("source-only", rendered)
+
+    def test_unclosed_source_only_marker_preserves_previous_output(self):
+        self.assertEqual(self.run_renderer("personal").returncode, 0)
+        previous = self.output("personal").read_bytes()
+        self.directions.write_text(
+            self.preamble + "<!-- source-only -->\nA rule that must not vanish.\n\n" + self.entries["everywhere"],
+            encoding="utf-8",
+        )
+        result = self.run_renderer("personal")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output("personal").read_bytes(), previous)
+
+    def test_warns_only_above_the_word_budget(self):
+        result = self.run_renderer("personal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        (self.notes / "agents" / "global-personal.md").write_text("word " * 2001, encoding="utf-8")
+        result = self.run_renderer("personal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("above the 2000-word budget", result.stderr)
+        self.assertGreater(len(self.output("personal").read_text(encoding="utf-8").split()), 2000)
+
     def test_invalid_scope_preserves_previous_output(self):
         self.assertEqual(self.run_renderer("personal").returncode, 0)
         previous = self.output("personal").read_bytes()
