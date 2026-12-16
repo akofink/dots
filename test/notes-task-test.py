@@ -278,6 +278,52 @@ else:
                          (self.notes / ".git").resolve())
         self.assertEqual(Path(self.tool("open", "t1").stdout.strip()), path)
 
+    def test_open_says_whether_it_resumed_or_created_the_branch(self):
+        def short(ref):
+            return self.git(self.notes, "rev-parse", "--short", ref)
+
+        def said(line):
+            result = self.tool("open", "said")
+            self.assertEqual(result.stdout, f"{(self.wt_root / 'said').resolve()}\n", "stdout stays the path alone")
+            self.assertEqual(result.stderr, line + "\n")
+
+        base = short("origin/main")
+        said(f"notes-task: created docs/said new from origin/main at {base} (no existing branch in this clone)")
+        said(f"notes-task: resumed existing docs/said at {base} (no commits of its own)")
+        path = self.wt_root / "said"
+        (path / "said.md").write_text("work\n")
+        self.git(path, "add", "--all")
+        self.git(path, "commit", "--quiet", "-m", "docs: said")
+        tip = short("docs/said")
+        said(f"notes-task: resumed existing docs/said at {tip} (1 commit not on origin/main)")
+        self.git(self.notes, "worktree", "remove", str(path))
+        said(f"notes-task: resumed existing docs/said at {tip} (1 commit not on origin/main)")
+        self.git(self.notes, "worktree", "remove", str(path))
+        self.git(self.notes, "branch", "-f", "docs/said", "origin/main")
+        self.git(self.operator_notes, "commit", "--quiet", "--allow-empty", "-m", "main moved on")
+        self.git(self.operator_notes, "push", "--quiet")
+        base = self.git(self.operator_notes, "rev-parse", "--short", "HEAD")
+        said(f"notes-task: restarted existing docs/said from origin/main at {base} (it had no unpublished commits)")
+
+    def test_open_says_it_resumed_a_parked_checkout(self):
+        path = self.open_and_commit("said-parked")
+        tip = self.git(path, "rev-parse", "--short", "HEAD")
+        self.park("said-parked", "--idle-hours", "0")
+        self.assertIn(f"notes-task: resumed existing docs/said-parked at {tip} (1 commit not on origin/main)\n",
+                      self.tool("open", "said-parked").stderr)
+
+    def test_publish_says_when_the_branch_has_no_commits_of_its_own(self):
+        self.tool("open", "empty")
+        base = self.git(self.notes, "rev-parse", "--short", "origin/main")
+        result = self.tool("publish", "empty")
+        self.assertEqual(result.stdout,
+                         f"notes-task: docs/empty has no commits of its own beyond origin/main at {base}; "
+                         "nothing to publish\n")
+        self.open_and_commit("full")
+        result = self.tool("publish", "full")
+        self.assertIn("published docs/full at ", result.stdout)
+        self.assertNotIn("no commits of its own", result.stdout)
+
     def test_open_and_publish_reject_task_ids_with_path_separators(self):
         for command in ("open", "publish"):
             for bad in ("docs/t1", "a/b", "../t1", ".."):

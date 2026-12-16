@@ -650,6 +650,14 @@ def register(task_id, branch, path):
                     "--metadata", "delivery_contract=local_publication"], capture_output=True, text=True)
 
 
+def say_resumed(branch):
+    """Tell the caller what it got: a branch whose commits were lost otherwise looks like a successful resume."""
+    ahead = int(git("rev-list", "--count", f"origin/main..refs/heads/{branch}"))
+    own = f"{ahead} commit{'' if ahead == 1 else 's'} not on origin/main" if ahead else "no commits of its own"
+    tip = git("rev-parse", "--short", f"refs/heads/{branch}")
+    print(f"notes-task: resumed existing {branch} at {tip} ({own})", file=sys.stderr)
+
+
 def cmd_open(args):
     global NOTES
     branch, path = f"docs/{args.task_id}", ROOT / args.task_id
@@ -665,6 +673,7 @@ def cmd_open(args):
     if NOTES == AGENT_NOTES:
         initialize_agent_checkout()
     if path.exists():
+        say_resumed(branch)
         print(path)
         return
     ROOT.mkdir(parents=True, exist_ok=True)
@@ -693,16 +702,28 @@ def cmd_open(args):
                 raise SystemExit(f"notes-task: {saved} is missing files with no matching deletion record; preserving it")
         git("worktree", "move", str(saved), str(path))
         register(args.task_id, branch, path)
+        say_resumed(branch)
         print(path)
         return
     reclaimed = git("rev-parse", "--verify", "--quiet", f"refs/notes-task/reclaimed/{args.task_id}/tip", check=False)
-    if ref_exists(f"refs/heads/{branch}") and published(branch) and reclaimed != git("rev-parse", branch):
+    existed = ref_exists(f"refs/heads/{branch}")
+    before = git("rev-parse", branch) if existed else None
+    if existed and published(branch) and reclaimed != before:
         git("branch", "-f", branch, "origin/main")  # fully published: restart from main
-    if ref_exists(f"refs/heads/{branch}"):
+    if existed:
         git("worktree", "add", str(path), branch)
     else:
         git("worktree", "add", "--no-track", "-b", branch, str(path), "origin/main")
     register(args.task_id, branch, path)
+    tip = git("rev-parse", "--short", branch)
+    if not existed:
+        print(f"notes-task: created {branch} new from origin/main at {tip} (no existing branch in this clone)",
+              file=sys.stderr)
+    elif git("rev-parse", branch) != before:
+        print(f"notes-task: restarted existing {branch} from origin/main at {tip} (it had no unpublished commits)",
+              file=sys.stderr)
+    else:
+        say_resumed(branch)
     print(path)
 
 
@@ -788,9 +809,8 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
         require_task_worktree(path.name, path, branch)
         with fetch_lock("publish"):
             require_integration_checkout_at_rest()
-            if published(branch):
-                print(f"notes-task: {branch} is already published")
-            else:
+            nothing_to_publish = published(branch)
+            if not nothing_to_publish:
                 integrate_linear(branch, path)
 
     # Publish syncs only the owning notes clone; dots, skill links and warmup wait for `syncdots`.
@@ -812,7 +832,11 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
         raise SystemExit("notes-task: syncdots failed; integration checkout keeps the local fast-forward for retry")
     if not published(branch):
         raise SystemExit(f"notes-task: {branch} is still not on origin/main after sync")
-    print(f"notes-task: published {branch} at {git('rev-parse', '--short', 'origin/main')}")
+    tip = git('rev-parse', '--short', 'origin/main')
+    if nothing_to_publish:
+        print(f"notes-task: {branch} has no commits of its own beyond origin/main at {tip}; nothing to publish")
+    else:
+        print(f"notes-task: published {branch} at {tip}")
 
 
 def cmd_publish(args):
