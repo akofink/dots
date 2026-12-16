@@ -45,6 +45,38 @@ dots_repo=${DOTS_REPO:-"${DEV_REPOS:-"$HOME/dev/repos"}/dots"}
 notes_repo=${NOTES_REPO:-"${DEV_REPOS:-"$HOME/dev/repos"}/notes"}
 notes_only=${DOTS_SYNC_NOTES_ONLY:-0}
 state_dir=${XDG_STATE_HOME:-"$HOME/.local/state"}/dots-sync
+# Link setup, warmup setup and updates write to HOME and the machine, from whatever the repo paths
+# hold. With the account's own HOME they run only from the canonical clones: a sync of fixture repos
+# that inherited HOME does its Git work only. A throwaway HOME is unaffected. DOTS_REAL_HOME is for tests.
+home_guard() {
+  local user real_home=${DOTS_REAL_HOME:-} name path
+  if [[ -z "$real_home" ]]; then
+    user=$(id -un)
+    [[ "$user" =~ ^[A-Za-z0-9._-]+$ ]] && eval "real_home=~$user"
+    [[ -d "$real_home" ]] || real_home=$HOME
+  fi
+  [[ "$HOME" -ef "$real_home" ]] || return 0
+  local -a checks=("DOTS_REPO|$dots_repo|$real_home/dev/repos/dots")
+  # notes-task publish runs a notes-only sync of whichever clone owns the task.
+  if [[ "$notes_only" == 1 && "$notes_repo" -ef "$real_home/dev/repos/notes-agent" ]]; then
+    :
+  else
+    checks+=("NOTES_REPO|$notes_repo|$real_home/dev/repos/notes")
+  fi
+  [[ -z "${NOTES_AGENT_REPO:-}" ]] || checks+=("NOTES_AGENT_REPO|$NOTES_AGENT_REPO|$real_home/dev/repos/notes-agent")
+  [[ -z "${NOTES_WORKTREE_ROOT:-}" ]] || checks+=("NOTES_WORKTREE_ROOT|$NOTES_WORKTREE_ROOT|$real_home/dev/worktrees/notes")
+  local check
+  for check in "${checks[@]}"; do
+    IFS='|' read -r name path real_home <<< "$check"
+    if [[ "$path" != "$real_home" && ! "$path" -ef "$real_home" ]]; then
+      printf 'Skipping link setup, warmup and updates: %s=%s is not %s and HOME is the real home\n' "$name" "$path" "$real_home" >&2
+      return 1
+    fi
+  done
+}
+home_allowed=1
+home_guard || home_allowed=0
+
 # The sync lock covers Git and link writes; the warmup lock serializes warmups.
 # lock_dir and lock_label select which one the lock functions act on.
 sync_lock_dir="$state_dir/lock"
@@ -302,6 +334,7 @@ trap cleanup_locks EXIT
 # Setup reads both checkouts and writes links, so it holds the sync lock. The
 # long updates hold only the warmup lock and never block a sync.
 if [[ "$warmup_child" -eq 1 ]]; then
+  [[ "$home_allowed" -eq 1 ]] || exit 0
   warmup_status=0
   sync_wait_seconds=$lock_wait_seconds
   use_warmup_lock
@@ -534,7 +567,7 @@ sync_repo() {
 
 sync_llm_skill_links() {
   phase_begin links
-  if [[ "$notes_only" == 1 || "${DOTS_SYNC_SKIP_LLM_LINKS:-0}" == 1 ]] ||
+  if [[ "$notes_only" == 1 || "${DOTS_SYNC_SKIP_LLM_LINKS:-0}" == 1 || "$home_allowed" != 1 ]] ||
     [[ ! -f "$dots_repo/setup/llm.sh" || ! -d "$notes_repo" ]]; then
     phase_end skipped
     return 0
@@ -603,7 +636,7 @@ if (( sync_status == 0 )); then
   [[ -n "$dots_head_before" && "$dots_head_before" != "$dots_head_after" ]] && sync_advanced=1
   [[ -n "$notes_head_before" && "$notes_head_before" != "$notes_head_after" ]] && sync_advanced=1
   if [[ ( "$notes_only" != 1 || "${DOTS_SYNC_GUIDANCE_MARKER:-0}" == 1 ) && -n "$notes_head_before" && "$notes_head_before" != "$notes_head_after" ]]; then
-    if [[ "$notes_only" == 1 ]]; then
+    if [[ "$notes_only" == 1 && "$home_allowed" == 1 ]]; then
       env DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" DOTS_SETUP_ENV_ONLY=1 bash -c '
         source "$DOTS_REPO/setup/util.sh"
         python3 "$DOTS_REPO/bin/render-agent-guidance.py" --notes "$NOTES_REPO" --class "$MACHINE_CLASS"
@@ -616,7 +649,9 @@ if (( sync_status == 0 )); then
 fi
 
 warmup=not_needed
-if (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 ]]; then
+if (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 && "$home_allowed" != 1 ]]; then
+  warmup=skipped
+elif (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 ]]; then
   warmup=started
   warmup_log="$state_dir/warmup.log"
   nohup "$dots_repo/bin/dots-sync.sh" --warmup-child >> "$warmup_log" 2>&1 </dev/null &

@@ -621,5 +621,62 @@ git -C "$merges_repo" merge-base --is-ancestor "$incoming_head" HEAD ||
 [[ $(git -C "$merges_repo" show HEAD:side2) == side2 && $(git -C "$merges_repo" show HEAD:local2) == local2 ]] ||
   assertion_failed 'the rebased merge lost a side'
 
+# A sync with fixture repos but the real HOME inherited must not run links, setup or updates there.
+# Incident: such a sync started the real warmup child, which relinked home and upgraded packages.
+# DOTS_REAL_HOME stands in for the account's home, so this never touches the real one.
+guard_home="$tmpdir/guard-home"
+guard_ran="$tmpdir/guard-ran"
+mkdir -p "$guard_home/dev/repos"
+guard_dots=$(setup_repo guard-dots)
+mkdir -p "$guard_dots/bin" "$guard_dots/setup"
+cp "$script" "$guard_dots/bin/dots-sync.sh"
+printf '#!/usr/bin/env bash\nprintf "warmup %%s\\n" "$1" >> "%s"\n' "$guard_ran" > "$guard_dots/bin/dots-warmup.sh"
+printf '#!/usr/bin/env bash\nprintf "links\\n" >> "%s"\n' "$guard_ran" > "$guard_dots/setup/llm.sh"
+chmod +x "$guard_dots/bin/dots-warmup.sh" "$guard_dots/setup/llm.sh"
+git -C "$guard_dots" add bin setup
+git -C "$guard_dots" commit -qm 'fixture entry points'
+git -C "$guard_dots" push -q
+guard_notes=$(setup_repo guard-notes)
+git clone -q "$tmpdir/guard-dots.git" "$guard_home/dev/repos/dots"
+git clone -q "$tmpdir/guard-notes.git" "$guard_home/dev/repos/notes"
+guard_external="$tmpdir/guard-external"
+git clone -q "$tmpdir/guard-dots.git" "$guard_external"
+git -C "$guard_external" config user.email test@example.com
+git -C "$guard_external" config user.name test
+guard_push() {
+  printf 'incoming\n' >> "$guard_external/README"
+  git -C "$guard_external" commit -qam incoming
+  git -C "$guard_external" push -q
+}
+guard_sync() {
+  env -u DEV_REPOS -u DOTS_REPO -u NOTES_REPO -u NOTES_AGENT_REPO -u NOTES_WORKTREE_ROOT -u DOTS_SYNC_NOTES_ONLY \
+    HOME="$guard_home" DOTS_REAL_HOME="$guard_home" XDG_STATE_HOME="$tmpdir/guard-state" NOTES_TASK_ENABLE_PRUNE=0 \
+    "$@" "$script" --quiet 2>/dev/null
+}
+for override in "DOTS_REPO=$guard_dots" "NOTES_REPO=$guard_notes" \
+  "NOTES_AGENT_REPO=$tmpdir/guard-agent" "NOTES_WORKTREE_ROOT=$tmpdir/guard-worktrees"; do
+  guard_push
+  guard_before=$(git -C "$guard_dots" rev-parse HEAD)
+  [[ $override == DOTS_REPO=* ]] || guard_before=$(git -C "$guard_home/dev/repos/dots" rev-parse HEAD)
+  guard_output=$(guard_sync "$override") || assertion_failed "sync failed with $override"
+  if [[ $override == DOTS_REPO=* ]]; then guard_after=$(git -C "$guard_dots" rev-parse HEAD)
+  else guard_after=$(git -C "$guard_home/dev/repos/dots" rev-parse HEAD); fi
+  [[ "$guard_before" != "$guard_after" ]] || assertion_failed "sync did not do its Git work with $override"
+  [[ "$guard_output" == *'warmup: skipped'* ]] || assertion_failed "sync against the real HOME started warmup with $override"
+  [[ "$guard_output" == *'  links,skipped,'* ]] || assertion_failed "sync against the real HOME ran link setup with $override"
+  [[ ! -e "$guard_ran" ]] || assertion_failed "setup ran against the real HOME with $override"
+  # A child started by an older parent refuses too.
+  env HOME="$guard_home" DOTS_REAL_HOME="$guard_home" XDG_STATE_HOME="$tmpdir/guard-state" "$override" \
+    "$script" --warmup-child 2>/dev/null || assertion_failed "the warmup child failed with $override"
+  [[ ! -e "$guard_ran" ]] || assertion_failed "the warmup child ran against the real HOME with $override"
+done
+# The same home with the canonical clones syncs as before: links, then warmup.
+guard_push
+guard_output=$(guard_sync) || assertion_failed 'the canonical sync failed'
+[[ "$guard_output" == *'warmup: started'* && "$guard_output" == *'  links,ok,'* ]] ||
+  assertion_failed 'the canonical sync did not run links and start warmup'
+wait_for '[[ $(cat "$guard_ran" 2>/dev/null) == $'\''links\nwarmup setup\nwarmup update'\'' ]]'
+wait_for '[[ ! -e "$tmpdir/guard-state/dots-sync/warmup-lock" && ! -e "$tmpdir/guard-state/dots-sync/lock" ]]'
+
 # Missing repositories are intentionally harmless for a portable shell setup.
 XDG_STATE_HOME="$tmpdir/missing-state" DOTS_REPO="$tmpdir/missing-dots" NOTES_REPO="$tmpdir/missing-notes" "$script" --quiet

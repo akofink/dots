@@ -42,7 +42,21 @@ setup_command=${DOTS_WARMUP_SETUP:-"$repo/setup.sh"}
 if [[ "$stage" != update ]]; then
   "$setup_command" --changed || status=1
 fi
-if [[ "$stage" != setup ]]; then
+# The default updater upgrades machine-wide packages, whatever HOME is, so only a run with the
+# account's own HOME reaches it. DOTS_REAL_HOME is for tests.
+updates_allowed() {
+  [[ -z "${DOTS_WARMUP_UPDATER:-}" ]] || return 0
+  local user real_home=${DOTS_REAL_HOME:-}
+  if [[ -z "$real_home" ]]; then
+    user=$(id -un)
+    [[ "$user" =~ ^[A-Za-z0-9._-]+$ ]] && eval "real_home=~$user"
+    [[ -d "$real_home" ]] || return 0
+  fi
+  [[ "$HOME" -ef "$real_home" ]] && return 0
+  printf 'Skipping updates: HOME=%s is not the real home\n' "$HOME" >&2
+  return 1
+}
+if [[ "$stage" != setup ]] && updates_allowed; then
   run_gate daily 86400
   if [[ "${MACHINE_CLASS:-personal}" != work ]]; then
     run_gate weekly 604800

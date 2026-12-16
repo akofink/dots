@@ -154,6 +154,19 @@ fi
 [[ ! -e "$tmp/weekly-fail-state/dots-warmup/weekly" ]] ||
   assertion_failed 'a failed weekly update advanced the weekly stamp'
 
+# Updates are machine-wide, so a throwaway HOME never reaches the default updater.
+mkdir -p "$tmp/default-repo/bin"
+cp "$tmp/bin/update" "$tmp/default-repo/bin/akupdate.sh"
+env -u DOTS_WARMUP_UPDATER DOTS_REPO="$tmp/default-repo" DOTS_REAL_HOME="$tmp/account-home" \
+  XDG_STATE_HOME="$tmp/default-state" HOME="$tmp/home" CALL_LOG="$tmp/default-calls" \
+  bash "$repo/bin/dots-warmup.sh" update
+[[ ! -e "$tmp/default-calls" ]] || assertion_failed 'a throwaway HOME reached the default updater'
+mkdir -p "$tmp/account-home"
+env -u DOTS_WARMUP_UPDATER DOTS_REPO="$tmp/default-repo" DOTS_REAL_HOME="$tmp/account-home" \
+  XDG_STATE_HOME="$tmp/default-state" HOME="$tmp/account-home" CALL_LOG="$tmp/default-calls" MACHINE_CLASS=work \
+  bash "$repo/bin/dots-warmup.sh" update
+[[ $(<"$tmp/default-calls") == --warmup-daily ]] || assertion_failed 'the account HOME did not reach the default updater'
+
 # Guidance marker only advances when notes agents/skills content changes.
 guidance="$tmp/guidance"
 mkdir -p "$guidance/agents" "$guidance/skills"
