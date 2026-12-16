@@ -455,6 +455,111 @@ else:
     def commits_on_main(self, repo, base):
         return self.git(repo, "rev-list", "--min-parents=2", f"{base}..main").splitlines()
 
+    # Credential-shaped values are assembled here so this public file never contains one.
+    TOKEN = "gh" + "p_" + "Qz7Lm2Xc9Vb4Nk6Jh3Gf8Ds5Pw1RtYu0EaIo"
+    KEY = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEA" * 3 + "\n"
+
+    def assert_publish_stopped(self, task_id, *expected):
+        main, remote = self.git(self.notes, "rev-parse", "main"), self.git(self.remote, "rev-parse", "main")
+        result = self.tool("publish", task_id, ok=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("nothing was published", result.stderr)
+        for text in expected:
+            self.assertIn(text, result.stderr)
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), main)
+        self.assertEqual(self.git(self.remote, "rev-parse", "main"), remote)
+        self.assertFalse(self.sync_calls.exists())
+        return result
+
+    def test_publish_stops_on_a_token_without_printing_it(self):
+        self.open_and_commit("tok", f"token: {self.TOKEN}\n", name="dated/report.md")
+        result = self.assert_publish_stopped("tok", "dated/report.md", "GitHub token", "Publish-Allow:")
+        self.assertNotIn(self.TOKEN, result.stdout + result.stderr)
+        self.assertNotIn(self.TOKEN[-12:], result.stdout + result.stderr)
+
+    def test_publish_stops_on_a_private_key(self):
+        self.open_and_commit("key", self.KEY, name="evidence.txt")
+        self.assert_publish_stopped("key", "evidence.txt", "private key")
+
+    def test_publish_stops_on_a_file_an_earlier_commit_added_and_a_later_one_deleted(self):
+        path = self.open_and_commit("gone", "harmless\n", name="scratch-export.env")
+        added = self.git(path, "rev-parse", "--short", "HEAD")
+        self.git(path, "rm", "--quiet", "scratch-export.env")
+        (path / "gone.md").write_text("report\n")
+        self.git(path, "add", "gone.md")
+        self.git(path, "commit", "--quiet", "-m", "docs: drop export")
+        self.assert_publish_stopped("gone", "scratch-export.env", f"credential file name, added in {added}")
+
+    def test_publish_stops_on_what_a_park_checkpoint_carried_in(self):
+        path = self.open_and_commit("carried")
+        self.tool("publish", "carried")
+        self.sync_calls.unlink()
+        path = Path(self.tool("open", "carried").stdout.strip())
+        (path / "notes.md").write_text(f"export TOKEN={self.TOKEN}\n")
+        self.park("carried", "--checkpoint")
+        path = Path(self.tool("open", "carried").stdout.strip())
+        (path / "follow-up.md").write_text("intended\n")
+        self.git(path, "add", "follow-up.md")
+        self.git(path, "commit", "--quiet", "-m", "docs: intended follow-up")
+        self.assert_publish_stopped("carried", "notes.md", "GitHub token")
+
+    def test_publish_stops_on_raw_dumps_by_type_and_size(self):
+        path = self.open_and_commit("dumps", "{}\n", name="evidence/session.har")
+        (path / "big.txt").write_bytes(b"x\n" * ((5 << 19) + 1))
+        self.git(path, "add", "big.txt")
+        self.git(path, "commit", "--quiet", "-m", "docs: big")
+        self.assert_publish_stopped("dumps", "evidence/session.har", "capture or database file", "big.txt", "over 5 MiB")
+
+    def test_publish_stops_on_an_unpushed_commit_already_on_main(self):
+        self.tool("open", "bystander")
+        (self.notes / "direct.env").write_text("A=1\n")
+        self.git(self.notes, "add", "direct.env")
+        self.git(self.notes, "commit", "--quiet", "-m", "direct")
+        self.assert_publish_stopped("bystander", "direct.env", "unpushed on main")
+
+    def test_publish_allow_passes_only_the_named_path_and_keeps_the_reason(self):
+        path = self.open_and_commit("allow", f"{self.TOKEN}\n", name="fixtures/a b.txt")
+        self.git(path, "commit", "--quiet", "--allow-empty", "-m", "chore: allow",
+                 "-m", "Publish-Allow: fixtures/a b.txt -- synthetic detector fixture")
+        (path / "other.env").write_text("A=1\n")
+        self.git(path, "add", "other.env")
+        self.git(path, "commit", "--quiet", "-m", "docs: other")
+        result = self.assert_publish_stopped("allow", "other.env")
+        self.assertNotIn("fixtures/a b.txt", result.stderr)
+        self.git(path, "commit", "--quiet", "--allow-empty", "-m", "chore: allow",
+                 "-m", "Publish-Allow: other.env -- holds no secret")
+        self.assertIn("published docs/allow", self.tool("publish", "allow").stdout)
+        self.assertIn("Publish-Allow: fixtures/a b.txt -- synthetic detector fixture",
+                      self.git(self.remote, "log", "--format=%B", "main"))
+
+    def test_publish_allow_needs_a_reason(self):
+        path = self.open_and_commit("noreason", "A=1\n", name="x.env")
+        self.git(path, "commit", "--quiet", "--allow-empty", "-m", "chore: allow", "-m", "Publish-Allow: x.env -- ")
+        self.assert_publish_stopped("noreason", "x.env")
+
+    def test_publish_passes_prose_placeholders_and_templates(self):
+        path = self.open_and_commit("prose", "\n".join([
+            "Tokens start with ghp_ and keys with sk-ant- or AKIA.",
+            "-----BEGIN OPENSSH " + "PRIVATE KEY----- is the header to look for.",
+            "docs value: AK" + "IAIOSFODNN7EXAMPLE",
+            "fixture: AK" + "IAABCDEFGHIJKLMNOP",
+            "masked: gh" + "p_" + "x" * 36,
+            "password = hunter2",
+        ]))
+        (path / ".env.example").write_text("TOKEN=\n")
+        self.git(path, "add", ".env.example")
+        self.git(path, "commit", "--quiet", "-m", "docs: template")
+        self.assertIn("published docs/prose", self.tool("publish", "prose").stdout)
+
+    def test_publish_passes_an_edit_to_a_file_that_already_held_the_value(self):
+        (self.operator_notes / "old.md").write_text(f"{self.TOKEN}\n")
+        self.git(self.operator_notes, "add", "old.md")
+        self.git(self.operator_notes, "commit", "--quiet", "-m", "already published")
+        self.git(self.operator_notes, "push", "--quiet")
+        self.git(self.notes, "pull", "--quiet")
+        self.open_and_commit("edit-old", f"{self.TOKEN}\nan unrelated line\n", name="old.md")
+        self.assertIn("published docs/edit-old", self.tool("publish", "edit-old").stdout)
+
     def test_publish_fast_forwards_without_merge_commit(self):
         path = self.open_and_commit("ff")
         tip = self.git(path, "rev-parse", "HEAD")

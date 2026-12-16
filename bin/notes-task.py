@@ -5,7 +5,8 @@ Agents call this instead of running git worktree or git branch in the notes repo
 
   notes-task open <task-id>      create or reuse ~/dev/worktrees/notes/<task-id> on docs/<task-id>,
                                  restoring it from origin when the task was parked
-  notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync
+  notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync;
+                                 refuses first if a commit it would push adds a likely credential or raw dump
   notes-task prune [--dry-run]   remove the task worktrees and branches that origin already holds
                                  (syncdots runs this)
   notes-task retired [--json]   read-only list of recovery checkouts with age and size
@@ -863,6 +864,123 @@ def integrate_linear(branch, path, attempts=3):
                      f"kept moving; retry publish: {merged.stderr.strip()}")
 
 
+# What publish refuses to push, because history keeps it. Few rules on purpose: each value pattern has a fixed
+# provider prefix or a private key body, and none of them matches prose about credentials.
+CREDENTIAL_VALUES = tuple((label, re.compile(pattern)) for label, pattern in (
+    ("private key", rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\\r|\\n|\s)+"
+                    rb"(?:[A-Za-z-]+:[^\n]*\s+)*[A-Za-z0-9+/]{40,}"),
+    ("GitHub token", rb"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})"),
+    ("Anthropic key", rb"(?<![A-Za-z0-9_-])sk-ant-[a-z0-9]+-[A-Za-z0-9_-]{80,}"),
+    ("OpenAI key", rb"(?<![A-Za-z0-9_-])sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{60,}"),
+    ("AWS access key", rb"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z2-7]{16}(?![A-Za-z0-9])"),
+    ("Slack token", rb"(?<![A-Za-z0-9])xox[abprs]-[0-9]{8,}-[A-Za-z0-9-]{20,}"),
+    ("Google API key", rb"(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
+    ("Atlassian token", rb"(?<![A-Za-z0-9])ATATT3[A-Za-z0-9_=-]{100,}"),
+    ("npm token", rb"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),
+))
+CREDENTIAL_NAME = re.compile(r"(?:.*\.env|\.env\..+|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:p12|pfx)|\.netrc)", re.I)
+TEMPLATE_NAME = re.compile(r".*\.(?:example|sample|template|dist)", re.I)
+DUMP_NAME = re.compile(r".*\.(?:har|sqlite3?|db|heapsnapshot)", re.I)
+DUMP_BYTES = 5 << 20
+PUBLISH_ALLOW = re.compile(r"^Publish-Allow: (.+?) -- *\S", re.M)
+
+
+def placeholder(value):
+    """True for a documentation or fixture value: EXAMPLE, a counting run, or hardly any distinct characters."""
+    body = value[-16:]
+    return (b"EXAMPLE" in value.upper() or len(set(body)) < 6
+            or any(run in value for run in (b"ABCDEFGH", b"abcdefgh", b"12345678")))
+
+
+def credential_values(data):
+    return {(label, match.group(0)) for label, pattern in CREDENTIAL_VALUES for match in pattern.finditer(data)
+            if label == "private key" or not placeholder(match.group(0))}
+
+
+def read_blobs(oids, contents):
+    """{oid: bytes, or size when `contents` is false} for blobs in the notes clone, in one Git call."""
+    if not oids:
+        return {}
+    result = subprocess.run(["git", "-C", str(NOTES), "cat-file", "--batch" if contents else "--batch-check"],
+                            input="".join(f"{oid}\n" for oid in oids).encode(), capture_output=True,
+                            timeout=GIT_TIMEOUT)
+    if result.returncode != 0:
+        raise SystemExit("notes-task: git cat-file failed; refusing to publish unchecked")
+    found, out, at = {}, result.stdout, 0
+    for oid in oids:
+        end = out.index(b"\n", at)
+        header, at = out[at:end].split(), end + 1
+        if len(header) != 3 or header[1] != b"blob":
+            raise SystemExit(f"notes-task: cannot read blob {oid}; refusing to publish unchecked")
+        size = int(header[2])
+        found[oid] = out[at:at + size] if contents else size
+        if contents:
+            at += size + 1
+    return found
+
+
+def publication_findings(revisions):
+    """[(path, rule, short commit)] for likely credentials and raw dumps that any commit in `revisions` adds.
+
+    Every commit is read, not only the final tree: a file added and later deleted still reaches origin.
+    A `Publish-Allow: <path> -- <reason>` line in any of those commits' messages passes that one path."""
+    messages = git("log", "--format=%B", *revisions, "--")
+    allowed = set(PUBLISH_ALLOW.findall(messages))
+    listed = git("log", "--no-merges", "--raw", "-z", "--no-renames", "--no-abbrev", "--format=%x01%h",
+                 *revisions, "--", raw=True)
+    changes, commit, tokens = [], "", iter(listed.split("\0"))
+    for token in tokens:
+        token = token.lstrip("\n")
+        if token.startswith("\x01"):
+            commit = token[1:]
+        elif token.startswith(":"):
+            _, mode, old, new, status = token.split()
+            path = next(tokens)
+            if status != "D" and mode != "160000" and path not in allowed:
+                changes.append((path, commit, old, new))
+    sizes = read_blobs(sorted({new for *_, new in changes}), contents=False)
+    blobs = read_blobs(sorted(oid for oid, size in sizes.items() if size <= DUMP_BYTES), contents=True)
+    values = {oid: credential_values(data) for oid, data in blobs.items()}
+    before = read_blobs(sorted({old for _, _, old, new in changes if values.get(new) and old.strip("0")}),
+                        contents=True)
+    found = {}
+    for path, commit, old, new in reversed(changes):  # oldest first, so a finding names where it came in
+        name = path.rsplit("/", 1)[-1]
+        rules = []
+        if CREDENTIAL_NAME.fullmatch(name) and not TEMPLATE_NAME.fullmatch(name):
+            rules.append("credential file name")
+        if DUMP_NAME.fullmatch(name):
+            rules.append("raw dump (capture or database file)")
+        if sizes[new] > DUMP_BYTES:
+            rules.append(f"raw dump (over {DUMP_BYTES >> 20} MiB)")
+        fresh = values.get(new, set())
+        if fresh and old in before:
+            fresh = fresh - credential_values(before[old])
+        rules += sorted({label for label, _ in fresh})
+        for rule in rules:
+            found.setdefault((path, rule), commit)
+    return [(path, rule, commit) for (path, rule), commit in found.items()]
+
+
+def require_publishable(branch):
+    """Stop before main moves or anything is pushed. Local main counts: the sync pushes it too."""
+    found = publication_findings([branch, "main", "--not", "origin/main"])
+    if not found:
+        return
+    listed = "\n".join(f"  {path}\n    {rule}, added in {commit}" for path, rule, commit in found)
+    raise SystemExit(
+        f"notes-task: nothing was published. These commits (on {branch}, or unpushed on main) would put a likely "
+        f"credential or a raw dump into notes history, which keeps it after a later delete:\n{listed}\n"
+        "If it should not be published: a commit that deletes it is not enough. Rewrite the unpushed commits so "
+        "none contains it (for example `git reset --soft origin/main`, `git restore --staged <path>`, commit "
+        "again), keep the file in ignored tmp/ if you need it, and publish again. If a credential is real, tell "
+        "the operator so it can be rotated.\n"
+        "If it is meant to be published (a synthetic fixture, say), read the file, then record why, once per path, "
+        "and publish again:\n"
+        "  git commit --allow-empty -m 'chore: allow a file in publication' "
+        "-m 'Publish-Allow: <path> -- <why it is safe>'")
+
+
 def require_integration_checkout_at_rest():
     """Refuse unless the integration clone is on main with no local changes and no merge or rebase under way.
 
@@ -890,6 +1008,7 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
         require_task_worktree(path.name, path, branch)
         with fetch_lock("publish"):
             require_integration_checkout_at_rest()
+            require_publishable(branch)
             nothing_to_publish = published(branch)
             if not nothing_to_publish:
                 integrate_linear(branch, path)
