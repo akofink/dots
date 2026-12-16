@@ -4,9 +4,11 @@
 Agents call this instead of running git worktree or git branch in the notes repo:
 
   notes-task open <task-id>      create or reuse ~/dev/worktrees/notes/<task-id> on docs/<task-id>,
-                                 restoring it from origin when the task was parked
+                                 restoring it from origin when the task was parked; files that were
+                                 uncommitted when it was parked come back uncommitted
   notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync;
-                                 refuses first if a commit it would push adds a likely credential or raw dump
+                                 refuses first if a commit it would push is a park checkpoint, or adds a
+                                 likely credential or raw dump
   notes-task prune [--dry-run]   remove the task worktrees and branches that origin already holds
                                  (syncdots runs this)
   notes-task retired [--json]   read-only list of recovery checkouts with age and size
@@ -108,6 +110,8 @@ HC = os.environ.get("HC_BIN", "hc")
 SYNCDOTS = os.environ.get("SYNCDOTS_BIN", "syncdots")
 DIRTY_GRACE_HOURS = float(os.environ.get("NOTES_TASK_DIRTY_GRACE_HOURS", "1"))
 PARKED = "refs/notes-task/parked/"
+# The subject of the commit park makes from uncommitted files. open undoes it and publish refuses it.
+CHECKPOINT = "chore: checkpoint uncommitted work before notes-task park"
 REMOTE_PARKED = {}  # clone path -> {name: tip} of origin's parked refs, as last listed
 OPENED_MARKER = "notes-task-opened"
 INSPECTION_WORKERS = 4
@@ -717,6 +721,31 @@ def opened_at(path):
         return ""
 
 
+def unpack_checkpoint(branch, path):
+    """Give a parked worktree's uncommitted files back as uncommitted changes, without the commit park made of them.
+
+    The checkpoint stays on origin under the parked ref until the task publishes or parks again."""
+    start = tip = git("rev-parse", "HEAD", cwd=path)
+    while (git("show", "-s", "--format=%s", tip, "--", cwd=path) == CHECKPOINT
+           and not is_ancestor(tip, "origin/main")
+           and len(git("show", "-s", "--format=%P", tip, "--", cwd=path).split()) == 1):
+        tip = git("rev-parse", f"{tip}^", cwd=path)
+    if tip == start:
+        return
+    if not clean(path):
+        print(f"notes-task: {branch} ends in a park checkpoint and {path} has other changes; left as it is. "
+              f"`git reset --mixed {tip}` there makes its files uncommitted again.", file=sys.stderr)
+        return
+    # Recorded first: a later park may replace this parked ref, and publish removes it.
+    key = f"branch.{branch}.notesTaskParked"
+    if not git("config", "--get", key, check=False):
+        git("config", key, start)
+    git("reset", "--quiet", "--mixed", tip, cwd=path)
+    print(f"notes-task: files that were uncommitted when {branch} was parked are uncommitted again in {path}. "
+          "Commit the ones you mean to publish by path, and move the rest to ignored tmp/ or delete them.",
+          file=sys.stderr)
+
+
 def parked_work(task_id):
     """The tip of this task's unpublished work parked on origin, fetched, or "" when there is none."""
     tip = remote_parked_tip(task_id)
@@ -741,6 +770,7 @@ def cmd_open(args):
     if NOTES == AGENT_NOTES:
         initialize_agent_checkout()
     if path.exists():
+        unpack_checkpoint(branch, path)
         mark_opened(path)
         say_resumed(branch)
         print(path)
@@ -771,6 +801,7 @@ def cmd_open(args):
                 raise SystemExit(f"notes-task: {saved} is missing files with no matching deletion record; preserving it")
         git("worktree", "move", str(saved), str(path))
         register(args.task_id, branch, path)
+        unpack_checkpoint(branch, path)
         mark_opened(path)
         say_resumed(branch)
         print(path)
@@ -793,6 +824,7 @@ def cmd_open(args):
     else:
         git("worktree", "add", "--no-track", "-b", branch, str(path), "origin/main")
     register(args.task_id, branch, path)
+    unpack_checkpoint(branch, path)
     mark_opened(path)
     tip = git("rev-parse", "--short", branch)
     if parked:
@@ -801,7 +833,7 @@ def cmd_open(args):
     elif not existed:
         print(f"notes-task: created {branch} new from origin/main at {tip} (no existing branch in this clone)",
               file=sys.stderr)
-    elif git("rev-parse", branch) != before:
+    elif git("rev-parse", branch) != before and published_tip(before):
         print(f"notes-task: restarted existing {branch} from origin/main at {tip} (it had no unpublished commits)",
               file=sys.stderr)
     else:
@@ -964,6 +996,17 @@ def publication_findings(revisions):
 
 def require_publishable(branch):
     """Stop before main moves or anything is pushed. Local main counts: the sync pushes it too."""
+    unpushed = git("log", "--format=%H %s", branch, "main", "--not", "origin/main", "--")
+    checkpoints = [line.split(" ", 1)[0] for line in unpushed.splitlines() if line.split(" ", 1)[1:] == [CHECKPOINT]]
+    if checkpoints:
+        oldest = checkpoints[-1][:12]
+        raise SystemExit(
+            f"notes-task: nothing was published. {oldest} (on {branch}, or unpushed on main) is a park checkpoint: "
+            "cleanup committed whatever was uncommitted in the worktree, including files nobody chose to publish.\n"
+            f"In the task worktree, run `git reset --mixed {oldest}^`. That keeps every file and leaves the "
+            "checkpoint's files, and anything committed after it, uncommitted. Commit the paths you mean to publish, "
+            "move the rest to ignored tmp/ or delete them, and publish again. If the commit is on main and not on "
+            "your branch, leave it for its owner.")
     found = publication_findings([branch, "main", "--not", "origin/main"])
     if not found:
         return
@@ -1395,7 +1438,7 @@ def checkpoint_dirty(path, reason):
             git("update-ref", f"refs/notes-task/index/{path.name}/{staged}", staged, cwd=path)
         git("add", "--all", cwd=path, env=env)
         try:
-            git("commit", "--quiet", "--allow-empty", "-m", "chore: checkpoint uncommitted work before notes-task park",
+            git("commit", "--quiet", "--allow-empty", "-m", CHECKPOINT,
                 "-m", f"Historical checkpoint. Reason: {reason}", cwd=path, env=env)
         except SystemExit as error:
             raise SystemExit(f"notes-task: checkpoint commit failed; original index preserved: {error}")
