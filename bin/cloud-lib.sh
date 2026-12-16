@@ -52,10 +52,10 @@ cloud_update_repos() {
 
 # cloud_ensure_go: make `go version` work. A cloud image can carry a different tool named `go` (an OpenAI
 # cloud session had /usr/bin/go answering "Go: Unknown option: build"), so `command -v go` proves nothing.
-# When `go version` does not report a Go toolchain, install GO_VERSION (default 1.25.9, as dots setup/go.sh)
+# When `go version` does not report a Go toolchain, install GO_VERSION (default 1.26.12, as dots setup/go.sh)
 # from go.dev into ~/.local/go and link go and gofmt into ~/.local/bin, which is put first on PATH.
 cloud_ensure_go() {
-  local version=${GO_VERSION:-1.25.9} arch url
+  local version=${GO_VERSION:-1.26.12} arch url
   if go version 2>/dev/null | grep -q '^go version go'; then return 0; fi
   [[ "$(uname -s)" == Linux ]] || { echo "cloud_ensure_go: no working go and automatic install supports Linux only" >&2; return 1; }
   case "$(uname -m)" in

@@ -12,7 +12,7 @@ if [[ -z "${UTIL_SETUP_COMPLETE:-}" ]]; then
 fi
 
 export GOENV_ROOT="${GOENV_ROOT:-$HOME/.goenv}"
-export GO_VERSION="${GO_VERSION:-1.25.9}"
+export GO_VERSION="${GO_VERSION:-1.26.12}"
 goenvrc="$HOME/.goenvrc"
 
 export GOENV_PATH_ORDER=front
