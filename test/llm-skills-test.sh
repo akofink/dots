@@ -338,6 +338,12 @@ for event in PostToolUse PostToolUseFailure; do
   test -z "$(env -u AGENT_INBOX_PARENT_ADDRESS sh -c "$command" < /dev/null 2>&1)"
 done
 
+# And the guidance-change notice hooks, which exit silently where the notes script is absent.
+for event in SessionStart UserPromptSubmit PostToolUse; do
+  command=$(jq -er --arg e "$event" '[.hooks[$e][].hooks[].command | select(contains("/guidance-change-notice"))] | if length == 1 then .[0] else error("expected one hook") end' "$home/.claude/settings.json")
+  test -z "$(HOME="$home/no-skills" sh -c "$command" < /dev/null 2>&1)"
+done
+
 mv "$notes_repo/agents/global-personal.md" "$notes_repo/agents/global-personal.missing"
 run_setup
 for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do

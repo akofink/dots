@@ -20,7 +20,39 @@
     ]
   },
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "s=\"$HOME/.claude/skills/agent-orchestrator/scripts/guidance-change-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "s=\"$HOME/.claude/skills/agent-orchestrator/scripts/guidance-change-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
+      {
+        "matcher": "mcp__agent-inbox__inbox_(list|read)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "s=\"$HOME/.claude/skills/agent-orchestrator/scripts/guidance-change-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"",
+            "timeout": 15
+          }
+        ]
+      },
       {
         "hooks": [
           {
