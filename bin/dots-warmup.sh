@@ -57,6 +57,9 @@ updates_allowed() {
   return 1
 }
 if [[ "$stage" != setup ]] && updates_allowed; then
+  # No cadence or stamp: it is offline when nothing is missing, and a failed install is retried
+  # by the next warmup.
+  "$updater" --warmup-npm-clis || status=1
   run_gate daily 86400
   if [[ "${MACHINE_CLASS:-personal}" != work ]]; then
     run_gate weekly 604800

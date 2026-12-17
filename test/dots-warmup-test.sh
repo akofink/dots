@@ -107,6 +107,8 @@ cat > "$tmp/bin/setup" <<'SH'
 SH
 cat > "$tmp/bin/update" <<'SH'
 #!/usr/bin/env bash
+# The ungated npm CLI step has its own test; this log counts the gated updates.
+[[ "$1" != --warmup-npm-clis ]] || exit 0
 printf '%s\n' "$1" >> "$CALL_LOG"
 [[ "${FAIL_MODE:-}" != "$1" ]]
 SH

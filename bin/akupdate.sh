@@ -38,9 +38,28 @@ update_apt() {
   sudo -n apt-get update && sudo -n apt-get -y upgrade
 }
 
+# Installs what is missing or off its pin; offline when there is nothing to do.
+ensure_bundled_npm_clis() {
+  command -v npm >/dev/null 2>&1 || return 0
+  local source_path=${BASH_SOURCE[0]} target
+  # akupdate is usually a symlink in ~/.local/bin.
+  while [[ -L "$source_path" ]]; do
+    target=$(readlink "$source_path") || return 1
+    [[ "$target" == /* ]] || target="$(dirname -- "$source_path")/$target"
+    source_path=$target
+  done
+  # shellcheck source=setup/npm-clis.sh
+  source "$(dirname -- "$source_path")/../setup/npm-clis.sh" || return 1
+  install_bundled_npm_clis
+}
+
 update_npm_globals() {
   command -v npm >/dev/null 2>&1 || return 0
-  npm update -g --no-fund --no-audit
+  local result=0
+  npm update -g --no-fund --no-audit || result=1
+  # `npm update -g` takes pinned packages to their latest release.
+  ensure_bundled_npm_clis || result=1
+  return "$result"
 }
 
 update_uv_tools() {
@@ -79,6 +98,11 @@ print_summary() {
 
 main() {
   case "${1:-}" in
+    --warmup-npm-clis)
+      run_step "Bundled npm CLIs" ensure_bundled_npm_clis
+      print_summary
+      return "$failed"
+      ;;
     --warmup-daily)
       run_step "LLM CLIs" update_llm_clis
       print_summary
@@ -99,7 +123,7 @@ main() {
       return "$failed"
       ;;
     --help)
-      printf 'Usage: %s [--warmup-daily|--warmup-weekly]\n' "$0"
+      printf 'Usage: %s [--warmup-npm-clis|--warmup-daily|--warmup-weekly]\n' "$0"
       return 0
       ;;
   esac

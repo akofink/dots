@@ -2,9 +2,9 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-llm_setup="$repo_root/setup/llm.sh"
+npm_clis="$repo_root/setup/npm-clis.sh"
 
-eval "$(awk '/^install_npm_cli[(][)] [{]/,/^}/ {print} /^install_ccusage[(][)] [{]/,/^}/ {print}' "$llm_setup")"
+eval "$(awk '/^install_npm_cli[(][)] [{]/,/^}/ {print} /^install_ccusage[(][)] [{]/,/^}/ {print}' "$npm_clis")"
 # Isolate the test from any globally installed ccusage or real registry access.
 # shellcheck disable=SC2123
 PATH=/nonexistent

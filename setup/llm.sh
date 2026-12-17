@@ -58,43 +58,8 @@ install_llm_cli() {
   rm -f "$install_script"
 }
 
-# install_npm_cli <name> <command> <package>
-#
-# Installs a global npm CLI when its command is not already on PATH. It keeps
-# setup best-effort when npm is missing or the install fails.
-install_npm_cli() {
-  local name="$1"
-  local command_name="$2"
-  local package_name="$3"
-
-  if command -v "$command_name" >/dev/null 2>&1; then
-    echo "$name already installed; skipping."
-    return 0
-  fi
-
-  if ! command -v npm >/dev/null 2>&1; then
-    warn "npm not found; skipping $name install"
-    return 1
-  fi
-
-  echo "Installing $name (npm)..."
-
-  if ! npm install -g \
-    --ignore-scripts \
-    --min-release-age=0 \
-    --no-fund \
-    --no-audit \
-    --loglevel=error \
-    --progress=false \
-    "$package_name"; then
-    warn "Failed to install $name; skipping"
-    return 1
-  fi
-}
-
-install_ccusage() {
-  install_npm_cli "ccusage" ccusage ccusage@20.1.3
-}
+# shellcheck source=setup/npm-clis.sh
+source "$script_dir/npm-clis.sh"
 
 install_pi_coding_agent() {
   local managed_marker="$HOME/.pi/agent/install/managed-install.json"
@@ -144,15 +109,6 @@ install_pi_coding_agent() {
     return 1
   fi
   rm -rf "$installer_bin" "$install_script"
-}
-
-install_acpx() {
-  local status=0
-
-  install_npm_cli "ACPX" acpx acpx || status=1
-  install_npm_cli "Pi ACP adapter" pi-acp pi-acp || status=1
-
-  return "$status"
 }
 
 # install_pi_extension <name> <source>
