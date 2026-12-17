@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ZSH = shutil.which("zsh")
 BASH = shutil.which("bash")
 TEMPLATE = Path(os.environ.get("DOTS_AUTOSYNC_TEST_TEMPLATE", ROOT / "templates/.zshrc"))
+# Hang bounds only. A sync of a second or two takes many times that on a loaded host, so waits end
+# when the process exits. The inner bound is shorter, so a hung sync is reported by its wrapper.
+SYNC_HANG_SECONDS = 110
+HANG_SECONDS = 120
 
 
 @unittest.skipUnless(ZSH and BASH, "zsh and bash are required")
@@ -40,7 +45,7 @@ class AutosyncTest(unittest.TestCase):
         }
         # Only these real utilities are available. In particular no real git,
         # provider, setup, or login-shell command can be reached through PATH.
-        for name in ("awk", "cat", "mkdir", "mv", "rm", "rmdir", "date", "env"):
+        for name in ("awk", "cat", "date", "env", "id", "mkdir", "mv", "rm", "rmdir"):
             (self.bin / name).symlink_to(shutil.which(name))
         (self.bin / "bash").symlink_to(BASH)
         (self.bin / "python3").symlink_to(sys.executable)
@@ -78,7 +83,7 @@ from pathlib import Path
 home = Path(os.environ['TEST_HOME'])
 (home/'args.json').write_text(json.dumps(sys.argv[1:]))
 assert not sys.stdin.read(), 'automatic invocation must close stdin'
-result = subprocess.run([{BASH!r}, str(home/'dev/repos/dots/bin/real-sync.sh'), *sys.argv[1:]], timeout=5)
+result = subprocess.run([{BASH!r}, str(home/'dev/repos/dots/bin/real-sync.sh'), *sys.argv[1:]], timeout={SYNC_HANG_SECONDS})
 (home/'done.json').write_text(json.dumps(result.returncode))
 sys.exit(result.returncode)
 ''')
@@ -113,15 +118,24 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
             self.state.mkdir(parents=True)
             (self.state / "last-attempt").write_text(str(int(time.time()) - age))
         # -d -f disables global/user startup files; source only the extracted block.
-        result = subprocess.run([ZSH, "-dfc", 'source "$1"', "test", str(self.block)],
-                                env=env, capture_output=True, text=True, timeout=5)
+        # A backgrounded sync inherits the write end, so end-of-file means it has exited, or that
+        # none was started. The should-not-run cases would otherwise race the job they rule out.
+        exited, held = os.pipe()
+        self.addCleanup(os.close, exited)
+        try:
+            result = subprocess.run([ZSH, "-dfc", 'source "$1"', "test", str(self.block)],
+                                    env=env, capture_output=True, text=True, timeout=HANG_SECONDS,
+                                    pass_fds=(held,))
+        finally:
+            os.close(held)
         self.assertEqual(result.returncode, 0, result.stderr)
+        ready, _, _ = select.select([exited], [], [], HANG_SECONDS)
+        self.assertTrue(ready, "background sync did not exit\n" + self.log())
         if should_run:
-            deadline = time.monotonic() + 8
-            while not self.done.exists() and time.monotonic() < deadline:
-                time.sleep(0.01)
             self.assertTrue(self.done.exists(), self.log())
             self.assertEqual(json.loads(self.done.read_text()), 0, self.log())
+            # The fixture PATH must hold every command the sync runs; a missing one can still exit 0.
+            self.assertNotIn("command not found", self.log())
         else:
             self.assertFalse((self.home / "args.json").exists())
             self.assertFalse((self.home / "git.jsonl").exists())
@@ -179,7 +193,7 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
     def test_explicit_manual_work_default_prunes(self):
         env = dict(self.env, MACHINE_CLASS="work")
         result = subprocess.run([str(self.dots / "bin/dots-sync.sh"), "--quiet"], env=env,
-                                input="", capture_output=True, text=True, timeout=8)
+                                input="", capture_output=True, text=True, timeout=HANG_SECONDS)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.home / "pruned").exists())
         self.assert_sync_and_setup()
@@ -187,7 +201,7 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
     def test_explicit_manual_work_no_prune_still_preserves(self):
         env = dict(self.env, MACHINE_CLASS="work", NOTES_TASK_ENABLE_PRUNE="1")
         result = subprocess.run([str(self.dots / "bin/dots-sync.sh"), "--quiet", "--no-prune"],
-                                env=env, input="", capture_output=True, text=True, timeout=8)
+                                env=env, input="", capture_output=True, text=True, timeout=HANG_SECONDS)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.home / "pruned").exists())
         self.assert_sync_and_setup()
