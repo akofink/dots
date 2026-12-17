@@ -3811,6 +3811,381 @@ scope["rename_no_replace"] = tagged
             self.assertIn(f"keep retired {name}: has a socket", out)
         self.assertTrue((bound / "tmp" / "s.sock").is_socket() and (listening / "tmp" / "s.sock").is_socket())
 
+    # Intent: a finished checkout must not stay for good because of a socket nobody has, a link to its own old
+    # path, or a test's throwaway repository; anything that might still be someone's stays, with its reason.
+    @deletes
+    @linux_only
+    def test_reclaim_frees_a_checkout_whose_sockets_are_dead(self):
+        path = self.retire("dead-sockets")
+        for kind, name in ((socket.SOCK_STREAM, "stream"), (socket.SOCK_DGRAM, "datagram"),
+                           (socket.SOCK_SEQPACKET, "packets")):
+            self.bind(path / "tmp" / name, kind)
+        self.assertIn("would reclaim 1 of 1", self.tool("reclaim", "--dry-run").stdout)
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+        self.assertFalse(path.exists())
+
+    @deletes
+    @linux_only
+    def test_reclaim_keeps_a_socket_something_holds_and_frees_it_once_that_ends(self):
+        for name, kind, how in (("bound-stream", socket.SOCK_STREAM, {"held": True}),
+                                ("listening", socket.SOCK_STREAM, {"listen": True}),
+                                ("bound-datagram", socket.SOCK_DGRAM, {"held": True}),
+                                ("bound-packets", socket.SOCK_SEQPACKET, {"held": True})):
+            with self.subTest(name):
+                path = self.retire(name)
+                self.bind(path / "tmp" / "dead.sock")
+                server = socket.socket(socket.AF_UNIX, kind)
+                self.addCleanup(server.close)
+                previous = os.getcwd()
+                try:
+                    os.chdir(path / "tmp")
+                    server.bind("live.sock")
+                finally:
+                    os.chdir(previous)
+                if "listen" in how:
+                    server.listen()
+                for _ in range(2):
+                    self.assertIn(f"keep retired {name}: has a socket", self.tool("reclaim", "--verbose").stdout)
+                    self.assertTrue((path / "tmp" / "live.sock").is_socket())
+                # Nothing about the file changes when its holder goes, so the hold must not be a remembered one.
+                server.close()
+                self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+                self.assertFalse(path.exists())
+
+    @deletes
+    @linux_only
+    def test_reclaim_keeps_a_socket_it_cannot_ask_the_kernel_about(self):
+        path = self.retire("unknowable")
+        self.bind(path / "tmp" / "dead.sock")
+        for broken in ("def broken(beside):\n    raise OSError('no sock_diag')\nscope['bound_socket_inodes'] = broken",
+                       "scope['bound_socket_inodes'] = lambda beside: None"):
+            self.assertIn("keep retired unknowable: has a socket", self.killed_reclaim(None, broken, "--verbose").stdout)
+            self.assertTrue((path / "tmp" / "dead.sock").is_socket())
+            (Path(self.env["XDG_STATE_HOME"]) / "notes-task" / "reclaim-state.json").unlink(missing_ok=True)
+
+    @linux_only
+    def test_the_kernels_socket_list_is_proven_on_the_checkouts_filesystem(self):
+        from unittest.mock import patch
+
+        module = self.load_module()
+        recovery = self.root / "recovery"
+        checkout = recovery / "slot" / "name"
+        (checkout / "tmp").mkdir(parents=True)
+        self.bind(checkout / "tmp" / "dead.sock")
+        asked, ask = [], module.bound_socket_inodes
+
+        def watched(beside):
+            asked.append(beside)
+            return ask(beside)
+
+        with patch.object(module, "bound_socket_inodes", side_effect=watched):
+            module.require_dead_sockets(str(checkout), ["tmp/dead.sock"])
+        self.assertEqual(asked, [str(recovery)])
+        self.assertEqual(os.listdir(recovery), ["slot"], "the probe is gone")
+        # A filesystem that shows other inode numbers than the kernel reports, as overlayfs can.
+        lstat = os.lstat
+
+        def renumbered(file, *args, **kwargs):
+            info = lstat(file, *args, **kwargs)
+            if not str(file).endswith("/probe"):
+                return info
+            fields = list(info)
+            fields[1] ^= 0xFFFFFFFF
+            return os.stat_result(fields)
+
+        with patch.object(module.os, "lstat", side_effect=renumbered):
+            with self.assertRaisesRegex(OSError, "does not report"):
+                module.bound_socket_inodes(str(recovery))
+        with patch.object(module.tempfile, "TemporaryDirectory", side_effect=OSError("read-only")):
+            with self.assertRaisesRegex(module.Hold, "has a socket"):
+                module.require_dead_sockets(str(checkout), ["tmp/dead.sock"])
+
+    def test_a_socket_is_a_lasting_hold_where_the_kernel_cannot_be_asked(self):
+        from unittest.mock import patch
+
+        module = self.load_module()
+        checkout = self.root / "checkout"
+        checkout.mkdir()
+        self.bind(checkout / "s")
+        with patch.object(module.sys, "platform", "darwin"):
+            with self.assertRaisesRegex(module.Hold, "has a socket") as caught:
+                module.require_dead_sockets(str(checkout), ["s"])
+        self.assertEqual(caught.exception.witness[0], "s")
+
+    @deletes
+    def test_reclaim_frees_a_checkout_whose_ignored_links_stay_in_its_own_root(self):
+        path = self.retire("own-links")
+        old = self.wt_root.resolve() / "own-links"
+        tmp = path / "tmp"
+        (tmp / "deep").mkdir()
+        outside = self.wt_root.resolve().parent / "bystander.txt"
+        outside.write_text("not this checkout's")
+        links = {"file": str(old / "tmp" / "shot.txt"), "dangling": str(old / "tmp" / "gone" / "fixture"),
+                 "folder": str(old / "tmp" / "deep"), "root": str(old),
+                 "chained": str(old / "tmp" / "relative" / "file"), "relative": "deep/..",
+                 "dotted": str(old / "tmp" / "deep" / ".." / "shot.txt")}
+        for name, text in links.items():
+            (tmp / name).symlink_to(text)
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+        self.assertFalse(path.exists())
+        [copy] = [c for c in (self.notes / "tmp" / "own-links").glob("*/tmp/file")]
+        self.assertEqual({name: os.readlink(copy.parent / name) for name in links}, links)
+        self.assertEqual(outside.read_text(), "not this checkout's")
+
+    @deletes
+    def test_reclaim_keeps_ignored_links_that_lead_out_of_the_checkout(self):
+        root = self.wt_root.resolve()
+        elsewhere = root.parent / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "only.txt").write_text("someone else's")
+        cases = {
+            "other-root": lambda old: {"l": str(root / "another-task" / "file")},
+            "prefix-root": lambda old: {"l": f"{old}-more/file"},
+            "bare-root": lambda old: {"l": f"{root}/"},
+            "climbs": lambda old: {"l": f"{old}/tmp/../../another-task"},
+            "through-absolute": lambda old: {"out": str(elsewhere), "l": f"{old}/tmp/out/only.txt"},
+            "through-relative": lambda old: {"up": "../..", "l": f"{old}/tmp/up/file"},
+            "through-root-link": lambda old: {"out": str(root / "another-task"), "l": f"{old}/tmp/out"},
+            "loops": lambda old: {"a": "b", "b": "a", "l": f"{old}/tmp/a"},
+        }
+        for name, links in cases.items():
+            with self.subTest(name):
+                path = self.retire(name)
+                made = links(root / name)
+                for link, text in made.items():
+                    (path / "tmp" / link).symlink_to(text)
+                out = self.tool("reclaim", "--verbose").stdout
+                self.assertIn(f"keep retired {name}: an ignored link points into the worktree root", out)
+                self.assertEqual({link: os.readlink(path / "tmp" / link) for link in made}, made)
+                for link in made:
+                    (path / "tmp" / link).unlink()
+                self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+        self.assertEqual((elsewhere / "only.txt").read_text(), "someone else's")
+
+    @deletes
+    def test_reclaim_keeps_a_link_to_its_old_path_while_something_is_there_again(self):
+        path = self.retire("reopened")
+        old = self.wt_root.resolve() / "reopened"
+        (path / "tmp" / "l").symlink_to(old / "tmp" / "shot.txt")
+        old.mkdir()
+        (old / "occupant").write_text("new work")
+        for _ in range(2):
+            self.assertIn("keep retired reopened: an ignored link points into the worktree root",
+                          self.tool("reclaim", "--verbose").stdout)
+            self.assertTrue((path / "tmp" / "l").is_symlink())
+        shutil.rmtree(old)
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+
+    def fixture_repository(self, folder, email="t@t"):
+        """A clean two-branch repository as a test leaves it, committed by `email`."""
+        folder.mkdir(parents=True)
+        who = ["-c", "user.name=t", "-c", f"user.email={email}"]
+        self.git(folder, "init", "--quiet")
+        (folder / "app.py").write_text("print('demo')\n")
+        (folder / "run").write_text("#!/bin/sh\n")
+        (folder / "run").chmod(0o755)
+        (folder / "alias").symlink_to("app.py")
+        self.git(folder, "add", "-A")
+        self.git(folder, *who, "commit", "--quiet", "-m", "init")
+        self.git(folder, "checkout", "--quiet", "-b", "feature/fix")
+        (folder / "app.py").write_text("print('fixed')\n")
+        self.git(folder, *who, "commit", "--quiet", "-am", "unpushed")
+        self.git(folder, "remote", "add", "origin", str(folder.parent / "origin.git"))
+        return folder
+
+    @deletes
+    def test_reclaim_frees_a_checkout_holding_clean_fixture_repositories(self):
+        path = self.retire("fixtures")
+        self.fixture_repository(path / "tmp" / "run1" / "demo-app")
+        self.fixture_repository(path / "tmp" / "run2" / "demo-app", email="someone@example.invalid")
+        self.assertIn("would reclaim 1 of 1", self.tool("reclaim", "--dry-run", "--verbose").stdout)
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+        self.assertFalse(path.exists())
+        [copy] = (self.notes / "tmp" / "fixtures").glob("*/tmp/run1/demo-app/.git/HEAD")
+        self.assertEqual(copy.read_text(), "ref: refs/heads/feature/fix\n")
+
+    @deletes
+    def test_reclaim_frees_a_checkout_holding_a_clean_clone_of_published_notes(self):
+        path = self.retire("cloned")
+        clone = path / "tmp" / "clone"
+        self.git(path, "clone", "--quiet", "--no-local", "--single-branch", "--branch", "main",
+                 str(self.remote), str(clone))
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+        self.assertFalse(path.exists())
+
+    @deletes
+    def test_reclaim_keeps_a_nested_repository_that_may_hold_work(self):
+        def someone(repo, *args):
+            self.git(repo, "-c", "user.name=a", "-c", "user.email=a@person.dev", *args)
+
+        def commit_as_someone(repo):
+            (repo / "app.py").write_text("real work\n")
+            someone(repo, "commit", "--quiet", "-am", "unpushed work")
+
+        def authored_by_someone(repo):
+            (repo / "app.py").write_text("real work\n")
+            self.git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-am", "unpushed",
+                     "--author", "a <a@person.dev>")
+
+        def dropped(repo):
+            commit_as_someone(repo)
+            self.git(repo, "reset", "--quiet", "--hard", "HEAD~1")
+
+        def stashed(repo):
+            (repo / "app.py").write_text("set aside\n")
+            self.git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "stash", "--quiet")
+
+        def staged_then_reverted(repo):
+            (repo / "app.py").write_text("only in the object store\n")
+            self.git(repo, "add", "app.py")
+            (repo / "app.py").write_text("print('fixed')\n")
+            self.git(repo, "reset", "--quiet")
+
+        def staged(repo):
+            (repo / "app.py").write_text("staged\n")
+            self.git(repo, "add", "app.py")
+            (repo / "app.py").write_text("print('fixed')\n")
+
+        def alternates(repo):
+            (repo / ".git" / "objects" / "info" / "alternates").write_text("/nowhere\n")
+
+        def hooked(repo):
+            (repo / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\n# written by hand\n")
+
+        def linked_objects(repo):
+            (repo / ".git" / "objects").rename(repo.parent / "objects")
+            (repo / ".git" / "objects").symlink_to(repo.parent / "objects")
+
+        def pointer(repo):
+            (repo / ".git").rename(repo.parent / "store")
+            (repo / ".git").write_text(f"gitdir: {repo.parent / 'store'}\n")
+
+        def unborn(repo):
+            shutil.rmtree(repo / ".git")
+            self.git(repo, "init", "--quiet")
+
+        cases = {
+            "untracked": lambda r: (r / "notes.txt").write_text("only copy"),
+            "ignored-file": lambda r: ((r / ".git" / "info" / "exclude").write_text("*.local\n"),
+                                       (r / "x.local").write_text("only copy")),
+            "modified": lambda r: (r / "app.py").write_text("only copy"),
+            "deleted": lambda r: (r / "app.py").unlink(),
+            "mode": lambda r: (r / "run").chmod(0o644),
+            "retargeted": lambda r: ((r / "alias").unlink(), (r / "alias").symlink_to("run")),
+            "staged": staged, "staged-then-reverted": staged_then_reverted, "stashed": stashed,
+            "committed-by-someone": commit_as_someone, "authored-by-someone": authored_by_someone,
+            "dropped-commit": dropped,
+            "annotated-tag": lambda r: someone(r, "tag", "-a", "v1", "-m", "a message nobody else has"),
+            "alternates": alternates, "hook": hooked, "linked-objects": linked_objects, "pointer": pointer,
+            "unborn": unborn,
+            "worktree-config": lambda r: self.git(r, "config", "core.worktree", str(r)),
+            "included-config": lambda r: self.git(r, "config", "include.path", "/nowhere"),
+            "rebasing": lambda r: (r / ".git" / "rebase-merge").mkdir(),
+            "inner-repository": lambda r: self.fixture_repository(r / "inner"),
+        }
+        for name, spoil in cases.items():
+            with self.subTest(name):
+                path = self.retire(name)
+                repo = self.fixture_repository(path / "tmp" / "box" / "repo")
+                spoil(repo)
+                before = sorted(os.listdir(repo))
+                self.assertIn(f"keep retired {name}: contains a nested repository",
+                              self.tool("reclaim", "--verbose").stdout)
+                self.assertEqual(sorted(os.listdir(repo)), before)
+                shutil.rmtree(path / "tmp" / "box")
+                self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+
+    # Review: a real unpushed prototype committed as test@example.com was reclaimed.
+    @deletes
+    def test_reclaim_keeps_a_prototype_committed_as_a_placeholder_person(self):
+        def as_placeholder(repo, *args):
+            self.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", *args)
+
+        def commit(repo):
+            (repo / "app.py").write_text("a real prototype\n")
+            as_placeholder(repo, "commit", "--quiet", "-am", "prototype")
+
+        def second_branch(repo):
+            self.git(repo, "checkout", "--quiet", "-b", "prototype")
+            commit(repo)
+            self.git(repo, "checkout", "--quiet", "feature/fix")
+
+        def detached(repo):
+            self.git(repo, "checkout", "--quiet", "--detach")
+            commit(repo)
+
+        def dropped_stash(repo):
+            (repo / "app.py").write_text("a real prototype\n")
+            as_placeholder(repo, "stash", "--quiet")
+            self.git(repo, "stash", "drop", "--quiet")
+
+        for name, spoil in {"committed": commit, "second-branch": second_branch, "detached-head": detached,
+                            "dropped-stash": dropped_stash}.items():
+            with self.subTest(name):
+                path = self.retire(name)
+                repo = self.fixture_repository(path / "tmp" / "box" / "repo")
+                spoil(repo)
+                self.assertIn(f"keep retired {name}: contains a nested repository",
+                              self.tool("reclaim", "--verbose").stdout)
+                self.assertTrue((repo / "app.py").exists())
+                shutil.rmtree(path / "tmp" / "box")
+                self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+
+    def test_only_t_at_t_and_invalid_addresses_are_a_tests(self):
+        address = self.load_module().FIXTURE_ADDRESS
+        for accepted in ("t@t", "someone@example.invalid", "x@invalid"):
+            self.assertTrue(address.fullmatch(accepted), accepted)
+        for refused in ("test@example.com", "a@example.org", "a@example.net", "a@host.example", "a@host.test",
+                        "test@test", "test@t", "t@t.dev", "a@invalid.dev", "a@person.dev", ""):
+            self.assertFalse(address.fullmatch(refused), refused)
+
+    @deletes
+    def test_reclaim_runs_nothing_a_nested_repositorys_config_names(self):
+        path = self.retire("hostile")
+        repo = self.fixture_repository(path / "tmp" / "repo")
+        ran = self.wt_root.resolve().parent / "ran"
+        with (repo / ".git" / "config").open("a") as config:
+            config.write(f'[core]\n\tfsmonitor = "touch {ran}; false"\n')
+        self.assertIn("keep retired hostile: contains a nested repository", self.tool("reclaim", "--verbose").stdout)
+        self.assertFalse(ran.exists())
+
+    @deletes
+    def test_reclaim_frees_a_nested_clone_once_its_commits_reach_origin(self):
+        path = self.retire("catching-up")
+        clone = path / "tmp" / "clone"
+        self.git(path, "clone", "--quiet", "--no-local", "--single-branch", "--branch", "main",
+                 str(self.remote), str(clone))
+        (clone / "later.md").write_text("later\n")
+        self.git(clone, "add", "later.md")
+        self.git(clone, "-c", "user.name=a", "-c", "user.email=a@person.dev", "commit", "--quiet", "-m", "later")
+        for _ in range(2):
+            self.assertIn("keep retired catching-up: contains a nested repository",
+                          self.tool("reclaim", "--verbose").stdout)
+        self.git(clone, "push", "--quiet", "origin", "HEAD:main")
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+
+    @deletes
+    def test_reclaim_keeps_a_fixture_repository_outside_tmp(self):
+        (self.notes / ".git" / "info" / "exclude").write_text("scratch/\n")
+        path = self.retire("misplaced")
+        self.fixture_repository(path / "scratch" / "repo")
+        self.assertIn("keep retired misplaced: contains a nested repository", self.tool("reclaim", "--verbose").stdout)
+        self.assertTrue((path / "scratch" / "repo" / "app.py").exists())
+
+    @deletes
+    def test_a_hold_remembered_under_older_rules_is_judged_again(self):
+        path = self.retire("remembered")
+        (path / "tmp" / "l").symlink_to(self.wt_root.resolve() / "remembered" / "tmp" / "shot.txt")
+        info = os.lstat(path / "tmp" / "l")
+        state = Path(self.env["XDG_STATE_HOME"]) / "notes-task" / "reclaim-state.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({f"{path.parent.name}/{path.name}": {"hold": {
+            "reason": "an ignored link points into the worktree root", "tip": self.git(path, "rev-parse", "HEAD"),
+            "folder": path.lstat().st_ino, "entry": "tmp/l",
+            "signature": [info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_gid]}}}))
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+        self.assertFalse(path.exists())
+
     @deletes
     def test_reclaim_gives_the_pointer_back_when_it_is_opened_or_replaced_at_the_last_moment(self):
         opened_late = """
@@ -4260,10 +4635,13 @@ atexit.register(lambda: print("listed", bool(seen["listed"]), "opened", bool(see
             subprocess.run([sys.executable, "-c", "import socket; socket.socket(socket.AF_UNIX).bind('s')"],
                            cwd=file.parent, check=True)
 
+        # On Linux a socket nothing is bound to is freed, and one something holds is not remembered.
+        socket_case = {} if sys.platform.startswith("linux") else {
+            "held-socket": ("has a socket", "s", bind, Path.unlink)}
         cases = {
+            **socket_case,
             "held-nested": ("contains a nested repository", "repo",
                             lambda at: self.git(at.parent, "init", "--quiet", str(at)), shutil.rmtree),
-            "held-socket": ("has a socket", "s", bind, Path.unlink),
             "held-pipe": ("has a FIFO", "p", os.mkfifo, Path.unlink),
             "held-link": ("an ignored link points into the worktree root", "l",
                           lambda at: at.symlink_to(self.wt_root.resolve() / "elsewhere"), Path.unlink),

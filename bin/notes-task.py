@@ -54,15 +54,19 @@ recovery checkout); a socket that accepts connections, or cannot be proven dead,
 special file keep the checkout.
 Reclaim deletes recovery checkouts and their registrations, so `open` rebuilds them. It looks first at the
 checkout that has waited longest for a look, and remembers in its state folder what keeps one for good (a nested
-repository, a socket, ...), so that one is not walked again until that entry or the checkout's tip changes. It runs after
+repository, a FIFO, ...), so that one is not walked again until that entry or the checkout's tip changes. It runs after
 a prune, or alone as `notes-task reclaim`, unless NOTES_TASK_ENABLE_PRUNE=0 turns cleanup off. It
 deletes on Linux, where write leases keep a file that is opened during removal, and on macOS, where
 the filesystem must first show that it refuses to unlink a file any process has open or mapped
 (unlinkat AT_NODELETEBUSY); elsewhere every recovery checkout stays. A checkout goes only when it is
 on docs/<name> with its tip held by origin, clean, byte-identical to that tip
 (ignored evidence is archived first), unowned, outside panes, not open or mapped by any
-process, and with no mount, FIFO, socket, extended attribute (beyond those macOS sets itself) or ACL
-inside. A process this account cannot inspect, whose directory is inside a checkout,
+process, and with no mount, FIFO, extended attribute (beyond those macOS sets itself) or ACL
+inside. Three things in ignored files would otherwise keep it for good and do not when provably disposable:
+a socket, once Linux reports nothing bound to it (kept on macOS); a link to the checkout's own path from before
+it was retired, while nothing is at that path again; and a nested repository under tmp/ that is clean, has no
+stash or unreachable object, and whose every commit is by t@t or an .invalid address, or already on origin/main.
+A process this account cannot inspect, whose directory is inside a checkout,
 can lose that emptied folder; files it has open or mapped are still kept. On macOS a file
 opened only to watch for changes (O_EVTONLY, as Spotlight does) does not keep it.
 The tip, commits only the checkout's own refs name and its last commit message
@@ -95,6 +99,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -2172,6 +2177,306 @@ SOCKET = "has a socket, which no lease can show to be unused"
 FIFO = "has a FIFO, which no lease can show to be unused"
 LINK_INTO_ROOT = "an ignored link points into the worktree root"
 
+NETLINK_SOCK_DIAG, SOCK_DIAG_BY_FAMILY, NLMSG_DONE = 4, 20, 3
+NLM_F_REQUEST_DUMP, UDIAG_SHOW_VFS, UNIX_DIAG_VFS = 0x301, 2, 1
+
+
+def bound_socket_inodes(beside):
+    """The low 32 bits of the inode of every socket file that a socket in this network namespace is bound to.
+
+    Asked of the kernel, so it does not matter what path a socket was bound by or whether it listens. The answer
+    counts only if it includes a socket bound for the purpose in `beside`, on the filesystem of the sockets asked
+    about: not every filesystem shows the inode the kernel reports (overlayfs, 9p). The probe is removed at once,
+    a dry run's too.
+    """
+    found = set()
+    with tempfile.TemporaryDirectory(dir=beside, prefix=".socket-probe-") as folder, \
+            socket.socket(socket.AF_UNIX) as probe:
+        descriptor = os.open(folder, os.O_RDONLY)
+        try:
+            probe.bind(f"/proc/self/fd/{descriptor}/probe")  # within the AF_UNIX name limit whatever TMPDIR is
+        finally:
+            os.close(descriptor)
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_SOCK_DIAG) as kernel:
+            kernel.settimeout(5)
+            request = struct.pack("=BBHIIIII", socket.AF_UNIX, 0, 0, 0xFFFFFFFF, 0, UDIAG_SHOW_VFS, 0, 0)
+            kernel.send(struct.pack("=IHHII", 16 + len(request), SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST_DUMP, 1, 0)
+                        + request)
+            done = False
+            while not done:
+                data = kernel.recv(1 << 18)
+                if len(data) < 16:
+                    raise OSError("the kernel's list of sockets was cut short")
+                while len(data) >= 16:
+                    length, kind = struct.unpack_from("=IH", data)
+                    if not 16 <= length <= len(data):
+                        raise OSError("the kernel's list of sockets was cut short")
+                    if kind == NLMSG_DONE:
+                        if length >= 20 and struct.unpack_from("=i", data, 16)[0]:
+                            raise OSError("the kernel did not finish listing sockets")
+                        done = True
+                        break
+                    if kind != SOCK_DIAG_BY_FAMILY:
+                        raise OSError("the kernel did not list sockets")
+                    at = 32  # past the netlink header and struct unix_diag_msg
+                    while at + 4 <= length:
+                        size, attribute = struct.unpack_from("=HH", data, at)
+                        if size < 4:
+                            raise OSError("the kernel's list of sockets is malformed")
+                        if attribute == UNIX_DIAG_VFS and size >= 12:
+                            found.add(struct.unpack_from("=I", data, at + 4)[0])
+                        at += (size + 3) & ~3
+                    data = data[(length + 3) & ~3:]
+        if os.lstat(os.path.join(folder, "probe")).st_ino & 0xFFFFFFFF not in found:
+            raise OSError("the kernel does not report which files sockets are bound to")
+    return found
+
+
+def require_dead_sockets(path, sockets):
+    """Keep the checkout unless nothing is bound to any of `sockets`, its socket files by name in it.
+
+    Asked only after the files were seen: a socket file nothing is bound to can never be bound again, so the
+    answer stands for as long as it is the same file. A refused connection alone is no proof, since a socket that
+    is bound and not listening refuses too; it is asked as well for a listener in another network namespace. One
+    that is bound there and not listening is seen by neither, which is accepted: only the socket file is lost.
+    """
+    if not sockets:
+        return
+    if not sys.platform.startswith("linux"):
+        raise lasting_hold(SOCKET, path, sockets[0])
+    # Never a remembered hold: the file does not change when whatever holds it goes away.
+    try:
+        bound = bound_socket_inodes(os.path.dirname(os.path.dirname(path)))  # not inside what is being judged
+    except OSError:
+        raise Hold(SOCKET)
+    for rel in sockets:
+        file = os.path.join(path, rel)
+        if bound is None or os.lstat(file).st_ino & 0xFFFFFFFF in bound or socket_may_be_live(Path(file)):
+            raise Hold(SOCKET)
+
+
+def stays_in_own_root(path, text):
+    """Whether link text, followed as it was before the checkout was retired, stays inside the checkout.
+
+    Followed one name at a time against the checkout's current files, links on the way included.
+    """
+    old = os.path.join(str(ROOT), os.path.basename(path))
+
+    def inside(target):
+        return target == old or target.startswith(old + os.sep)
+
+    if not inside(text):
+        return False
+    left, at, hops = collections.deque(text[len(old):].split("/")), [], 40
+    while left:
+        name = left.popleft()
+        if name in ("", "."):
+            continue
+        if name == "..":
+            if not at:
+                return False
+            at.pop()
+            continue
+        here = os.path.join(path, *at, name)
+        try:
+            linked = stat.S_ISLNK(os.lstat(here).st_mode)
+        except FileNotFoundError:
+            linked = False
+        except OSError:
+            return False
+        if not linked:
+            at.append(name)
+            continue
+        hops -= 1
+        if hops < 0:
+            return False
+        target = os.readlink(here)
+        if os.path.isabs(target):
+            if not inside(target):
+                return False
+            at, target = [], target[len(old):]
+        left.extendleft(reversed(target.split("/")))
+    return True
+
+
+def require_disposable_link(path, rel):
+    """Keep a checkout for an ignored link into the worktree root, unless it is to the checkout's own old path.
+
+    The archive keeps the link text, which for any other target may be all that says where something is.
+    """
+    text = os.readlink(os.path.join(path, rel))
+    if not text.startswith(str(ROOT) + os.sep):
+        return
+    if not stays_in_own_root(path, text):
+        raise lasting_hold(LINK_INTO_ROOT, path, rel)
+    if os.path.lexists(os.path.join(ROOT, os.path.basename(path))):
+        raise Hold(LINK_INTO_ROOT)  # the link leads into what is there now; not remembered, since that can go
+
+
+# What `git init` or `git clone` and ordinary commits leave in a Git directory. Anything else may be work.
+NESTED_GIT_ENTRIES = {"HEAD", "config", "description", "hooks", "info", "objects", "refs", "logs", "index",
+                      "packed-refs", "COMMIT_EDITMSG", "FETCH_HEAD", "ORIG_HEAD"}
+# The only settings Git is run under: others can name a program to run or another place to read.
+NESTED_CONFIG = {
+    "core": {"repositoryformatversion", "filemode", "bare", "logallrefupdates", "ignorecase", "precomposeunicode"},
+    "remote": {"url", "fetch"}, "branch": {"remote", "merge"}, "user": {"name", "email"},
+}
+NESTED_MAX_ENTRIES = 5000
+# Addresses only a test commits as. Kept narrow: people leave real work under test@example.com and the like.
+FIXTURE_ADDRESS = re.compile(r"t@t|[^@\s]+@([^@\s]+\.)?invalid")
+
+
+def plain_nested_config(text):
+    allowed = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if section := re.fullmatch(r'\[([a-z]+)( "[^"\\]*")?\]', line):
+            allowed = NESTED_CONFIG.get(section[1])
+            if allowed is None:
+                return False
+        elif setting := re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)\s*=[^\\]*", line):
+            if allowed is None or setting[1].lower() not in allowed:
+                return False
+        else:
+            return False
+    return True
+
+
+def plain_git_directory(store):
+    if os.path.islink(store) or not os.path.isdir(store):
+        return False
+    entries = set(os.listdir(store))
+    if entries - NESTED_GIT_ENTRIES or "index" not in entries:  # without one, nothing was ever committed here
+        return False
+    seen = 0
+    for directory, dirs, files in os.walk(store, onerror=raise_walk_error):
+        for name in [*dirs, *files]:
+            seen += 1
+            mode = os.lstat(os.path.join(directory, name)).st_mode
+            if seen > NESTED_MAX_ENTRIES or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                return False
+
+    def names(folder):
+        folder = os.path.join(store, folder)
+        return set(os.listdir(folder)) if os.path.isdir(folder) else set()
+
+    if any(not name.endswith(".sample") for name in names("hooks")) or names("info") - {"exclude", "refs"} \
+            or names("objects/info") - {"packs"}:
+        return False
+    if any(os.path.lexists(os.path.join(store, stash)) for stash in ("refs/stash", "logs/refs/stash")):
+        return False
+    packed = os.path.join(store, "packed-refs")
+    if os.path.lexists(packed) and b"refs/stash" in Path(packed).read_bytes():
+        return False
+    return plain_nested_config(Path(store, "config").read_text())
+
+
+def working_tree_is(folder, tree):
+    """Whether the files beside `folder`/.git are exactly `tree` ({name: (mode, blob)}), with nothing more."""
+    found, cut = set(), within(folder)
+    for directory, dirs, files in os.walk(folder, onerror=raise_walk_error):
+        if directory == folder and ".git" in dirs:
+            dirs.remove(".git")
+        for name in [*files, *(d for d in dirs if os.path.islink(os.path.join(directory, d)))]:
+            file = os.path.join(directory, name)
+            rel = file[cut:]
+            mode, blob = tree.get(rel, (None, None))
+            info = os.lstat(file)
+            if stat.S_ISLNK(info.st_mode):
+                found_mode = "120000"
+            elif stat.S_ISREG(info.st_mode):
+                found_mode = "100755" if info.st_mode & stat.S_IXUSR else "100644"
+            else:
+                return False
+            if found_mode != mode or blob_id(file) != blob:
+                return False
+            found.add(rel)
+    return found == set(tree)
+
+
+def nested_commits_to_publish(folder):
+    """The commits of the repository at `folder` that must be on origin/main for it to be disposable.
+
+    None when it is not disposable whatever origin holds: it may have uncommitted files, staged or stashed
+    content, objects no commit reaches, or a layout or setting that is not understood. Empty for a test's fixture.
+    """
+    store = os.path.join(folder, ".git")
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"}
+    env.pop("GIT_ALTERNATE_OBJECT_DIRECTORIES", None)
+
+    def ask(*args, lines=()):
+        return subprocess.run(["git", "--no-replace-objects", f"--git-dir={store}", *args], cwd=folder, env=env,
+                              input="".join(f"{line}\n" for line in lines).encode(), capture_output=True,
+                              check=True, timeout=GIT_TIMEOUT).stdout
+
+    try:
+        if not plain_git_directory(store):
+            return None
+        tree, index = {}, {}
+        for record in ask("ls-tree", "-r", "-z", "--full-tree", "HEAD").split(b"\0"):
+            if record:
+                meta, name = record.split(b"\t", 1)
+                mode, _, blob = meta.decode().split()
+                tree[os.fsdecode(name)] = (mode, blob)
+        for record in ask("ls-files", "--stage", "-z").split(b"\0"):
+            if record:
+                meta, name = record.split(b"\t", 1)
+                mode, blob, stage = meta.decode().split()
+                if stage != "0":
+                    return None
+                index[os.fsdecode(name)] = (mode, blob)
+        if index != tree or not working_tree_is(folder, tree):
+            return None
+        kinds = dict(line.split() for line in
+                     ask("cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")
+                     .decode().splitlines())
+        commits = [name for name, kind in kinds.items() if kind == "commit"]
+        if not commits or "tag" in kinds.values():
+            return None
+        if set(kinds) - set(ask("rev-list", "--objects", "--no-object-names", "--stdin", lines=commits)
+                            .decode().split()):
+            return None
+        authored = ask("rev-list", "--no-walk=unsorted", "--no-commit-header", "--format=%H%x00%ae%x00%ce",
+                       "--stdin", lines=commits).decode(errors="replace").splitlines()
+        if len(authored) != len(commits):
+            return None
+        return [commit for commit, *addresses in (line.split("\0") for line in authored)
+                if len(addresses) != 2 or not all(FIXTURE_ADDRESS.fullmatch(a) for a in addresses)]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def on_origin_main(commits):
+    if not commits:
+        return True
+    lines = "".join(f"{commit}\n" for commit in commits) + "^refs/remotes/origin/main\n"
+    try:
+        missing = subprocess.run(["git", "--no-replace-objects", "rev-list", "--max-count=1", "--stdin"], cwd=NOTES,
+                                 input=lines.encode(), capture_output=True, timeout=GIT_TIMEOUT,
+                                 env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return missing.returncode == 0 and not missing.stdout.strip()
+
+
+def require_disposable_repositories(path, rel, proven):
+    """Keep the checkout for the nested repository that `rel`, a name in it with a `.git` part, belongs to,
+    unless it is a throwaway one under tmp/. `proven` collects the ones already shown to be."""
+    parts = rel.split("/")
+    owner = "/".join(parts[:parts.index(".git")])
+    if owner in proven:
+        return
+    folder = os.path.join(path, owner)
+    commits = nested_commits_to_publish(folder) if parts[0] == "tmp" and parts[1] != ".git" else None
+    if commits is None:
+        inside = a_file_in(os.path.join(folder, ".git"))
+        raise lasting_hold(NESTED, path, inside[within(path):] if inside else rel)
+    if not on_origin_main(commits):
+        raise Hold(NESTED)  # not remembered: origin can come to hold them without anything here changing
+    proven.add(owner)
+
 
 def a_file_in(folder):
     """A non-directory at or under `folder`, HEAD for preference; None when it holds only folders."""
@@ -2188,15 +2493,14 @@ def require_no_lasting_hold(path):
 
     Only reasons `rebuildable_contents` keeps a clean checkout for; finding none proves nothing.
     """
-    cut, links = within(path), []
+    cut, links, sockets, proven = within(path), [], [], set()
     folders = collections.deque([os.fspath(path)])
     while folders:  # breadth first: a nested repository is usually found before the deep trees are listed
         with os.scandir(folders.popleft()) as entries:
             for entry in entries:
                 if entry.name == ".git":
-                    inside = a_file_in(entry.path) if len(entry.path) != cut + 4 else None
-                    if inside:
-                        raise lasting_hold(NESTED, path, inside[cut:])
+                    if len(entry.path) != cut + 4 and a_file_in(entry.path):
+                        require_disposable_repositories(path, entry.path[cut:], proven)
                 elif entry.is_dir(follow_symlinks=False):
                     folders.append(entry.path)
                 elif entry.is_symlink():
@@ -2204,14 +2508,17 @@ def require_no_lasting_hold(path):
                         links.append(entry.path[cut:])
                 elif not entry.is_file(follow_symlinks=False):
                     mode = os.lstat(entry.path).st_mode
-                    if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
-                        raise lasting_hold(SOCKET if stat.S_ISSOCK(mode) else FIFO, path, entry.path[cut:])
+                    if stat.S_ISFIFO(mode):
+                        raise lasting_hold(FIFO, path, entry.path[cut:])
+                    if stat.S_ISSOCK(mode):
+                        sockets.append(entry.path[cut:])
+    require_dead_sockets(path, sockets)
     if links:
         # Git called the checkout clean, so a link it does not track is ignored or untracked, and either keeps it.
         tracked = tracked_entries(path)
         for rel in links:
             if rel not in tracked:
-                raise lasting_hold(LINK_INTO_ROOT, path, rel)
+                require_disposable_link(path, rel)
 
 
 def rebuildable_contents(path):
@@ -2233,17 +2540,16 @@ def rebuildable_contents(path):
                 raise lasting_hold("has extended attributes that nothing would restore", path, item[cut:])
     # Before the archive plan, which would report a socket as a failure rather than a reason to keep it.
     # A bound socket can refuse connections, and no lease shows a process holding one.
-    for file in tree_files(path):
-        if stat.S_ISSOCK(os.lstat(file).st_mode):
-            raise lasting_hold(SOCKET, path, file[cut:])
+    require_dead_sockets(path, [file[cut:] for file in tree_files(path) if stat.S_ISSOCK(os.lstat(file).st_mode)])
     ignored, expected = archive_plan(path)
+    proven = set()
     for file in tree_files(path):
         rel = file[cut:]
         info = os.lstat(file)
         if rel == ".git" and stat.S_ISREG(info.st_mode):
             continue
         if ".git" in rel.split("/"):
-            raise lasting_hold(NESTED, path, rel)
+            require_disposable_repositories(path, rel, proven)
         if rel in tracked:
             mode, blob = tracked[rel]
             if stat.S_ISLNK(info.st_mode) != (mode == "120000") or \
@@ -2254,15 +2560,14 @@ def rebuildable_contents(path):
         elif stat.S_ISFIFO(info.st_mode):
             raise lasting_hold(FIFO, path, rel)
         elif rel in expected:
-            # The archive keeps the link text, which would point at nothing once the checkout is gone.
-            if stat.S_ISLNK(info.st_mode) and os.readlink(file).startswith(str(ROOT) + os.sep):
-                raise lasting_hold(LINK_INTO_ROOT, path, rel)
+            if stat.S_ISLNK(info.st_mode):
+                require_disposable_link(path, rel)
         elif os.path.basename(file) not in OS_CRUFT:
             raise Hold("has an untracked file")
     # An empty nested repository holds no files of its own.
     for rel in expected:
         if ".git" in rel.split("/"):
-            raise lasting_hold(NESTED, path, rel)
+            require_disposable_repositories(path, rel, proven)
     return ignored, expected
 
 
@@ -2719,6 +3024,10 @@ def move_within_recovery(path, destination):
     git("worktree", "move", str(path), str(destination))
 
 
+# Raised when reclaim learns to free what it used to keep, so holds remembered before that are judged again.
+RECLAIM_RULES = 2
+
+
 class ReclaimMemory:
     """What earlier runs learned about recovery checkouts: whose turn it is, and what keeps one for good.
 
@@ -2761,7 +3070,7 @@ class ReclaimMemory:
             folder = path.lstat().st_ino
         except OSError:
             return
-        self.item(path)["hold"] = {"reason": str(hold), "tip": tip, "folder": folder,
+        self.item(path)["hold"] = {"reason": str(hold), "rules": RECLAIM_RULES, "tip": tip, "folder": folder,
                                    "entry": rel, "signature": signature}
         self.save()
 
@@ -2770,7 +3079,8 @@ class ReclaimMemory:
         record = self.item(path).get("hold")
         try:
             rel = record["entry"]
-            stands = (record["tip"] == tip and record["folder"] == path.lstat().st_ino
+            stands = (record["rules"] == RECLAIM_RULES and record["tip"] == tip
+                      and record["folder"] == path.lstat().st_ino
                       and not linked_parent(path, rel)
                       and entry_signature(os.lstat(os.path.join(path, rel))) == record["signature"])
             reason = str(record["reason"])
