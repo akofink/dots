@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """notes-task lifecycle against disposable signed clones and fake akagent/tmux."""
+import ast
 import contextlib
 import fcntl
 import json
@@ -241,6 +242,31 @@ else:
         value = json.loads(result.stdout)
         self.assertFalse(value["complete"])
         self.assertTrue(value["errors"])
+
+    def test_inventory_runs_on_python_3_9(self):
+        """macOS /usr/bin/python3 is 3.9, and a terminal host can put it first on PATH for the check-in's
+        retention scan. The source is checked everywhere and run for real wherever a 3.9 exists."""
+        tree = ast.parse(TOOL.read_text(), feature_version=(3, 9))
+        deferred = any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                       and any(name.name == "annotations" for name in node.names) for node in tree.body)
+        if not deferred:
+            annotations = [value for node in ast.walk(tree)
+                           for value in (getattr(node, "annotation", None), getattr(node, "returns", None)) if value]
+            unions = [node.lineno for value in annotations for node in ast.walk(value)
+                      if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)]
+            self.assertEqual(unions, [], "3.9 evaluates these annotations and has no X | Y for types")
+        probe = "import sys; raise SystemExit(sys.version_info[:2] != (3, 9))"
+        python = next((found for found in (shutil.which("python3.9"), "/usr/bin/python3")
+                       if found and os.access(found, os.X_OK)
+                       and subprocess.run([found, "-c", probe], capture_output=True).returncode == 0), None)
+        if python:
+            self.open_and_commit("inventory-39")
+            result = subprocess.run([python, str(TOOL), "inventory", "--task-id", "inventory-39"],
+                                    env=self.env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            value = json.loads(result.stdout)
+            self.assertTrue(value["complete"])
+            self.assertEqual([item["task_id"] for item in value["items"]], ["inventory-39"])
 
     def open_and_commit(self, task_id, text="report\n", name=None):
         path = Path(self.tool("open", task_id).stdout.strip())

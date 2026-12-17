@@ -72,6 +72,8 @@ Prune also retires orphans: unregistered directories under the worktree root
 every file is OS cruft or a blob reachable from origin/main. One item's failure
 is reported on stderr without stopping the pass.
 """
+from __future__ import annotations
+
 import argparse
 import collections
 from concurrent.futures import ThreadPoolExecutor
