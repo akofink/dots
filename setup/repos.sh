@@ -12,6 +12,12 @@ if [[ -z "${GIT_SETUP_COMPLETE:-}" ]]; then
 fi
 
 primary_repo="${DOTS_PRIMARY_REPO:-$DEV_REPOS/dots}"
+# A new machine has no clone yet; make it before requiring it. Only the primary path is cloned.
+if [[ "$DOTS_REPO" == "$primary_repo" && ! -d "$DOTS_REPO" ]]; then
+  mkdir -p "$(dirname -- "$DOTS_REPO")"
+  git clone https://github.com/akofink/dots.git "$DOTS_REPO"
+fi
+
 if [[ ! -d "$primary_repo/.git" ]]; then
   echo "Refusing to render machine config: primary dots clone not found at $primary_repo" >&2
   exit 1
@@ -28,11 +34,6 @@ if [[ "$actual_repo" != "$primary_repo" ]]; then
 fi
 
 mkdir -p "$DEV_REPOS"
-
-if [[ ! -d "$DOTS_REPO" ]]
-then
-  git clone https://github.com/akofink/dots.git "$DOTS_REPO"
-fi
 
 if is_truthy "${SETUP_NOTES_REPO:-1}" && [[ ! -d "$NOTES_REPO" ]]
 then

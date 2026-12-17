@@ -4,8 +4,18 @@ set -ae
 
 err() { echo "$@" 1>&2; }
 fatal() { err "$@" 1>&2; exit 1; }
+# Also in util.sh, which bootstrap.sh embeds after this file.
+if ! declare -F is_truthy >/dev/null; then
+  is_truthy() {
+    case "${1:-}" in
+      1|true|TRUE|yes|YES|on|ON) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+fi
 
-current_script_name="$(basename -- "${BASH_SOURCE[0]}")"
+# A piped bootstrap.sh (`curl ... | bash`) has no script path.
+current_script_name="$(basename -- "${BASH_SOURCE[0]:-bootstrap.sh}")"
 
 if [ "$current_script_name" != "bootstrap.sh" ]; then
   if [[ -n "${ENV_SETUP_COMPLETE:-}" ]]; then
@@ -36,7 +46,7 @@ if [ "$current_script_name" = "env.sh" ]; then
 elif [ "$current_script_name" = "bootstrap.sh" ]; then
   dots_home_guard "$DOTS_REPO"
 elif declare -F dots_home_guard >/dev/null; then
-  # A piped bootstrap.sh has no script path; the clone it will set up is this one.
+  # bootstrap.sh saved under another name; the clone it will set up is this one.
   dots_home_guard "$DEV_REPOS/dots"
 fi
 
