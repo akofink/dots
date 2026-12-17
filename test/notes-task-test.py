@@ -3650,7 +3650,8 @@ Hold = scope["Hold"]
 move, unused = scope["move_within_recovery"], scope["require_unused"]
 def mount_after(source, destination):
     move(source, destination)
-    if destination.parent.parent.name == ".reclaim":
+    # Only this case's checkout: reclaim also handles what the earlier cases left staged.
+    if destination.parent.parent.name == ".reclaim" and destination.name == "mount-{name}":
         mount({shown}, {onto})
 def forced(path):
     {then or "pass"}
