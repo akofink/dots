@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""bin/take-turn: one command at a time per ID."""
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+WRAPPER = str(Path(__file__).resolve().parent.parent / "bin" / "take-turn")
+PATIENCE = 60  # seconds; only reached when something is broken or the machine is very loaded
+
+
+class TakeTurnTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ("TAKE_TURN_HELD", "AKAGENT_TASK_ID", "HC_TERMINAL_ID")}
+        self.env["HOME"] = str(self.tmp)
+
+    def start(self, *arguments, **env):
+        log = tempfile.NamedTemporaryFile(dir=self.tmp, delete=False)
+        with log:
+            process = subprocess.Popen([WRAPPER, *arguments], env={**self.env, **env}, cwd=self.tmp,
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        process.output = lambda: Path(log.name).read_text()
+        self.addCleanup(self.stop, process)
+        return process
+
+    def stop(self, process):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        process.wait()
+
+    def until(self, condition, what):
+        deadline = time.monotonic() + PATIENCE
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(f"timed out waiting for {what}")
+            time.sleep(0.02)
+
+    def hold(self, *identifier, **env):
+        """A take-turn whose command records its pid and then sleeps."""
+        ready = self.tmp / "holding"
+        ready.unlink(missing_ok=True)
+        holder = self.start(*identifier, "--", "sh", "-c", f"echo $$ > {ready}.new; mv {ready}.new {ready}; exec sleep 600", **env)
+        self.until(ready.exists, "the holder to start")
+        holder.command_pid = int(ready.read_text())
+        return holder
+
+    def wait_behind(self, holder, *identifier, **env):
+        ran = self.tmp / "ran"
+        waiter = self.start(*identifier, "--", "touch", str(ran), **env)
+        self.until(lambda: "waiting for" in waiter.output() or waiter.poll() is not None, "a waiting message")
+        self.assertIn(f"pid {holder.pid}", waiter.output())
+        time.sleep(0.5)
+        self.assertIsNone(waiter.poll())
+        self.assertFalse(ran.exists())
+        return waiter
+
+    def status(self):
+        return subprocess.check_output([WRAPPER, "--status"], env=self.env, text=True, timeout=PATIENCE)
+
+    def test_waiter_names_holder_and_runs_once_it_is_sigkilled(self):
+        holder = self.hold(AKAGENT_TASK_ID="first-task")
+        waiter = self.wait_behind(holder)
+        self.assertIn(f"held by first-task (pid {holder.pid})", waiter.output())
+        self.assertIn("sleep 600", waiter.output())
+        os.kill(holder.pid, signal.SIGKILL)  # only take-turn: its command lives on without the lock
+        holder.wait()
+        self.assertEqual(waiter.wait(timeout=15), 0)
+        self.assertTrue((self.tmp / "ran").exists())
+
+    def test_lock_is_released_when_the_command_is_killed(self):
+        holder = self.hold()
+        waiter = self.wait_behind(holder)
+        os.kill(holder.command_pid, signal.SIGKILL)
+        self.assertEqual(holder.wait(timeout=PATIENCE), -signal.SIGKILL)
+        self.assertEqual(waiter.wait(timeout=15), 0)
+
+    def test_ids_are_independent(self):
+        holder = self.hold()
+        self.assertEqual(self.start("test-db", "--", "true").wait(timeout=PATIENCE), 0)
+        self.wait_behind(holder)
+
+    def test_nested_call_for_a_held_id_runs_through(self):
+        nested = self.start("db", "--", WRAPPER, "other", "--", WRAPPER, "db", "--", "true")
+        self.assertEqual(nested.wait(timeout=PATIENCE), 0)
+
+    def test_marker_of_a_dead_holder_is_ignored(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        holder = self.hold()
+        self.wait_behind(holder, TAKE_TURN_HELD=f"default={dead.pid}")
+
+    def test_exit_code_and_stdin_pass_through(self):
+        result = subprocess.run([WRAPPER, "--", "sh", "-c", "cat; exit 7"], env=self.env, input="hello",
+                                capture_output=True, text=True, timeout=PATIENCE)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (7, "hello", ""))
+
+    def test_signals_pass_through(self):
+        for number in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=number.name):
+                ready = self.tmp / f"ready-{number}"
+                code = ("import pathlib, signal, sys, time\n"
+                        f"signal.signal({int(number)}, lambda *_: sys.exit(5))\n"
+                        f"pathlib.Path({str(ready)!r}).touch()\n"
+                        "time.sleep(600)\n")
+                run = self.start("--", sys.executable, "-c", code)
+                self.until(ready.exists, "the command to start")
+                os.kill(run.pid, number)
+                self.assertEqual(run.wait(timeout=PATIENCE), 5)
+
+    def test_bad_usage(self):
+        for arguments in ([], ["true"], ["--"], ["../outside", "--", "true"], ["a", "b", "--", "true"]):
+            self.assertEqual(self.start(*arguments).wait(timeout=PATIENCE), 2, arguments)
+        self.assertFalse((self.tmp / ".cache").exists())
+
+    def test_status_lists_the_holder_and_waiters_by_name(self):
+        holder = self.hold("test-db", HC_TERMINAL_ID="t1")
+        waiter = self.wait_behind(holder, "test-db")
+        output = self.status()
+        self.assertRegex(output, rf"test-db: held \d+s by hc t1 \(pid {holder.pid}\) in .*sleep 600")
+        self.assertRegex(output, rf"test-db: waiting \d+s: pid {waiter.pid} in .*: touch ")
+
+    def test_status_never_shows_the_dead(self):
+        self.assertEqual(self.status(), "nobody is holding or waiting\n")
+        holder = self.hold(AKAGENT_TASK_ID="first-task")
+        waiter = self.wait_behind(holder, AKAGENT_TASK_ID="second-task")
+        self.assertIn("second-task", self.status())
+        self.stop(waiter)
+        output = self.status()
+        self.assertIn("first-task", output)
+        self.assertNotIn("second-task", output)
+        self.stop(holder)
+        self.assertEqual(self.status(), "nobody is holding or waiting\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -43,6 +43,7 @@ eval_template "$DOTS_REPO/templates/.zshenv" "$HOME/.zshenv" ''
 install_symlink "$DOTS_REPO/bin/dots-sync.sh" "$HOME/.local/bin/syncdots"
 install_symlink "$DOTS_REPO/bin/agent-board" "$HOME/.local/bin/agent-board"
 install_symlink "$DOTS_REPO/bin/card-open" "$HOME/.local/bin/card-open"
+install_symlink "$DOTS_REPO/bin/take-turn" "$HOME/.local/bin/take-turn"
 install_symlink "$DOTS_REPO/bin/notes-task.py" "$HOME/.local/bin/notes-task"
 install_symlink "$DOTS_REPO/bin/akupdate.sh" "$HOME/.local/bin/akupdate"
 install_symlink "$DOTS_REPO/bin/dots-warmup-report.sh" "$HOME/.local/bin/dots-warmup-report"

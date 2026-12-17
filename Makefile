@@ -7,14 +7,8 @@ default:
 
 # `verify` is what the pre-commit hook and the GitHub `check` workflow both run; add new
 # gates to it (or to what it depends on), never to only one of the two.
-# It runs in a machine-wide slot (bin/heavy-slot), so concurrent agents do not run it together.
 .PHONY: verify
-ifdef HEAVY_SLOT_RUN
 verify: check test
-else
-verify:
-	@bin/heavy-slot $(MAKE) --no-print-directory verify HEAVY_SLOT_RUN=1
-endif
 
 .PHONY: check
 check:

@@ -257,7 +257,7 @@ if [[ "${LLM_LINK_ONLY:-0}" == 1 ]]; then
   if ! command -v envsubst >/dev/null 2>&1; then
     fatal "envsubst is required for agent links; install gettext before rerunning setup or sync."
   fi
-  for board_command in agent-board card-open; do
+  for board_command in agent-board card-open take-turn; do
     board_destination="$HOME/.local/bin/$board_command"
     if [[ -e "$board_destination" || -L "$board_destination" ]]; then
       if [[ ! -L "$board_destination" || "$(readlink "$board_destination")" != "$DOTS_REPO/bin/$board_command" ]]; then

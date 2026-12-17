@@ -15,7 +15,7 @@ run_links() {
 }
 run_links >/dev/null
 run_links >/dev/null
-for command in agent-board card-open; do
+for command in agent-board card-open take-turn; do
   [[ $(readlink "$tmp/home/.local/bin/$command") == "$repo/bin/$command" ]] || assertion_failed "$command link target"
   [[ -x "$tmp/home/.local/bin/$command" ]] || assertion_failed "$command is not executable"
 done

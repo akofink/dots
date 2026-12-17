@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Run a command when it is your turn: one at a time per ID, for all of this user's processes here.
+
+  take-turn [ID] -- <command> [argument ...]   wait for ID (default: "default"), then run the command
+  take-turn --status                           list who holds each ID and who is waiting
+
+The lock is held by this process, not the command, so the kernel releases it when the command ends
+or either process is killed. A nested take-turn for an ID the caller already holds runs at once.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+DIRECTORY = Path.home() / ".cache" / "take-turn"
+HELD = "TAKE_TURN_HELD"  # space-separated ID=pid of the take-turn processes above this one
+
+
+def say(message):
+    print(f"take-turn: {message}", file=sys.stderr, flush=True)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def already_held(identifier):
+    for entry in os.environ.get(HELD, "").split():
+        name, _, pid = entry.partition("=")
+        if name == identifier and pid.isascii() and pid.isdigit() and int(pid) > 0 and alive(int(pid)):
+            return True
+    return False
+
+
+def write_record(descriptor, command):
+    pid = os.getpid()
+    name = os.environ.get("AKAGENT_TASK_ID")
+    if not name:
+        terminal = os.environ.get("HC_TERMINAL_ID")
+        name = f"hc {terminal}" if terminal else ""
+    record = {"pid": pid, "who": f"{name} (pid {pid})" if name else f"pid {pid}", "since": time.time(),
+              "what": f"in {os.getcwd()}: {shlex.join(command)[:500]}"}
+    os.ftruncate(descriptor, 0)
+    os.pwrite(descriptor, json.dumps(record).encode(), 0)
+
+
+def locked(descriptor):
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(descriptor, fcntl.LOCK_UN)
+    return False
+
+
+def inspect(path):
+    """(seconds, who, what) of the live process holding this file locked, else None. A process that
+    has just locked the file may not have replaced its predecessor's record, hence the pid check."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    try:
+        if not locked(descriptor):
+            return None
+        record = json.loads(os.pread(descriptor, 65536, 0))
+        if not alive(record["pid"]):
+            return None
+        return max(0, int(time.time() - record["since"])), record["who"], record["what"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def status():
+    found = False
+    for directory in sorted(DIRECTORY.glob("*/")):
+        holder = inspect(directory / "holder.lock")
+        if holder:
+            found = True
+            print(f"{directory.name}: held {holder[0]}s by {holder[1]} {holder[2]}")
+        for seconds, who, what in sorted(filter(None, map(inspect, directory.glob("waiting-*"))), reverse=True):
+            found = True
+            print(f"{directory.name}: waiting {seconds}s: {who} {what}")
+    if not found:
+        print("nobody is holding or waiting")
+    return 0
+
+
+def announce_waiting(directory, command):
+    """This process's locked waiter file. It gets its listed name only once locked, so an unlocked
+    listed file belongs to a dead waiter and can be removed."""
+    for stale in directory.glob("waiting-*"):
+        try:
+            with open(stale) as file:
+                if not locked(file.fileno()):
+                    stale.unlink()
+        except FileNotFoundError:
+            pass
+    descriptor, temporary = tempfile.mkstemp(prefix="new-", dir=directory)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    write_record(descriptor, command)
+    path = directory / f"waiting-{Path(temporary).name}"
+    os.rename(temporary, path)
+    return path, descriptor
+
+
+def acquire(identifier, command):
+    """A descriptor holding the ID's lock, once nobody else does."""
+    directory = DIRECTORY / identifier
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "holder.lock"
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    waiting = None
+    remind = 0.0
+    try:
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not waiting:
+                    waiting = announce_waiting(directory, command)
+                if time.monotonic() >= remind:
+                    holder = inspect(path)
+                    described = f"{holder[1]} for {holder[0]}s {holder[2]}" if holder else "another process"
+                    say(f"waiting for {identifier}, held by {described}")
+                    remind = time.monotonic() + 60
+                time.sleep(0.2)
+            else:
+                write_record(descriptor, command)
+                return descriptor
+    finally:
+        if waiting:
+            waiting[0].unlink(missing_ok=True)
+            os.close(waiting[1])
+
+
+def from_terminal():
+    try:
+        with open("/dev/tty") as tty:
+            return os.tcgetpgrp(tty.fileno()) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def run(command):
+    child = None
+    pending = []
+
+    def forward(number, _frame):
+        # A terminal sends Ctrl-C and Ctrl-\ to the whole foreground group, the command included.
+        if number in (signal.SIGINT, signal.SIGQUIT) and from_terminal():
+            return
+        if child is None:
+            pending.append(number)
+        else:
+            child.send_signal(number)
+
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, forward)
+    try:
+        child = subprocess.Popen(command, close_fds=False)
+    except OSError as error:
+        say(f"cannot run {command[0]}: {error}")
+        return 127 if isinstance(error, FileNotFoundError) else 126
+    for number in pending:
+        child.send_signal(number)
+    status = child.wait()
+    if status < 0:
+        if -status != signal.SIGKILL:
+            signal.signal(-status, signal.SIG_DFL)
+        os.kill(os.getpid(), -status)
+        return 128 - status
+    return status
+
+
+def main(arguments):
+    if arguments == ["--status"]:
+        return status()
+    if arguments[:1] == ["--"]:
+        identifier, command = "default", arguments[1:]
+    elif arguments[1:2] == ["--"]:
+        identifier, command = arguments[0], arguments[2:]
+    else:
+        command = []
+    if not command:
+        print(__doc__, end="", file=sys.stderr)
+        return 2
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identifier):
+        say(f"invalid ID {identifier!r}: use letters, digits, '.', '_' and '-'")
+        return 2
+    if not already_held(identifier):
+        # While waiting there is nothing to clean up that the kernel does not.
+        if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+        try:
+            acquire(identifier, command)
+        except OSError as error:
+            say(f"cannot lock {identifier}: {error}")
+            return 125
+        os.environ[HELD] = f"{os.environ.get(HELD, '')} {identifier}={os.getpid()}".strip()
+    return run(command)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
