@@ -29,6 +29,17 @@ else
 fi
 export DOTS_REPO="${DOTS_REPO:-"$dots_repo_default"}"
 
+if [ "$current_script_name" = "env.sh" ]; then
+  # shellcheck source=setup/home-guard.sh
+  source "$env_script_dir/home-guard.sh"
+  dots_home_guard "$dots_repo_default" "$DOTS_REPO"
+elif [ "$current_script_name" = "bootstrap.sh" ]; then
+  dots_home_guard "$DOTS_REPO"
+elif declare -F dots_home_guard >/dev/null; then
+  # A piped bootstrap.sh has no script path; the clone it will set up is this one.
+  dots_home_guard "$DEV_REPOS/dots"
+fi
+
 # Keep large installer temp files off tiny tmpfs /tmp mounts, common on small EC2 instances.
 export DOTS_SETUP_TMPDIR="${DOTS_SETUP_TMPDIR:-"$HOME/.cache/dots/tmp"}"
 mkdir -p "$DOTS_SETUP_TMPDIR"

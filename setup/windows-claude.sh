@@ -8,6 +8,9 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 dots_repo=$(cd -- "$script_dir/.." && pwd)
 notes_repo=${NOTES_REPO:-"$HOME/dev/repos/notes"}
 windows_home=${WINDOWS_HOME:-}
+# shellcheck source=setup/home-guard.sh
+source "$script_dir/home-guard.sh"
+dots_home_guard "$dots_repo"
 
 if [[ -z "$windows_home" ]]; then
   echo 'Set WINDOWS_HOME to the Windows home path (for example C:\\Users\\name).' >&2

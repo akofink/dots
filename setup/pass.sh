@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+guard_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=setup/home-guard.sh
+source "$guard_dir/home-guard.sh"
+dots_home_guard "$(cd -- "$guard_dir/.." && pwd)"
+
 export PASS_GPG_KEY=${PASS_GPG_KEY:-"A412F50"}
 
 if [ ! -d ~/.password-store ]; then

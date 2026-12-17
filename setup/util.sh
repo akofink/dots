@@ -20,6 +20,15 @@ if [[ -z "${DOTS_REPO:-}" ]]; then
   export DOTS_REPO
 fi
 
+# Before the early return: an inherited UTIL_SETUP_COMPLETE must not skip this. bootstrap.sh
+# embeds this file and guards from its env.sh part instead.
+if [[ "$(basename -- "${BASH_SOURCE[0]:-bootstrap.sh}")" == util.sh ]]; then
+  util_guard_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  # shellcheck source=setup/home-guard.sh
+  source "$util_guard_dir/home-guard.sh"
+  dots_home_guard "$(cd -- "$util_guard_dir/.." && pwd)" "$DOTS_REPO"
+fi
+
 if [[ -n "${UTIL_SETUP_COMPLETE:-}" ]]; then
   return
 fi

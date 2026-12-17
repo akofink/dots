@@ -165,7 +165,7 @@ git -C "$external_notes" commit -qm 'incoming guidance'
 git -C "$external_notes" push -q
 mkdir -p "$dots_repo/bin"
 cp "$repo_root/bin/dots-guidance-marker.py" "$repo_root/bin/render-agent-guidance.py" "$dots_repo/bin/"
-cp "$repo_root/setup/util.sh" "$repo_root/setup/env.sh" "$dots_repo/setup/"
+cp "$repo_root/setup/util.sh" "$repo_root/setup/env.sh" "$repo_root/setup/home-guard.sh" "$dots_repo/setup/"
 DOTS_SYNC_NOTES_ONLY=1 DOTS_SYNC_GUIDANCE_MARKER=1 XDG_STATE_HOME="$notes_only_state" \
   HOME="$tmpdir/home" MACHINE_CLASS=personal DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet >/dev/null
 [[ -e "$notes_only_state/dots-sync/guidance-changed" ]] ||

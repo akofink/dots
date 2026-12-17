@@ -16,6 +16,9 @@ module script individually.
 - glow
 - akagent
 
+With your own `HOME`, setup runs only from the canonical clone at `~/dev/repos/dots` and refuses from a
+task worktree or fixture checkout; set `HOME` to a throwaway directory to try setup from another checkout.
+
 Additional helpers live under `setup/` (e.g., `git.sh`, `ssh.sh`) and can be run directly.
 
 Machine-role behavior is driven by shared environment detection in `setup/env.sh`. The

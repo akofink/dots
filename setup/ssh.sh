@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+guard_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=setup/home-guard.sh
+source "$guard_dir/home-guard.sh"
+dots_home_guard "$(cd -- "$guard_dir/.." && pwd)"
+
 ssh_config_dir="$HOME/.ssh/config.d"
 ssh_config="$HOME/.ssh/config"
 dots_ssh_config="$ssh_config_dir/dots.conf"

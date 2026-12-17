@@ -91,6 +91,12 @@ module_fingerprint() {
   python3 "$DOTS_REPO/bin/dots-setup-state.py" "$1" "$DOTS_REPO" "$NOTES_REPO"
 }
 
+if [[ "$dry_run" -eq 0 ]]; then
+  # shellcheck source=setup/home-guard.sh
+  source "$script_repo/setup/home-guard.sh"
+  dots_home_guard "$script_repo" "$DOTS_REPO"
+fi
+
 if [[ "$changed_only" -eq 1 ]]; then
   changed_modules=()
   for module in "${selected_modules[@]}"; do
