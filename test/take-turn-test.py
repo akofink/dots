@@ -122,6 +122,35 @@ class TakeTurnTest(unittest.TestCase):
             self.assertEqual(self.start(*arguments).wait(timeout=PATIENCE), 2, arguments)
         self.assertFalse((self.tmp / ".cache").exists())
 
+    def queued(self, number, order):
+        waiter = self.start("--", "sh", "-c", f"echo {number} >> {order}")
+        self.until(lambda: len(list((self.tmp / ".cache" / "take-turn" / "default").glob("waiting-*"))) == number + 1,
+                   "the waiter to queue")
+        return waiter
+
+    def test_waiters_are_served_in_arrival_order(self):
+        holder = self.hold()
+        order = self.tmp / "order"
+        waiters = [self.queued(number, order) for number in range(6)]
+        os.kill(holder.pid, signal.SIGKILL)
+        holder.wait()
+        os.kill(holder.command_pid, signal.SIGKILL)
+        for waiter in waiters:
+            self.assertEqual(waiter.wait(timeout=PATIENCE), 0)
+        self.assertEqual(order.read_text().split(), [str(number) for number in range(6)])
+
+    def test_a_dead_waiter_first_in_line_does_not_block_the_line(self):
+        holder = self.hold()
+        order = self.tmp / "order"
+        first = self.queued(0, order)
+        second = self.queued(1, order)
+        self.stop(first)
+        os.kill(holder.pid, signal.SIGKILL)
+        holder.wait()
+        os.kill(holder.command_pid, signal.SIGKILL)
+        self.assertEqual(second.wait(timeout=PATIENCE), 0)
+        self.assertEqual(order.read_text().split(), ["1"])
+
     def test_status_lists_the_holder_and_waiters_by_name(self):
         holder = self.hold("test-db", HC_TERMINAL_ID="t1")
         waiter = self.wait_behind(holder, "test-db")

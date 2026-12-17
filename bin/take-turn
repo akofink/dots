@@ -66,9 +66,9 @@ def locked(descriptor):
     return False
 
 
-def inspect(path):
-    """(seconds, who, what) of the live process holding this file locked, else None. A process that
-    has just locked the file may not have replaced its predecessor's record, hence the pid check."""
+def live_record(path):
+    """The record of the live process holding this file locked, else None. A process that has just
+    locked the file may not have replaced its predecessor's record, hence the pid check."""
     try:
         descriptor = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
@@ -77,13 +77,34 @@ def inspect(path):
         if not locked(descriptor):
             return None
         record = json.loads(os.pread(descriptor, 65536, 0))
-        if not alive(record["pid"]):
-            return None
-        return max(0, int(time.time() - record["since"])), record["who"], record["what"]
+        record["since"], record["who"], record["what"]
+        return record if alive(record["pid"]) else None
     except (ValueError, KeyError, TypeError):
         return None
     finally:
         os.close(descriptor)
+
+
+def inspect(path):
+    """(seconds, who, what) of the live process holding this file locked, else None."""
+    record = live_record(path)
+    return record and (max(0, int(time.time() - record["since"])), record["who"], record["what"])
+
+
+def waiters_ahead(directory, mine=None):
+    """How many live waiters are ahead of this one, or of a newcomer when mine is None: the longest
+    waiting goes first, ties broken by file name. A dead waiter's file is not locked, so it counts for nothing."""
+    own = None
+    if mine:
+        own = (live_record(mine) or {}).get("since")
+        if own is None:
+            return 0
+    ahead = 0
+    for path in directory.glob("waiting-*"):
+        record = live_record(path)
+        if record and path != mine and (own is None or (record["since"], path.name) < (own, mine.name)):
+            ahead += 1
+    return ahead
 
 
 def status():
@@ -129,20 +150,24 @@ def acquire(identifier, command):
     remind = 0.0
     try:
         while True:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                if not waiting:
-                    waiting = announce_waiting(directory, command)
-                if time.monotonic() >= remind:
-                    holder = inspect(path)
-                    described = f"{holder[1]} for {holder[0]}s {holder[2]}" if holder else "another process"
-                    say(f"waiting for {identifier}, held by {described}")
-                    remind = time.monotonic() + 60
-                time.sleep(0.2)
-            else:
-                write_record(descriptor, command)
-                return descriptor
+            # Waiters are served in arrival order: take the lock only with nobody live ahead. Processes
+            # of an older version ignore the order, but they still poll, so nobody is left waiting.
+            if not waiters_ahead(directory, waiting and waiting[0]):
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    write_record(descriptor, command)
+                    return descriptor
+            if not waiting:
+                waiting = announce_waiting(directory, command)
+            if time.monotonic() >= remind:
+                holder = inspect(path)
+                described = f"held by {holder[1]} for {holder[0]}s {holder[2]}" if holder else "queued behind other waiters"
+                say(f"waiting for {identifier}, {described}")
+                remind = time.monotonic() + 60
+            time.sleep(0.2)
     finally:
         if waiting:
             waiting[0].unlink(missing_ok=True)
