@@ -79,5 +79,6 @@ if [[ "$update_output" == *"source_changed: true"* ]]; then
   printf '%s\n' "$update_output"
 fi
 install_aka_link
+bash "$DOTS_REPO/bin/install-akagent-hooks.sh" "$akagent_repo" || warn "Failed to enable akagent-cli git hooks"
 
 export AKAGENT_SETUP_COMPLETE=1
