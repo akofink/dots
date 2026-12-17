@@ -15,6 +15,10 @@ status=0
 
 cloud_update_repos "$attach_root"
 [[ -d "$attach_root/dots/.githooks" ]] && { bash "$script_dir/install-git-hooks.sh" "$attach_root/dots" || status=1; }
+# Best effort: a session without the pre-push hook can still work.
+if [[ -e "$attach_root/akagent-cli/.git" ]]; then
+  bash "$script_dir/install-akagent-hooks.sh" "$(cd -- "$attach_root/akagent-cli" && pwd)" || echo "akagent-cli hooks not enabled" >&2
+fi
 if ! cloud_home_writable; then
   echo "HOME is not writable: using scratch mode"
   bash "$script_dir/cloud-scratch-setup.sh" "$attach_root" || status=1

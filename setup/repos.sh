@@ -16,6 +16,8 @@ primary_repo="${DOTS_PRIMARY_REPO:-$DEV_REPOS/dots}"
 if [[ "$DOTS_REPO" == "$primary_repo" && ! -d "$DOTS_REPO" ]]; then
   mkdir -p "$(dirname -- "$DOTS_REPO")"
   git clone https://github.com/akofink/dots.git "$DOTS_REPO"
+  # git.sh ran before there was a clone to turn the hooks on in.
+  bash "$DOTS_REPO/bin/install-git-hooks.sh" "$DOTS_REPO" || warn "Failed to enable dots git hooks"
 fi
 
 if [[ ! -d "$primary_repo/.git" ]]; then

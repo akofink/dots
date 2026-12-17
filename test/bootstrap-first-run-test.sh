@@ -19,7 +19,13 @@ stub() {
   printf '#!/bin/sh\n%s\n' "$2" > "$stubs/$1"
   chmod +x "$stubs/$1"
 }
-for name in sudo yum apt apt-get apk brew rg python3; do
+# The installers read stdin, as a password prompt or a package manager can. Piped, that is the
+# pipe bash is reading the script from.
+for name in sudo yum apt apt-get apk brew; do
+  # shellcheck disable=SC2016 # expanded by the stub
+  stub "$name" 'cat >/dev/null; : > "$HOME/stdin-read"'
+done
+for name in rg python3 shellcheck; do
   stub "$name" 'exit 0'
 done
 stub uname 'echo Linux'
@@ -40,7 +46,9 @@ fixture_git() {
     -c init.defaultBranch=main "$@"
 }
 mkdir -p "$tmp/dots-src"
-cp -R "$repo_root/setup" "$repo_root/templates" "$repo_root/setup.sh" "$tmp/dots-src/"
+cp -R "$repo_root/setup" "$repo_root/templates" "$repo_root/setup.sh" "$repo_root/.githooks" "$tmp/dots-src/"
+mkdir "$tmp/dots-src/bin"
+cp "$repo_root/bin/install-git-hooks.sh" "$tmp/dots-src/bin/"
 # shellcheck disable=SC2016 # expanded by the recording module
 printf 'printf "%%s %%s\\n" "$MACHINE_CLASS" "$DOTS_REPO" > "$HOME/setup-ran"\n' > "$tmp/dots-src/setup/go.sh"
 for name in dots notes; do
@@ -66,7 +74,7 @@ bootstrap() {
   local mode=$1 home=$2
   shift 2
   mkdir -p "$home" "$tmp/elsewhere/cwd"
-  rm -f "$home/setup-ran"
+  rm -f "$home/setup-ran" "$home/stdin-read"
   local -a command=(env -i PATH="$stubs:/usr/bin:/bin" TMPDIR="$tmp/scratch-tmp" USER=tester
     GIT_CONFIG_NOSYSTEM=1 HOME="$home" DOTS_REAL_HOME="$home" "$@" bash)
   status=0
@@ -83,6 +91,9 @@ bootstrapped() {
   [[ "$output" != *'command not found'* ]] || assertion_failed "$label called something undefined: $output"
   [[ -d "$home/dev/repos/dots/.git" ]] || assertion_failed "$label left no dots clone: $output"
   [[ -f "$home/dev/repos/notes/README.md" ]] || assertion_failed "$label left no notes clone: $output"
+  [[ -f "$home/stdin-read" ]] || assertion_failed "$label never ran a stdin-reading installer: $output"
+  [[ "$("$real_git" -C "$home/dev/repos/dots" config --local --get core.hooksPath || true)" == .githooks ]] ||
+    assertion_failed "$label left the dots git hooks off: $output"
   [[ -f "$home/.gitconfig" ]] || assertion_failed "$label rendered no .gitconfig: $output"
   [[ -f "$home/setup-ran" ]] || assertion_failed "$label never reached setup.sh's modules: $output"
   [[ "$(<"$home/setup-ran")" == "$class $home/dev/repos/dots" ]] ||
