@@ -344,6 +344,39 @@ for event in SessionStart UserPromptSubmit PostToolUse; do
   test -z "$(HOME="$home/no-skills" sh -c "$command" < /dev/null 2>&1)"
 done
 
+# Codex gets the same notice from hooks appended to its hooks.json: existing hooks keep their position
+# (Codex keys hook trust by position), no trust is written, and work hosts are left alone.
+codex_hooks="$home/.codex/hooks.json"
+printf '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"keep-me"}]}]}}\n' > "$codex_hooks"
+cp "$codex_hooks" "$tmpdir/codex-hooks-original"
+env HOME="$home" DOTS_REPO="$repo_root" NOTES_REPO="$notes_repo" ENV_SETUP_COMPLETE=1 \
+  MACHINE_CLASS=work LLM_LINK_ONLY=1 bash "$repo_root/setup/llm.sh"
+cmp "$tmpdir/codex-hooks-original" "$codex_hooks"
+run_setup
+cp "$codex_hooks" "$tmpdir/codex-hooks-once"
+run_setup
+cmp "$tmpdir/codex-hooks-once" "$codex_hooks"
+test "$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$codex_hooks")" = keep-me
+test "$(jq -r '.hooks.SessionStart[-1].matcher' "$codex_hooks")" = 'startup|clear'
+grep -q trusted_hash "$home/.codex/config.toml" && exit 1
+stub_home="$tmpdir/codex-notice-home"
+mkdir -p "$stub_home/.codex/skills/agent-orchestrator/scripts"
+printf '#!/bin/sh\ncat\n' > "$stub_home/.codex/skills/agent-orchestrator/scripts/guidance-change-notice"
+chmod +x "$stub_home/.codex/skills/agent-orchestrator/scripts/guidance-change-notice"
+for event in SessionStart UserPromptSubmit; do
+  command=$(jq -er --arg e "$event" '[.hooks[$e][].hooks[].command | select(contains("/guidance-change-notice"))] | if length == 1 then .[0] else error("expected one hook") end' "$codex_hooks")
+  payload="{\"session_id\":\"unit\",\"hook_event_name\":\"$event\"}"
+  test "$(printf '%s' "$payload" | HOME="$stub_home" sh -c "$command")" = "$payload"
+  test -z "$(HOME="$home/no-skills" sh -c "$command" < /dev/null 2>&1)"
+done
+mv "$codex_hooks" "$tmpdir/codex-hooks-elsewhere"
+cp "$tmpdir/codex-hooks-original" "$tmpdir/codex-hooks-target"
+ln -s "$tmpdir/codex-hooks-target" "$codex_hooks"
+run_setup
+test -L "$codex_hooks"
+cmp "$tmpdir/codex-hooks-original" "$tmpdir/codex-hooks-target"
+rm "$codex_hooks"
+
 mv "$notes_repo/agents/global-personal.md" "$notes_repo/agents/global-personal.missing"
 run_setup
 for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do

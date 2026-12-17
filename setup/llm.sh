@@ -795,6 +795,20 @@ sync_claude_personal_settings() {
     "$DOTS_REPO/templates/dot_claude/personal-settings.json" "$HOME/.claude/settings.json"
 }
 
+# Personal-machine Codex hooks: the guidance-change notice. Appended, because Codex keys hook trust by
+# position. Codex skips a new hook until the operator trusts it in /hooks; nothing here records trust.
+sync_codex_personal_hooks() {
+  local hooks="$HOME/.codex/hooks.json"
+  [[ "${MACHINE_CLASS:-personal}" == "work" ]] && return 0
+  [[ -d "$HOME/.codex" ]] || return 0
+  if [[ -L "$hooks" || -L "$HOME/.codex" ]]; then
+    warn "Leaving $hooks unchanged: it or its directory is a symlink"
+    return 0
+  fi
+  python3 "$DOTS_REPO/bin/claude-work-settings.py" apply \
+    "$DOTS_REPO/templates/dot_codex/personal-hooks.json" "$hooks"
+}
+
 # Make the proxy the default Claude Code and Codex route on work hosts with the API-key helper
 # provisioned. Off by default for now, so the defaults converge away; set
 # DOTS_WORK_AI_PROXY_DEFAULTS=1 (or change the default below) to restore them. `ai-proxy claude|codex`
@@ -1117,6 +1131,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       set_claude_base_settings
       sync_claude_work_settings
       sync_claude_personal_settings
+      sync_codex_personal_hooks
       sync_work_ai_proxy_settings || status=$?
       sync_claude_agent_inbox
       sync_codex_agent_inbox
@@ -1209,6 +1224,7 @@ remove_symlink_if_points_to "$HOME/.claude/AGENTS.md" "$notes_repo"
 set_claude_base_settings
 sync_claude_work_settings
 sync_claude_personal_settings
+sync_codex_personal_hooks
 sync_work_ai_proxy_settings || fatal "Failed to synchronize work AI proxy settings"
 sync_claude_agent_inbox
 sync_claude_pi_mcp_servers

@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 's=\"$HOME/.codex/skills/agent-orchestrator/scripts/guidance-change-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"'",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 's=\"$HOME/.codex/skills/agent-orchestrator/scripts/guidance-change-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"'",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
