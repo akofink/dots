@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Run a heavy command (a full test suite) in one of a few machine-wide slots.
+
+Usage: heavy-slot <command> [argument ...]
+
+Concurrent agents on one machine wait for each other instead of running full checks together. A slot
+is a lock file under ${XDG_CACHE_HOME:-~/.cache}/heavy-slot held with flock by this process, not by
+the command, so the kernel frees it as soon as this process dies, however it dies. The command runs
+at once when a slot is free, in CI, and under a heavy-slot that is still running (HEAVY_SLOT_HELD
+is its pid). HEAVY_SLOTS overrides the number of slots; 0 turns the limit off.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+MARKER = "HEAVY_SLOT_HELD"
+POLL = 0.2
+REMIND = 60
+
+
+def say(message):
+    print(f"heavy-slot: {message}", file=sys.stderr, flush=True)
+
+
+def alive(value):
+    try:
+        pid = int(value)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (ValueError, OverflowError, ProcessLookupError):
+        return False
+    return True
+
+
+def slot_count():
+    default = max(1, min(4, (os.cpu_count() or 1) // 8))
+    value = os.environ.get("HEAVY_SLOTS", "")
+    if not value:
+        return default
+    if value.isascii() and value.isdigit():
+        return int(value)
+    say(f"ignoring HEAVY_SLOTS={value!r}: not a whole number")
+    return default
+
+
+def repository():
+    try:
+        found = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except OSError:
+        return os.getcwd()
+    return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else os.getcwd()
+
+
+def describe(path):
+    try:
+        holder = json.loads(path.read_text())
+        held = max(0, int(time.time() - holder["since"]))
+        return f"pid {holder['pid']} in {holder['repository']} for {held}s: {holder['command']}"
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"a holder that has not recorded itself yet ({path})"
+
+
+def acquire(command, count):
+    """An open descriptor holding a slot, or None when slots cannot be used here."""
+    descriptors = []
+    try:
+        directory = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "heavy-slot"
+        directory.mkdir(parents=True, exist_ok=True)
+        paths = [directory / f"slot-{number}.lock" for number in range(count)]
+        for path in paths:
+            descriptors.append(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+        started = time.monotonic()
+        remind = None
+        while True:
+            for descriptor in descriptors:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                if remind is not None:
+                    say(f"got a slot after {int(time.monotonic() - started)}s")
+                record = json.dumps({"pid": os.getpid(), "repository": repository(),
+                                     "command": shlex.join(command)[:500], "since": time.time()})
+                os.ftruncate(descriptor, 0)
+                os.pwrite(descriptor, record.encode(), 0)
+                descriptors.remove(descriptor)
+                return descriptor
+            now = time.monotonic()
+            if remind is None or now >= remind:
+                waited = "" if remind is None else f" (waited {int(now - started)}s)"
+                holders = "; ".join(describe(path) for path in paths)
+                say(f"waiting for one of {count} slot(s){waited}, held by {holders}")
+                remind = now + REMIND
+            time.sleep(POLL)
+    except OSError as error:
+        say(f"running without a slot: {error}")
+        return None
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
+def run(command):
+    child = None
+    pending = []
+
+    def forward(number, _frame):
+        if child is None:
+            pending.append(number)
+        else:
+            child.send_signal(number)
+
+    previous = {number: signal.signal(number, forward) for number in (signal.SIGTERM, signal.SIGHUP)
+                if signal.getsignal(number) != signal.SIG_IGN}
+    try:
+        # close_fds=False keeps a make jobserver working; the slot's own descriptor is not inheritable.
+        child = subprocess.Popen(command, close_fds=False)
+    except OSError as error:
+        say(f"cannot run {command[0]}: {error}")
+        return 127 if isinstance(error, FileNotFoundError) else 126
+    for number in pending:
+        child.send_signal(number)
+    # The terminal sends Ctrl-C to the command too; let it decide how to stop.
+    if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
+        previous[signal.SIGINT] = signal.signal(signal.SIGINT, lambda *_: None)
+    status = child.wait()
+    for number, handler in previous.items():
+        signal.signal(number, handler)
+    if status < 0:
+        if -status != signal.SIGKILL:
+            signal.signal(-status, signal.SIG_DFL)
+        os.kill(os.getpid(), -status)
+        return 128 - status
+    return status
+
+
+def main(command):
+    if not command or command[0] in ("-h", "--help"):
+        print(__doc__, end="", file=sys.stdout if command else sys.stderr)
+        return 0 if command else 2
+    if os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS") or alive(os.environ.get(MARKER, "")):
+        try:
+            os.execvp(command[0], command)
+        except OSError as error:
+            say(f"cannot run {command[0]}: {error}")
+            return 127 if isinstance(error, FileNotFoundError) else 126
+    count = slot_count()
+    if count:
+        try:
+            slot = acquire(command, count)
+        except KeyboardInterrupt:
+            return 130
+        if slot is not None:
+            os.environ[MARKER] = str(os.getpid())
+    return run(command)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -19,7 +19,10 @@ git checkout-index --all --prefix="$snapshot/"
 unset $(git rev-parse --local-env-vars)
 
 if command -v make >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-  make -C "$snapshot" --no-print-directory verify </dev/null
+  # Wait for the slot out here, so a waiting run is told this checkout and not the snapshot.
+  slot=()
+  [[ ! -x "$snapshot/bin/heavy-slot" ]] || slot=("$snapshot/bin/heavy-slot")
+  ${slot[@]+"${slot[@]}"} make -C "$snapshot" --no-print-directory verify </dev/null
 else
   bash "$snapshot/bin/lint-shell.sh"
   echo 'NOT RUN: make or python3 missing: every test (GitHub Actions still runs them)' >&2
