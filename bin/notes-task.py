@@ -52,7 +52,9 @@ evidence) are copied to the canonical checkout's tmp/<worktree-name>/<stamp>-<n>
 FIFOs and dead sockets there are not copied but listed in <stamp>-<n>.skipped.txt (they stay in the
 recovery checkout); a socket that accepts connections, or cannot be proven dead, and any other
 special file keep the checkout.
-Reclaim deletes recovery checkouts and their registrations, so `open` rebuilds them. It runs after
+Reclaim deletes recovery checkouts and their registrations, so `open` rebuilds them. It looks first at the
+checkout that has waited longest for a look, and remembers in its state folder what keeps one for good (a nested
+repository, a socket, ...), so that one is not walked again until that entry or the checkout's tip changes. It runs after
 a prune, or alone as `notes-task reclaim`, unless NOTES_TASK_ENABLE_PRUNE=0 turns cleanup off. It
 deletes on Linux, where write leases keep a file that is opened during removal, and on macOS, where
 the filesystem must first show that it refuses to unlink a file any process has open or mapped
@@ -1280,10 +1282,11 @@ OS_CRUFT = {".DS_Store"}
 
 
 def blob_id(path):
-    if path.is_symlink():
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
         data = os.fsencode(os.readlink(path))
         return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-    digest = hashlib.sha1(b"blob %d\0" % path.stat().st_size)
+    digest = hashlib.sha1(b"blob %d\0" % info.st_size)
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
@@ -1781,7 +1784,22 @@ GIT_HYPHENATED = {"rebase-merge", "rebase-apply", "packed-refs", "rr-cache", "lo
 
 
 class Hold(Exception):
-    """Why a recovery checkout stays."""
+    """Why a recovery checkout stays. `witness` is the entry that alone keeps it, when there is one:
+    (name in the checkout, its stat signature). `remembered` marks a hold an earlier run found."""
+
+    witness = None
+    remembered = False
+
+
+class OutOfTime(Hold):
+    """The checkout was not judged: the run's time budget ended first."""
+
+
+def lasting_hold(reason, path, rel):
+    """A hold that stands for as long as `rel` in the checkout does not change."""
+    hold = Hold(reason)
+    hold.witness = (rel, entry_signature(os.lstat(os.path.join(path, rel))))
+    return hold
 
 
 def reclaim_staging():
@@ -1825,10 +1843,22 @@ def raise_walk_error(error):
 
 
 def tree_files(path):
-    """Every non-directory under `path`, symlinked directories included, without following links."""
-    for directory, dirs, files in os.walk(path, onerror=raise_walk_error):
-        for name in [*files, *(d for d in dirs if os.path.islink(os.path.join(directory, d)))]:
-            yield Path(directory) / name
+    """Every non-directory under `path` as a string, symlinked directories included, without following links.
+
+    Strings: a checkout holds tens of thousands of files, and a Path for each costs more than looking at it.
+    """
+    for directory, dirs, files in os.walk(os.fspath(path), onerror=raise_walk_error):
+        for name in files:
+            yield os.path.join(directory, name)
+        for name in dirs:
+            file = os.path.join(directory, name)
+            if os.path.islink(file):
+                yield file
+
+
+def within(path):
+    """What to cut off a name from `tree_files(path)` to get its name in the checkout."""
+    return len(os.path.join(os.fspath(path), ""))
 
 
 def entry_signature(info):
@@ -1836,11 +1866,12 @@ def entry_signature(info):
 
 
 def stat_signature(path):
-    found = {}
+    found, cut = {}, within(path)
     for file in tree_files(path):
-        if file == path / ".git":
+        rel = file[cut:]
+        if rel == ".git":
             continue  # `git worktree move` rewrites the pointer
-        found[file.relative_to(path).as_posix()] = entry_signature(file.lstat())
+        found[rel] = entry_signature(os.lstat(file))
     return found
 
 
@@ -1974,7 +2005,7 @@ def require_unused(path):
         if any(name == str(path) or name.startswith(prefix) for name in used):
             raise Hold("a process is using it")
     for file in tree_files(path):
-        if stat.S_ISREG(file.lstat().st_mode):
+        if stat.S_ISREG(os.lstat(file).st_mode):
             with write_lease(file):
                 pass
 
@@ -2135,6 +2166,53 @@ def unpreserved_attributes(file):
         raise
 
 
+NESTED = "contains a nested repository"
+SOCKET = "has a socket, which no lease can show to be unused"
+FIFO = "has a FIFO, which no lease can show to be unused"
+LINK_INTO_ROOT = "an ignored link points into the worktree root"
+
+
+def a_file_in(folder):
+    """A non-directory at or under `folder`, HEAD for preference; None when it holds only folders."""
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return folder
+    head = os.path.join(folder, "HEAD")
+    if os.path.isfile(head) and not os.path.islink(head):
+        return head
+    return next(tree_files(folder), None)
+
+
+def require_no_lasting_hold(path):
+    """Look for what a listing alone shows will keep the checkout, before anything is leased, measured or hashed.
+
+    Only reasons `rebuildable_contents` keeps a clean checkout for; finding none proves nothing.
+    """
+    cut, links = within(path), []
+    folders = collections.deque([os.fspath(path)])
+    while folders:  # breadth first: a nested repository is usually found before the deep trees are listed
+        with os.scandir(folders.popleft()) as entries:
+            for entry in entries:
+                if entry.name == ".git":
+                    inside = a_file_in(entry.path) if len(entry.path) != cut + 4 else None
+                    if inside:
+                        raise lasting_hold(NESTED, path, inside[cut:])
+                elif entry.is_dir(follow_symlinks=False):
+                    folders.append(entry.path)
+                elif entry.is_symlink():
+                    if os.readlink(entry.path).startswith(str(ROOT) + os.sep):
+                        links.append(entry.path[cut:])
+                elif not entry.is_file(follow_symlinks=False):
+                    mode = os.lstat(entry.path).st_mode
+                    if stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode):
+                        raise lasting_hold(SOCKET if stat.S_ISSOCK(mode) else FIFO, path, entry.path[cut:])
+    if links:
+        # Git called the checkout clean, so a link it does not track is ignored or untracked, and either keeps it.
+        tracked = tracked_entries(path)
+        for rel in links:
+            if rel not in tracked:
+                raise lasting_hold(LINK_INTO_ROOT, path, rel)
+
+
 def rebuildable_contents(path):
     """Raise unless every file is HEAD's exact bytes, ignored evidence, or nothing. Returns the archive plan.
 
@@ -2144,38 +2222,46 @@ def rebuildable_contents(path):
     tracked = tracked_entries(path)
     if any(mode == "160000" for mode, _ in tracked.values()):
         raise Hold("has a submodule")
-    entries = (Path(directory) / name for directory, dirs, files in os.walk(path, onerror=raise_walk_error)
-               for name in [*dirs, *files])
-    if any(unpreserved_attributes(item) for item in [path, *entries]):
-        raise Hold("has extended attributes that nothing would restore")
+    cut = within(path)
+    if unpreserved_attributes(path):
+        raise lasting_hold("has extended attributes that nothing would restore", path, "")
+    for directory, dirs, files in os.walk(os.fspath(path), onerror=raise_walk_error):
+        for name in [*dirs, *files]:
+            item = os.path.join(directory, name)
+            if unpreserved_attributes(item):
+                raise lasting_hold("has extended attributes that nothing would restore", path, item[cut:])
     # Before the archive plan, which would report a socket as a failure rather than a reason to keep it.
     # A bound socket can refuse connections, and no lease shows a process holding one.
-    if any(stat.S_ISSOCK(file.lstat().st_mode) for file in tree_files(path)):
-        raise Hold("has a socket, which no lease can show to be unused")
+    for file in tree_files(path):
+        if stat.S_ISSOCK(os.lstat(file).st_mode):
+            raise lasting_hold(SOCKET, path, file[cut:])
     ignored, expected = archive_plan(path)
     for file in tree_files(path):
-        rel = file.relative_to(path).as_posix()
-        info = file.lstat()
+        rel = file[cut:]
+        info = os.lstat(file)
         if rel == ".git" and stat.S_ISREG(info.st_mode):
             continue
         if ".git" in rel.split("/"):
-            raise Hold("contains a nested repository")
+            raise lasting_hold(NESTED, path, rel)
         if rel in tracked:
             mode, blob = tracked[rel]
             if stat.S_ISLNK(info.st_mode) != (mode == "120000") or \
                     not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)) or blob_id(file) != blob:
-                raise Hold("a tracked file differs from HEAD byte for byte")
+                hold = Hold("a tracked file differs from HEAD byte for byte")
+                hold.witness = (rel, entry_signature(info))  # as it was before it was read
+                raise hold
         elif stat.S_ISFIFO(info.st_mode):
-            raise Hold("has a FIFO, which no lease can show to be unused")
+            raise lasting_hold(FIFO, path, rel)
         elif rel in expected:
             # The archive keeps the link text, which would point at nothing once the checkout is gone.
             if stat.S_ISLNK(info.st_mode) and os.readlink(file).startswith(str(ROOT) + os.sep):
-                raise Hold("an ignored link points into the worktree root")
-        elif file.name not in OS_CRUFT:
+                raise lasting_hold(LINK_INTO_ROOT, path, rel)
+        elif os.path.basename(file) not in OS_CRUFT:
             raise Hold("has an untracked file")
     # An empty nested repository holds no files of its own.
-    if any(".git" in rel.split("/") for rel in expected):
-        raise Hold("contains a nested repository")
+    for rel in expected:
+        if ".git" in rel.split("/"):
+            raise lasting_hold(NESTED, path, rel)
     return ignored, expected
 
 
@@ -2188,7 +2274,7 @@ def independent_copy(copy, source, ignored, expected):
                                                        for rel in wanted):
             return False
         # A bind mount is no link: only the object itself tells that a copy is one of the files being deleted.
-        objects = {(info.st_dev, info.st_ino) for info in (file.lstat() for file in tree_files(source))}
+        objects = {(info.st_dev, info.st_ino) for info in map(os.lstat, tree_files(source))}
         if any((info.st_dev, info.st_ino) in objects for info in ((base / rel).lstat() for rel in wanted)):
             return False
         actual = {}
@@ -2342,7 +2428,7 @@ def return_quarantined(path, holding):
     if not os.path.lexists(holding):
         return
     if not holding.is_symlink() and holding.is_dir():
-        for held in list(tree_files(holding)):
+        for held in map(Path, list(tree_files(holding))):
             rel = held.relative_to(holding).as_posix()
             if not linked_parent(path, rel):
                 (path / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -2465,7 +2551,7 @@ def finish_reclaim(path, tip):
     holding = path.parent / read_manifest(path, tip)["holding"]
     remove_empty_tree(holding)
     if os.path.lexists(holding) or os.path.lexists(busy_probe(holding)) or \
-            path.is_dir() and any(file != path / ".git" for file in tree_files(path)):
+            path.is_dir() and any(file != os.path.join(path, ".git") for file in tree_files(path)):
         raise OSError("a file appeared or changed during deletion and is kept; `open` restores the rest")
     admin = registered_admin(path)
     require_quiet_admin(admin, tip)
@@ -2632,7 +2718,83 @@ def move_within_recovery(path, destination):
     git("worktree", "move", str(path), str(destination))
 
 
-def reclaim_checkout(path, entry, owned, dry_run, relocated=lambda old, new: None):
+class ReclaimMemory:
+    """What earlier runs learned about recovery checkouts: whose turn it is, and what keeps one for good.
+
+    It can put a checkout later in line or keep it, and nothing else: no deletion relies on it. A file that
+    cannot be read is an empty memory. A dry run reads it and writes nothing.
+    """
+
+    def __init__(self, writes):
+        self.file, self.writes, self.items = PUBLISH_LOCK.with_name("reclaim-state.json"), writes, {}
+        try:
+            loaded = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            return
+        if isinstance(loaded, dict):
+            self.items = {key: item for key, item in loaded.items() if isinstance(item, dict)}
+
+    def item(self, path):
+        # The same checkout while it is staged for deletion.
+        return self.items.setdefault(f"{path.parent.name}/{path.name}", {})
+
+    def turn(self, path):
+        turn = self.item(path).get("turn")
+        return turn if type(turn) is int else 0
+
+    def take_turn(self, path):
+        """Send `path` to the back of the line, before it is looked at: a run stopped during it moves on too."""
+        previous = self.turn(path)
+        self.item(path)["turn"] = 1 + max((t for t in (i.get("turn") for i in self.items.values())
+                                           if type(t) is int), default=0)
+        self.save()
+        return previous
+
+    def give_back(self, path, turn):
+        self.item(path)["turn"] = turn
+        self.save()
+
+    def remember(self, path, tip, hold):
+        rel, signature = hold.witness
+        try:
+            folder = path.lstat().st_ino
+        except OSError:
+            return
+        self.item(path)["hold"] = {"reason": str(hold), "tip": tip, "folder": folder,
+                                   "entry": rel, "signature": signature}
+        self.save()
+
+    def require_no_remembered_hold(self, path, tip):
+        """Keep the checkout while it is the same one, at the same tip, and what kept it last time is untouched."""
+        record = self.item(path).get("hold")
+        try:
+            rel = record["entry"]
+            stands = (record["tip"] == tip and record["folder"] == path.lstat().st_ino
+                      and not linked_parent(path, rel)
+                      and entry_signature(os.lstat(os.path.join(path, rel))) == record["signature"])
+            reason = str(record["reason"])
+        except (OSError, TypeError, KeyError, ValueError, AttributeError):
+            return
+        if stands:
+            hold = Hold(reason)
+            hold.remembered = True
+            raise hold
+
+    def save(self):
+        if not self.writes:
+            return
+        bases = (ROOT / RETIRED_DIR, reclaim_staging())
+        kept = {key: item for key, item in self.items.items() if item and any((base / key).exists() for base in bases)}
+        temporary = self.file.with_name(f"{self.file.name}.{os.getpid()}")
+        try:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(kept))
+            os.replace(temporary, self.file)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+
+
+def reclaim_checkout(path, entry, owned, dry_run, relocated=lambda old, new: None, memory=None):
     """Delete one recovery checkout and return its size, or raise Hold and leave it rebuildable."""
     require_deletion_platform(None if dry_run else reclaim_staging())  # a dry run writes nothing, not even a probe
     if path.resolve() != path:
@@ -2662,13 +2824,16 @@ def reclaim_checkout(path, entry, owned, dry_run, relocated=lambda old, new: Non
             staging.rmdir()
         except OSError:
             pass  # a stopped run's temporary files or someone else's folder stay where they are
+    if memory:
+        memory.require_no_remembered_hold(path, tip)
     reclaim_hold(path, entry, owned)
+    require_no_lasting_hold(path)
     require_unused(path)
     signature = stat_signature(path)
     ignored, expected = rebuildable_contents(path)
     size = disk_bytes(path, bounded=True)
     if size is None:
-        raise Hold("the time budget ran out before it was measured")
+        raise OutOfTime("the time budget ran out before it was measured")
     if dry_run:
         return size
     ensure_archived(path, ignored, expected)
@@ -2703,7 +2868,8 @@ def clear_git_overrides():
 
 
 def reclaim_run(owned, repos, dry_run, verbose, freed_branches=None):
-    """Free recovery checkouts, oldest retirement first; returns True when one could not be handled.
+    """Free recovery checkouts, whichever has waited longest for a look first; returns True when one could not be
+    handled.
 
     `freed_branches` collects {clone: branches} of the checkouts that went, or in a dry run would."""
     global NOTES, PRUNE_DEADLINE
@@ -2744,19 +2910,29 @@ def reclaim_run(owned, repos, dry_run, verbose, freed_branches=None):
                 path = Path(entry["worktree"])
                 if path.parent.parent in (ROOT / RETIRED_DIR, reclaim_staging()):
                     registered[path] = (repo, entry)
-        pending = sorted(registered, key=lambda p: (p.parent.parent != reclaim_staging(), p.parent.stat().st_mtime
-                                                    if p.parent.is_dir() else 0, str(p)))
-        moved = {}
+        memory = ReclaimMemory(writes=not dry_run)
+        pending = sorted(registered, key=lambda p: (p.parent.parent != reclaim_staging(), memory.turn(p),
+                                                    p.parent.stat().st_mtime if p.parent.is_dir() else 0, str(p)))
+        moved, fresh = {}, True
         for path in pending:
             if over_budget():
                 late = True
                 break
             repo, entry = registered[path]
             NOTES = repo
+            turn, first = memory.take_turn(path), fresh
+            fresh = False
             try:
-                size = reclaim_checkout(path, entry, owned, dry_run, moved.__setitem__)
+                size = reclaim_checkout(path, entry, owned, dry_run, moved.__setitem__, memory)
             except Hold as hold:
                 reasons[path] = str(hold)
+                if hold.remembered:
+                    fresh = first  # it took none of the budget
+                    memory.give_back(path, turn)
+                elif isinstance(hold, OutOfTime) and not first:
+                    memory.give_back(path, turn)  # it had only what others left: next time it has the whole budget
+                elif hold.witness:
+                    memory.remember(moved.get(path, path), entry.get("HEAD", ""), hold)
                 continue
             except (SystemExit, OSError, subprocess.SubprocessError) as error:
                 print(f"keep retired {path.name}: {error}", file=sys.stderr)

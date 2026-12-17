@@ -4209,6 +4209,133 @@ atexit.register(lambda: print("measured", sorted(measured)))
         self.assertEqual(path.parent.stat().st_mtime_ns, retired_at)
         self.assertIn(str(path), self.registered())
 
+    # Reports what reclaim did inside one recovery checkout: folders listed, and files opened to lease or hash.
+    WATCH = """
+import atexit
+watched, seen = {!r}, {{"listed": 0, "opened": 0}}
+def watch(event, args):
+    if event not in ("os.scandir", "os.listdir", "open") or not isinstance(args[0], (str, bytes, os.PathLike)):
+        return
+    name = os.fsdecode(args[0])
+    if event != "open" and (name == watched or name.startswith(watched + os.sep)):
+        seen["listed"] += 1
+    elif event == "open" and name.startswith(watched + os.sep) and name != watched + "/.git":
+        seen["opened"] += 1
+sys.addaudithook(watch)
+atexit.register(lambda: print("listed", bool(seen["listed"]), "opened", bool(seen["opened"])))
+"""
+
+    # User request (2026-12-16, "high cpu for notes-task prune"): checkouts that can never be reclaimed were
+    # walked and hashed on every run.
+    @deletes
+    def test_reclaim_does_not_walk_a_permanently_held_checkout_again(self):
+        def bind(file):
+            # bound from its folder: the temporary path can exceed the AF_UNIX name limit
+            subprocess.run([sys.executable, "-c", "import socket; socket.socket(socket.AF_UNIX).bind('s')"],
+                           cwd=file.parent, check=True)
+
+        cases = {
+            "held-nested": ("contains a nested repository", "repo",
+                            lambda at: self.git(at.parent, "init", "--quiet", str(at)), shutil.rmtree),
+            "held-socket": ("has a socket", "s", bind, Path.unlink),
+            "held-pipe": ("has a FIFO", "p", os.mkfifo, Path.unlink),
+            "held-link": ("an ignored link points into the worktree root", "l",
+                          lambda at: at.symlink_to(self.wt_root.resolve() / "elsewhere"), Path.unlink),
+        }
+        state = Path(self.env["XDG_STATE_HOME"]) / "notes-task" / "reclaim-state.json"
+        for name, (reason, item, make, undo) in cases.items():
+            with self.subTest(name):
+                path = self.retire(name)
+                make(path / "tmp" / item)
+                watch = self.WATCH.format(str(path))
+                remembered = state.read_bytes() if state.exists() else None
+                preview = self.killed_reclaim(path, watch, "--dry-run", "--verbose").stdout
+                self.assertIn(f"keep retired {name}: {reason}", preview)
+                self.assertEqual(state.read_bytes() if state.exists() else None, remembered)
+                first = self.killed_reclaim(path, watch, "--verbose").stdout
+                self.assertIn(f"keep retired {name}: {reason}", first)
+                self.assertIn("listed True opened False", first)
+                again = self.killed_reclaim(path, watch, "--verbose").stdout
+                self.assertIn(f"keep retired {name}: {reason}", again)
+                self.assertIn("listed False opened False", again)
+                undo(path / "tmp" / item)
+                self.assertIn("reclaim 1 of 1", self.killed_reclaim(path, "", "--verbose").stdout)
+                self.assertFalse(path.exists())
+
+    @deletes
+    def test_a_lasting_hold_is_remembered_only_while_its_cause_is_unchanged(self):
+        path = self.retire("edited")
+        report = path / "edited.md"
+        before = report.stat()
+        (self.notes / ".git" / "info" / "attributes").write_text("edited.md filter=local\n")
+        self.git(self.notes, "config", "filter.local.clean", "grep -v '^LOCAL:'")
+        report.write_text("report\nLOCAL: only copy\n")
+        self.git(path, "add", "edited.md")
+        for _ in range(2):
+            self.assertIn("differs from HEAD byte for byte", self.tool("reclaim", "--verbose").stdout)
+        self.assertEqual(report.read_text(), "report\nLOCAL: only copy\n")
+        report.write_text("report\n")
+        os.utime(report, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.git(path, "add", "edited.md")
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+
+    @deletes
+    def test_an_unreadable_reclaim_memory_is_an_empty_one(self):
+        self.retire("forgetful")
+        state = Path(self.env["XDG_STATE_HOME"]) / "notes-task" / "reclaim-state.json"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        for damaged in ("", "[", "[1]", '{"x": 1}'):
+            state.write_text(damaged)
+            self.assertIn("would reclaim 1 of 1", self.tool("reclaim", "--dry-run").stdout)
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+
+    # The budget is spent as soon as the checkout named `slow` has been looked at, however fast the machine is.
+    SPEND_ON = """
+spent, unused = [], scope["require_unused"]
+def require_unused(path):
+    if path.name == {!r}:
+        spent.append(path)
+        raise scope["Hold"]("a process is using it")
+    unused(path)
+scope["require_unused"] = require_unused
+scope["over_budget"] = lambda: bool(spent)
+"""
+
+    @deletes
+    def test_a_held_checkout_does_not_starve_a_reclaimable_one(self):
+        slow = self.retire("slow")
+        ready = self.retire("ready")
+        os.utime(slow.parent, (1, 1))  # oldest first, when neither has had a turn
+        first = self.killed_reclaim(None, self.SPEND_ON.format("slow")).stdout
+        self.assertIn("reclaim 0 of 2", first)
+        self.assertIn("time budget reached", first)
+        self.assertTrue(ready.exists())
+        second = self.killed_reclaim(None, self.SPEND_ON.format("slow")).stdout
+        self.assertIn("reclaim ready (docs/ready", second)
+        self.assertFalse(ready.exists())
+        self.assertTrue(slow.exists())
+
+    @deletes
+    def test_a_checkout_that_got_only_the_end_of_the_budget_keeps_its_turn(self):
+        slow = self.retire("slow")
+        late = self.retire("late")
+        os.utime(slow.parent, (1, 1))
+        short = """
+ran_out = []
+def unused(path):
+    if path.name == "slow":
+        raise scope["Hold"]("a process is using it")
+def disk_bytes(path, bounded=False):
+    ran_out.append(path)
+scope["require_unused"], scope["disk_bytes"] = unused, disk_bytes
+scope["over_budget"] = lambda: bool(ran_out)
+"""
+        self.assertIn("the time budget ran out before it was measured",
+                      self.killed_reclaim(None, short, "--verbose").stdout)
+        self.assertIn("reclaim late (docs/late", self.killed_reclaim(None, self.SPEND_ON.format("slow")).stdout)
+        self.assertFalse(late.exists())
+        self.assertTrue(slow.exists())
+
     @deletes
     def test_reclaim_pins_commits_only_the_checkout_reflog_names(self):
         path = self.retire("reflog")
