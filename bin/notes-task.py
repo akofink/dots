@@ -72,8 +72,6 @@ Prune also retires orphans: unregistered directories under the worktree root
 every file is OS cruft or a blob reachable from origin/main. One item's failure
 is reported on stderr without stopping the pass.
 """
-from __future__ import annotations
-
 import argparse
 import collections
 from concurrent.futures import ThreadPoolExecutor
@@ -101,6 +99,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Optional
 
 HOME = Path.home()
 NOTES = Path(os.environ.get("NOTES_REPO", HOME / "dev/repos/notes")).resolve()
@@ -1319,7 +1318,7 @@ def leftovers(path, accepts):
 @dataclass(frozen=True)
 class RemovalCandidate:
     kind: str
-    path: Path | None = None
+    path: Optional[Path] = None  # not Path | None: macOS system python3 is 3.9
     branch: str = ""
     tip: str = ""
 
