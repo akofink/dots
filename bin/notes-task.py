@@ -755,6 +755,27 @@ def parked_work(task_id):
     return "" if published_tip(tip) else tip
 
 
+def drop_missing_retired(saved, entry):
+    """Drop the registration of a recovery checkout whose folder is gone, so open can add the worktree again.
+
+    What only its Git directory names is pinned first, the tip included, so a published branch is not reset.
+    """
+    staged = reclaim_staging() / saved.parent.name / saved.name
+    try:
+        if "locked" in entry:
+            raise Hold("it is locked")
+        if os.path.lexists(staged):
+            raise Hold(f"its files may still be at {staged}")
+        admin = registered_admin(saved)
+        require_quiet_admin(admin, entry["HEAD"])
+        pin_checkout_state(admin, saved.name, entry["HEAD"])
+        if os.path.lexists(saved):  # `git worktree remove` would delete a folder that came back
+            raise Hold("its folder reappeared; run open again")
+    except Hold as hold:
+        raise SystemExit(f"notes-task: {saved} is missing; preserving its Git registration: {hold}")
+    git("worktree", "remove", str(saved))
+
+
 def cmd_open(args):
     global NOTES
     branch, path = f"docs/{args.task_id}", ROOT / args.task_id
@@ -793,6 +814,9 @@ def cmd_open(args):
             require_no_mounts(saved.parent)
         except Hold as hold:
             raise SystemExit(f"notes-task: preserving {saved}: {hold}")
+        if not interrupted and not os.path.lexists(saved):
+            drop_missing_retired(saved, entry)
+            break
         if interrupted:
             if "locked" in entry:
                 raise SystemExit(f"notes-task: {saved} is locked; preserving it")

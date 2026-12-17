@@ -1666,11 +1666,13 @@ else:
     def test_no_destructive_checkout_or_ref_cleanup(self):
         import ast
         tree = ast.parse(TOOL.read_text())
-        # Reclaim drops the registration of the one checkout it emptied; its behavior tests cover what survives.
-        [finish] = [node for node in tree.body if getattr(node, "name", "") == "finish_reclaim"]
-        dropped = [node for node in finish.body if ast.unparse(node) == "git('worktree', 'remove', str(path))"]
-        self.assertEqual(len(dropped), 1)
-        finish.body.remove(dropped[0])
+        # Reclaim drops the registration of the one checkout it emptied, and open that of a retired checkout
+        # whose folder is already gone; their behavior tests cover what survives.
+        for function, name in (("finish_reclaim", "path"), ("drop_missing_retired", "saved")):
+            [owner] = [node for node in tree.body if getattr(node, "name", "") == function]
+            dropped = [node for node in owner.body if ast.unparse(node) == f"git('worktree', 'remove', str({name}))"]
+            self.assertEqual(len(dropped), 1)
+            owner.body.remove(dropped[0])
         # Refs go only through the helper that compares the tip and refuses a checked-out or symbolic ref.
         [helper] = [node for node in tree.body if getattr(node, "name", "") == "delete_ref"]
         self.assertIn("git('update-ref', '-d', ref, tip)", ast.unparse(helper))
@@ -3579,6 +3581,65 @@ scope["unlink_unchanged"] = late_merge
 """
         self.assertIn("operation in progress", self.killed_reclaim(path, late, "--verbose").stdout)
         self.assertIn(".reclaim", self.registered())
+
+    def retired_by_hand(self, name):
+        """An unpublished checkout moved into recovery, as retirement leaves one."""
+        path = self.open_and_commit(name)
+        saved = self.wt_root / ".notes-task-retired" / f"slot-{name}" / name
+        saved.parent.mkdir(parents=True)
+        self.git(self.notes, "worktree", "move", str(path), str(saved))
+        return saved.resolve()
+
+    def test_open_adds_a_worktree_when_the_retired_folder_is_missing(self):
+        saved = self.retired_by_hand("retired-gone")
+        tip = self.git(saved, "rev-parse", "HEAD")
+        shutil.rmtree(saved)
+        result = self.tool("open", "retired-gone")
+        opened = Path(result.stdout.strip())
+        self.assertEqual(opened, (self.wt_root / "retired-gone").resolve())
+        self.assertIn("(1 commit not on origin/main)", result.stderr)
+        self.assertEqual(self.git(opened, "branch", "--show-current"), "docs/retired-gone")
+        self.assertEqual(self.git(opened, "rev-parse", "HEAD"), tip)
+        self.assertEqual((opened / "retired-gone.md").read_text(), "report\n")
+        self.assertNotIn(".notes-task-retired", self.registered())
+
+    def test_open_keeps_the_tip_of_a_published_branch_whose_retired_folder_is_missing(self):
+        path = self.retire("retired-published-gone")
+        tip = self.git(path, "rev-parse", "HEAD")
+        shutil.rmtree(path)
+        self.git(self.notes, "commit", "--quiet", "--allow-empty", "-m", "later work")
+        self.git(self.notes, "push", "--quiet")
+        opened = Path(self.tool("open", "retired-published-gone", enable_prune=False).stdout.strip())
+        self.assertEqual(self.git(opened, "rev-parse", "HEAD"), tip)
+
+    def test_open_preserves_the_registration_of_a_missing_retired_folder_it_cannot_drop(self):
+        def staged_change(saved):
+            (saved / "staged.md").write_text("only in the index")
+            self.git(saved, "add", "staged.md")
+
+        def locked(saved):
+            self.git(self.notes, "worktree", "lock", str(saved))
+
+        def rebase_state(saved):
+            (Path(self.git(saved, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD").write_text(
+                self.git(saved, "rev-parse", "HEAD") + "\n")
+
+        def folder_in_staging(saved):
+            (self.wt_root / ".notes-task-retired" / ".reclaim" / saved.parent.name / saved.name).mkdir(parents=True)
+
+        for prepare, message in ((staged_change, "has uncommitted changes"), (locked, "it is locked"),
+                                 (rebase_state, "operation in progress"), (folder_in_staging, "may still be at")):
+            with self.subTest(prepare.__name__):
+                name = prepare.__name__.replace("_", "-")
+                saved = self.retired_by_hand(name)
+                prepare(saved)
+                saved.rename(self.root / f"away-{name}")
+                result = self.tool("open", name, ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertIn(f"worktree {saved}\n", self.registered())
+                self.assertFalse((self.wt_root / name).exists())
+                shutil.rmtree(saved.parent)
 
     def test_open_never_replaces_a_folder_that_arrived_while_it_made_one(self):
         path = self.retire("arrival-folder")
