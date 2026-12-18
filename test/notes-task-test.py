@@ -3996,7 +3996,8 @@ scope["rename_no_replace"] = tagged
     @deletes
     def test_reclaim_frees_a_checkout_holding_clean_fixture_repositories(self):
         path = self.retire("fixtures")
-        self.fixture_repository(path / "tmp" / "run1" / "demo-app")
+        marked = self.fixture_repository(path / "tmp" / "run1" / "demo-app")
+        (marked / ".git" / "vendor-ref-updated").touch()  # the empty marker some Git builds leave at each commit
         self.fixture_repository(path / "tmp" / "run2" / "demo-app", email="someone@example.invalid")
         self.assertIn("would reclaim 1 of 1", self.tool("reclaim", "--dry-run", "--verbose").stdout)
         self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
@@ -4013,8 +4014,8 @@ scope["rename_no_replace"] = tagged
         self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
         self.assertFalse(path.exists())
 
-    @deletes
-    def test_reclaim_keeps_a_nested_repository_that_may_hold_work(self):
+    def nested_work(self):
+        """Ways a repository under tmp/ may hold work: {name: what to do to a clean fixture repository}."""
         def someone(repo, *args):
             self.git(repo, "-c", "user.name=a", "-c", "user.email=a@person.dev", *args)
 
@@ -4064,7 +4065,7 @@ scope["rename_no_replace"] = tagged
             shutil.rmtree(repo / ".git")
             self.git(repo, "init", "--quiet")
 
-        cases = {
+        return {
             "untracked": lambda r: (r / "notes.txt").write_text("only copy"),
             "ignored-file": lambda r: ((r / ".git" / "info" / "exclude").write_text("*.local\n"),
                                        (r / "x.local").write_text("only copy")),
@@ -4081,9 +4082,13 @@ scope["rename_no_replace"] = tagged
             "worktree-config": lambda r: self.git(r, "config", "core.worktree", str(r)),
             "included-config": lambda r: self.git(r, "config", "include.path", "/nowhere"),
             "rebasing": lambda r: (r / ".git" / "rebase-merge").mkdir(),
+            "merging": lambda r: (r / ".git" / "MERGE_MODE").touch(),
+            "marker-with-content": lambda r: (r / ".git" / "vendor-ref-updated").write_text("only copy"),
             "inner-repository": lambda r: self.fixture_repository(r / "inner"),
         }
-        for name, spoil in cases.items():
+
+    def keeps_nested_work(self, part, parts=3):
+        for name, spoil in list(self.nested_work().items())[part::parts]:
             with self.subTest(name):
                 path = self.retire(name)
                 repo = self.fixture_repository(path / "tmp" / "box" / "repo")
@@ -4094,6 +4099,20 @@ scope["rename_no_replace"] = tagged
                 self.assertEqual(sorted(os.listdir(repo)), before)
                 shutil.rmtree(path / "tmp" / "box")
                 self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
+
+    # Three tests for one list: every case retires and judges a checkout of its own, which is slow where starting
+    # a process is, and test/run.py spreads a file's test methods, not their cases, over processes.
+    @deletes
+    def test_reclaim_keeps_a_nested_repository_that_may_hold_work_1_of_3(self):
+        self.keeps_nested_work(0)
+
+    @deletes
+    def test_reclaim_keeps_a_nested_repository_that_may_hold_work_2_of_3(self):
+        self.keeps_nested_work(1)
+
+    @deletes
+    def test_reclaim_keeps_a_nested_repository_that_may_hold_work_3_of_3(self):
+        self.keeps_nested_work(2)
 
     # Review: a real unpushed prototype committed as test@example.com was reclaimed.
     @deletes

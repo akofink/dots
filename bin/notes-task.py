@@ -2348,7 +2348,9 @@ def plain_git_directory(store):
     if os.path.islink(store) or not os.path.isdir(store):
         return False
     entries = set(os.listdir(store))
-    if entries - NESTED_GIT_ENTRIES or "index" not in entries:  # without one, nothing was ever committed here
+    if "index" not in entries:  # without one, nothing was ever committed here
+        return False
+    if any(not empty_marker(Path(store, name)) for name in entries - NESTED_GIT_ENTRIES):  # as in a checkout's own
         return False
     seen = 0
     for directory, dirs, files in os.walk(store, onerror=raise_walk_error):
@@ -3111,9 +3113,12 @@ def reclaim_checkout(path, entry, owned, dry_run, relocated=lambda old, new: Non
     if path.resolve() != path:
         raise Hold("unexpected layout")
     reclaim_owner_hold(path, entry, owned)  # before anything about a checkout someone holds is changed
-    require_no_mounts(path.parent)  # before anything is restored or removed through one
     tip = entry.get("HEAD", "")
-    if path.parent.parent == reclaim_staging():
+    staged = path.parent.parent == reclaim_staging()
+    if memory and not staged:
+        memory.require_no_remembered_hold(path, tip)  # before the look for mounts, which walks it on macOS
+    require_no_mounts(path.parent)  # before anything is restored or removed through one
+    if staged:
         # An interrupted run is never finished from what it recorded: the checkout is given back whole
         # and judged again from the start, like any other.
         if not path.is_dir():
@@ -3135,8 +3140,8 @@ def reclaim_checkout(path, entry, owned, dry_run, relocated=lambda old, new: Non
             staging.rmdir()
         except OSError:
             pass  # a stopped run's temporary files or someone else's folder stay where they are
-    if memory:
-        memory.require_no_remembered_hold(path, tip)
+        if memory:
+            memory.require_no_remembered_hold(path, tip)
     reclaim_hold(path, entry, owned)
     require_no_lasting_hold(path)
     require_unused(path)
