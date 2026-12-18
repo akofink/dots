@@ -23,7 +23,7 @@ EXCLUDED = {
     "pi-work-proxy-test.py": "needs an installed managed Pi launcher; run `make test-pi-proxy PI=/path`",
 }
 # Slow unittest files, split by test method into this many processes.
-SHARDS = {"notes-task-test.py": 12, "dots-sync-dirty-test.py": 4}
+SHARDS = {"notes-task-test.py": 36, "dots-sync-dirty-test.py": 4}
 SLOWEST_FIRST = ("notes-task", "dots-sync", "llm-skills", "dots-warmup", "tmuxinator-ai-cleanup")
 RUNNERS = {".sh": "bash", ".py": "python3", ".rb": "ruby"}
 # Needed by `make verify` itself: always fail without them.
