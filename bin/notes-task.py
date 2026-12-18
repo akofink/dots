@@ -2858,7 +2858,8 @@ def finish_reclaim(path, tip):
     require_no_mounts(path.parent)
     holding = path.parent / read_manifest(path, tip)["holding"]
     remove_empty_tree(holding)
-    if os.path.lexists(holding) or os.path.lexists(busy_probe(holding)) or \
+    remove_empty_tree(bundle_probes(holding))
+    if any(map(os.path.lexists, (holding, busy_probe(holding), bundle_probes(holding)))) or \
             path.is_dir() and any(file != os.path.join(path, ".git") for file in tree_files(path)):
         raise OSError("a file appeared or changed during deletion and is kept; `open` restores the rest")
     admin = registered_admin(path)
@@ -2882,13 +2883,32 @@ def busy_probe(holding):
     return holding.with_name(holding.name + ".probe")
 
 
+def bundle_probes(holding):
+    """Where that second name goes for a file macOS gives one only inside an app bundle: a folder beside the
+    holding folder, at the file's relative path, which is how `put_back` returns such a file."""
+    return holding.with_name(holding.name + ".probes")
+
+
+def bundle_probe(held, probe):
+    holding = probe.parent / held.relative_to(probe.parent).parts[0]
+    return bundle_probes(holding) / held.relative_to(holding)
+
+
 def discard_busy_probe(holding):
     """Drop a stopped run's second name for a file that still has its own; an only name stays."""
-    probe = busy_probe(holding)
-    if os.path.lexists(probe):
-        if probe.is_symlink() or not probe.is_file() or probe.lstat().st_nlink < 2:
-            raise Hold(f"a file set aside during deletion cannot be put back; it is in {probe}")
-        probe.unlink()
+    probe, probes = busy_probe(holding), bundle_probes(holding)
+    names = [probe] if os.path.lexists(probe) else []
+    if os.path.lexists(probes):
+        if probes.is_symlink() or not probes.is_dir():
+            raise Hold(f"a file set aside during deletion cannot be put back; it is in {probes}")
+        names += map(Path, list(tree_files(probes)))
+    for name in names:
+        if name.is_symlink() or not name.is_file() or name.lstat().st_nlink < 2:
+            raise Hold(f"a file set aside during deletion cannot be put back; it is in {name}")
+        name.unlink()
+    remove_empty_tree(probes)
+    if os.path.lexists(probes):
+        raise Hold(f"a file set aside during deletion cannot be put back; it is in {probes}")
 
 
 def require_closed(held, probe):
@@ -2898,7 +2918,21 @@ def require_closed(held, probe):
     nothing else has. A write through an open that ended before this lands before the comparison
     that follows, and nothing can write after it.
     """
-    os.link(held, probe, follow_symlinks=False)
+    try:
+        os.link(held, probe, follow_symlinks=False)
+    except OSError as error:
+        if error.errno != errno.EPERM:
+            raise
+        # macOS refuses some files of an app bundle (`X.app/Contents/PkgInfo`, those under `*.lproj` and
+        # `_CodeSignature`, as in a browser a test downloaded) any other name than their own inside a bundle.
+        probe = bundle_probe(held, probe)
+        probe.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            os.link(held, probe, follow_symlinks=False)
+        except OSError as error:
+            if error.errno != errno.EPERM:
+                raise
+            raise Hold("macOS refuses a file a second name, so nothing shows that it is closed")
     try:
         unlink_unless_busy(probe)
     except OSError as error:
@@ -2950,8 +2984,10 @@ def unlink_unchanged(file, signature, held, probe):
             else:
                 held.unlink()
         except BaseException:
-            if os.path.lexists(probe) and os.path.lexists(held) and os.path.samestat(probe.lstat(), held.lstat()):
-                probe.unlink()  # stopped between the two steps of the proof
+            for second in (probe, bundle_probe(held, probe)):
+                if os.path.lexists(second) and os.path.lexists(held) \
+                        and os.path.samestat(second.lstat(), held.lstat()):
+                    second.unlink()  # stopped between the two steps of the proof
             if os.path.lexists(held):
                 put_back(held, file)
             raise
@@ -2972,6 +3008,7 @@ def delete_checkout(path, verified, tip):
                 unlink_unchanged(file, signature, holding / rel, busy_probe(holding))
     finally:
         remove_empty_tree(holding)
+        remove_empty_tree(bundle_probes(holding))
     finish_reclaim(path, tip)
 
 

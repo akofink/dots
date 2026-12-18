@@ -3172,6 +3172,102 @@ scope["require_closed"] = opened_after
         self.assertIn("a process opened a file during deletion", result.stdout + result.stderr)
         self.assertEqual((self.staged("opened-late") / "opened-late.md").read_text(), self.SAVED)
 
+    # A browser that a test downloads is a macOS app bundle. macOS gives a few of a bundle's files (PkgInfo, those
+    # under *.lproj and _CodeSignature) no second name outside a bundle, and proving a file closed takes one:
+    # every reclaim failed on such a checkout, and looked at it first again, until the browser was deleted by hand.
+    BUNDLE = "tmp/browsers/Browser.app/Contents"
+    BUNDLE_FILES = ("PkgInfo", "Resources/en.lproj/InfoPlist.strings", "_CodeSignature/CodeResources", "Info.plist")
+
+    def retire_with_bundle(self, name):
+        path = self.retire(name)
+        for rel in self.BUNDLE_FILES:
+            file = path / self.BUNDLE / rel
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("report\n")
+        return path
+
+    def left_set_aside(self):
+        return list((self.wt_root / ".notes-task-retired").rglob(".removing-*"))
+
+    @darwin_only
+    def test_macos_reclaim_frees_a_checkout_that_holds_an_app_bundle(self):
+        self.retire_with_bundle("bundled")
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+        self.assertEqual(list((self.wt_root / ".notes-task-retired").glob("*/*")), [])
+        self.assertNotIn(".notes-task-retired", self.registered())
+        for rel in self.BUNDLE_FILES:
+            [copy] = (self.notes / "tmp" / "bundled").glob(f"*/{self.BUNDLE}/{rel}")
+            self.assertEqual(copy.read_text(), "report\n")
+
+    @darwin_only
+    def test_macos_reclaim_keeps_a_bundle_file_a_process_holds_and_what_it_saves_later(self):
+        self.lsof_shows_only_reclaim()
+        path, rel = self.retire_with_bundle("bundle-held"), f"{self.BUNDLE}/PkgInfo"
+        holder = subprocess.Popen([sys.executable, "-c", self.SAVER, str(path / rel), "open", "save"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline(), "ready\n")
+            result = self.tool("reclaim", "--verbose", ok=False)
+        finally:
+            holder.communicate()
+        self.assertIn("a process has a file open", result.stdout + result.stderr)
+        self.assertEqual((self.staged("bundle-held") / rel).read_text(), self.SAVED)
+        self.assertEqual(self.left_set_aside(), [])
+        self.settle("bundle-held")
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+        archived = (self.notes / "tmp" / "bundle-held").glob(f"*/{rel}")
+        self.assertIn(self.SAVED, [copy.read_text() for copy in archived])
+
+    DIE_PROVING_A_BUNDLE_FILE_CLOSED = """
+unlink = scope["unlink_unless_busy"]
+def die_proving(file):
+    if any(part.endswith(".probes") for part in pathlib.Path(file).parts):
+        os._exit(9)
+    unlink(file)
+scope["unlink_unless_busy"] = die_proving
+"""
+
+    @darwin_only
+    def test_a_reclaim_stopped_while_proving_a_bundle_file_closed_is_recoverable(self):
+        for command in ("reclaim", "open"):
+            with self.subTest(command):
+                name = f"bundle-cut-{command}"
+                path = self.retire_with_bundle(name)
+                self.assertEqual(self.killed_reclaim(path, self.DIE_PROVING_A_BUNDLE_FILE_CLOSED).returncode, 9)
+                [probes] = self.staged(name).parent.glob(".removing-*.probes")
+                [second] = [file for file in probes.rglob("*") if not file.is_dir()]
+                self.assertEqual(second.stat().st_nlink, 2)
+                rel = second.relative_to(probes)
+                if command == "reclaim":
+                    path = self.settle(name)
+                else:
+                    path = Path(self.tool("open", name).stdout.strip())
+                    self.assertEqual(self.git(path, "status", "--porcelain"), "")
+                self.assertEqual((path / rel).read_text(), "report\n")
+                self.assertEqual((path / rel).stat().st_nlink, 1)
+                self.assertEqual(self.left_set_aside(), [])
+                if command == "reclaim":
+                    self.assertIn(f"reclaim {name} (docs/{name}", self.tool("reclaim").stdout)
+
+    REFUSE_EVERY_SECOND_NAME = """
+import errno
+link = os.link
+def refused(source, target, **kwargs):
+    if any(part.endswith((".probe", ".probes")) for part in pathlib.Path(target).parts):
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(source))
+    return link(source, target, **kwargs)
+os.link = refused
+"""
+
+    @darwin_only
+    def test_macos_reclaim_keeps_a_checkout_whose_file_gets_no_second_name(self):
+        path = self.retire("unprovable")
+        result = self.killed_reclaim(path, self.REFUSE_EVERY_SECOND_NAME, "--verbose")
+        self.assertIn("macOS refuses a file a second name", result.stdout + result.stderr)
+        self.assertEqual(self.left_set_aside(), [])
+        self.settle("unprovable")
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+
     def killed_reclaim(self, path, patch_body, *flags, command="reclaim", launcher=()):
         """Run the real reclaim in a process that `patch_body` kills or disturbs partway."""
         driver = f"""
@@ -3190,14 +3286,16 @@ sys.exit(scope["main"]())
         return path.resolve()
 
     # Calls `after` with each file a deletion removes: by Path.unlink on Linux, by unlink_unless_busy on macOS.
-    # The names macOS unlinks only to prove a file closed (.busy-probe-*, .removing-*.probe) are not deletions.
+    # The names macOS unlinks only to prove a file closed (.busy-probe-*, .removing-*.probe, and those under
+    # .removing-*.probes) are not deletions.
     AFTER_UNLINK = """
 def after_unlink(after):
     def wrap(unlink):
         def unlinked(file, *args, **kwargs):
             unlink(file, *args, **kwargs)
             file = pathlib.Path(file)
-            if not file.name.startswith((".busy-probe-", ".removing-")):
+            if not file.name.startswith((".busy-probe-", ".removing-")) \\
+                    and not any(part.endswith(".probes") for part in file.parts):
                 after(file)
         return unlinked
     pathlib.Path.unlink = wrap(pathlib.Path.unlink)
