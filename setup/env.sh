@@ -205,12 +205,13 @@ fi
 if ! command -v rg >/dev/null 2>&1; then
   if [[ "$PLATFORM" == "Linux" ]] && command -v yum >/dev/null 2>&1; then
     ripgrep_version=14.1.1
+    # Releases publish different libcs per arch: x86_64 is musl (static), aarch64 is gnu.
     case "$(uname -m)" in
       aarch64)
         ripgrep_target=aarch64-unknown-linux-gnu
         ;;
       x86_64)
-        ripgrep_target=x86_64-unknown-linux-gnu
+        ripgrep_target=x86_64-unknown-linux-musl
         ;;
       *)
         fatal "ripgrep is not packaged and no release is available for $(uname -m)"
