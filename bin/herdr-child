@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Locate the Herdr terminal of an akagent task, without touching the window.
+
+usage: herdr-child <task-id>
+
+Only reads: `akagent task inspect`, `hc get`, `hc machine ls` and `herdr-app ls`. It never
+focuses, opens, sends to or reads the screen of a terminal. The recorded terminal address is
+trusted only when its `created_ms` still matches, because hc addresses get reused. Without a
+usable window the hc result is still reported.
+
+Exit status: 0 when at least one execution has a verified live terminal, else 1.
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+
+
+def run_json(*argv):
+    # herdr-app must not inherit this terminal's identity as its parent.
+    env = {key: value for key, value in os.environ.items() if key != "HC_TERMINAL_ID"}
+    try:
+        done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, timeout=20, env=env)
+        return json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def panes(listing):
+    """Exact terminal address -> where the window shows it. Remote addresses keep `machine/`."""
+    found = {}
+    for space in listing.get("spaces", []):
+        for tab in space.get("tabs", []):
+            for item in tab.get("terminals", []):
+                if item.get("terminal") and item.get("pane"):
+                    found[item["terminal"]] = (space.get("name"), tab.get("name"), item["pane"])
+    return found
+
+
+def locate(execution, this_host, listing):
+    """(verified, message) for one execution record."""
+    bound = execution.get("hc") or {}
+    terminal, born, host = bound.get("terminal"), bound.get("created_ms"), execution.get("host")
+    if not terminal:
+        return False, "no hc terminal recorded"
+    prefix = ""
+    if host and host != this_host:
+        machines = (run_json("hc", "machine", "ls") or {}).get("machines", [])
+        names = [m["name"] for m in machines if m.get("host") == host]
+        if len(names) != 1:
+            return False, f"{terminal} is on {host}, which hc here cannot reach; run this there"
+        prefix = names[0] + "/"
+    address = prefix + terminal.rsplit("/", 1)[-1]
+    live = run_json("hc", "get", "--json", address)
+    if live is None:
+        return False, f"{address} unknown: it has ended and been removed, or hc cannot reach it"
+    if born is None:
+        return False, f"{address} unverified: the record has no created_ms"
+    if live.get("created_ms") != born:
+        return False, f"{address} stale: the address now belongs to another terminal"
+    state = live.get("state")
+    status = (live.get("status") or {}).get("state") or "no status"
+    head = f"{address} \"{live.get('name') or live.get('title') or ''}\" {state}, {status}"
+    if state != "live":
+        return False, head
+    if listing is None:
+        return True, f"{head}\n  window unavailable; to look: hc attach {address}"
+    shown = panes(listing)
+    current, parent, seen = address, live.get("parent"), set()
+    while current not in shown and parent and parent not in seen:
+        seen.add(parent)
+        current = prefix + parent.rsplit("/", 1)[-1]
+        parent = (run_json("hc", "get", "--json", current) or {}).get("parent")
+    if current not in shown:
+        return True, f"{head}\n  no pane in this window; to look: hc attach {address}"
+    space, tab, pane = shown[current]
+    where = f"space {space}, tab {tab}, pane {pane}"
+    if current == address:
+        return True, f"{head}\n  shown in {where}"
+    return True, f"{head}\n  hidden helper under {current}: {where} (open its row in the sidebar)"
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0].startswith("-"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    record = run_json("akagent", "task", "inspect", argv[0], "--format", "json")
+    if not record or "task" not in record:
+        print(f"herdr-child: no single akagent task matches {argv[0]}", file=sys.stderr)
+        return 1
+    executions = [e for e in record.get("executions", []) if e.get("hc")]
+    active = [e for e in executions if e.get("status") == "active"]
+    chosen = active or executions[-1:]
+    print(f"{record['task']['id']} ({record['task'].get('status')})")
+    if not chosen:
+        print("  no execution has a recorded hc terminal")
+        return 1
+    listing = run_json("herdr-app", "ls")
+    this_host = socket.gethostname().split(".")[0]
+    verified = False
+    for execution in chosen:
+        ok, message = locate(execution, this_host, listing)
+        verified = verified or ok
+        print(f"{execution['id']}: {message}")
+    return 0 if verified else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
