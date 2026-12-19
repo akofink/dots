@@ -3,7 +3,8 @@
 
 Each job gets a scratch HOME and TMPDIR and only a few inherited variables, so caller settings,
 Git hook variables and live sync state cannot reach a test, on a laptop or in CI. New test files
-are picked up by name. TEST_JOBS overrides the worker count.
+are picked up by name. TEST_JOBS overrides the worker count, which is three on a work machine and
+otherwise follows the CPU count.
 """
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
@@ -141,6 +142,17 @@ def run(base, search_path, number, name, command):
     return name, status, time.monotonic() - started, log.read_text(errors="replace")
 
 
+def worker_count(environ=None, cpus=None):
+    """How many tests run at once: TEST_JOBS when set; three on a work machine, where starting a process is
+    slow and more workers pushed tests past TIMEOUT; otherwise one per CPU, between 4 and 16."""
+    environ = os.environ if environ is None else environ
+    if environ.get("TEST_JOBS"):
+        return int(environ["TEST_JOBS"])
+    if environ.get("MACHINE_CLASS") == "work":
+        return 3
+    return max(4, min(16, (os.cpu_count() if cpus is None else cpus) or 4))
+
+
 def main():
     started = time.monotonic()
     os.umask(0o022)  # as on CI; some tools refuse group-writable state
@@ -152,7 +164,7 @@ def main():
         not_run = not_run_tests()
         search_path = tool_path(base)
         queue = list(jobs(not_run))
-        workers = int(os.environ.get("TEST_JOBS") or max(4, min(16, os.cpu_count() or 4)))
+        workers = worker_count()
         with ThreadPoolExecutor(workers) as pool:
             results = pool.map(lambda item: run(base, search_path, item[0], *item[1]), enumerate(queue))
             for name, status, seconds, output in results:

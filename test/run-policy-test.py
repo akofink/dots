@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""test/run.py's missing-tool policy: CI fails closed, elsewhere only the affected tests are left out."""
+"""test/run.py's policies: CI fails closed on a missing tool, elsewhere only the affected tests are left out;
+and how many tests run at once."""
 import importlib.util
 from pathlib import Path
 import unittest
@@ -32,6 +33,26 @@ class PolicyTest(unittest.TestCase):
 
     def test_every_listed_test_exists(self):
         self.assertEqual([name for name in run.NEEDS if not (run.TEST / name).is_file()], [])
+
+
+class WorkerCountTest(unittest.TestCase):
+    def test_a_work_machine_runs_three_at_once_however_many_cpus_it_has(self):
+        for cpus in (2, 12, 64):
+            with self.subTest(cpus=cpus):
+                self.assertEqual(run.worker_count({"MACHINE_CLASS": "work"}, cpus=cpus), 3)
+
+    def test_other_machines_follow_the_cpu_count_between_4_and_16(self):
+        for environ in ({}, {"MACHINE_CLASS": "personal"}, {"MACHINE_CLASS": ""}, {"MACHINE_CLASS": "agent"}):
+            for cpus, expected in ((1, 4), (8, 8), (64, 16), (0, 4)):
+                with self.subTest(environ=environ, cpus=cpus):
+                    self.assertEqual(run.worker_count(environ, cpus=cpus), expected)
+
+    def test_test_jobs_overrides_either_default(self):
+        self.assertEqual(run.worker_count({"TEST_JOBS": "7", "MACHINE_CLASS": "work"}, cpus=12), 7)
+        self.assertEqual(run.worker_count({"TEST_JOBS": "2"}, cpus=12), 2)
+
+    def test_an_empty_test_jobs_is_ignored(self):
+        self.assertEqual(run.worker_count({"TEST_JOBS": "", "MACHINE_CLASS": "work"}, cpus=12), 3)
 
 
 if __name__ == "__main__":

@@ -609,6 +609,10 @@ missing; elsewhere each test needing it is reported as `NOT RUN`, with a final c
 commit. A missing `shellcheck` always fails. The Pi work proxy test needs a managed Pi launcher and runs only
 through `make test-pi-proxy PI=/path`.
 
+Tests run several at once: three on a work machine (`MACHINE_CLASS=work`), where starting a process is slow
+and more workers push tests past their time limit, and otherwise one per CPU, between 4 and 16.
+`TEST_JOBS=<n>` overrides either.
+
 Shell tests support the stock macOS Bash 3.2. Use `[[ condition ]] || assertion_failed 'reason'`
 (or an explicit `if` with a failure branch), including for arithmetic assertions. Bash 3.2 can
 continue after a failed bare `[[ ... ]]` or `(( ... ))` despite `set -e`. Source `test/assert.sh`
