@@ -37,8 +37,20 @@ fi
 
 mkdir -p "$DEV_REPOS"
 
+# Work machines sign in their own way, and gh there holds the work account.
+if [[ "${MACHINE_CLASS:-personal}" != "work" ]]; then
+  # shellcheck source=setup/gh.sh
+  source "$DOTS_REPO/setup/gh.sh"
+  dots_install_gh
+fi
+
 if is_truthy "${SETUP_NOTES_REPO:-1}" && [[ ! -d "$NOTES_REPO" ]]
 then
+  if [[ "${MACHINE_CLASS:-personal}" != "work" && "$NOTES_REPO_URL" == https://github.com/* ]]; then
+    # Git asks gh only once the global config names it as the credential helper.
+    eval_template "$DOTS_REPO/templates/.gitconfig" "$HOME/.gitconfig"
+    dots_github_login
+  fi
   git clone "$NOTES_REPO_URL" "$NOTES_REPO"
 fi
 

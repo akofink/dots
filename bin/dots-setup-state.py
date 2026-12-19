@@ -26,6 +26,7 @@ def paths_for(module: str, dots: Path, notes: Path) -> list[tuple[str, Path]]:
         "setup.sh",
         "setup/util.sh",
         "setup/repos.sh",
+        "setup/gh.sh",
         "setup/env.sh",
         "bin/dots-setup-state.py",
         *DEPENDENCIES.get(module, ()),

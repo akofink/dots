@@ -387,6 +387,11 @@ akagent task inspect my-task
 clones it from `NOTES_REPO_URL` (`https://github.com/akofink/notes.git` by default)
 when `NOTES_REPO` is missing:
 
+On machines other than work ones, `setup/repos.sh` first installs `gh` when it is missing (from the
+package manager, or a pinned release into `~/.local/bin` on Linux where it is not packaged). Before
+cloning notes from GitHub, it runs `gh auth login` if `gh` is not signed in; without a terminal it
+prints that command instead.
+
 - `~/.agents/AGENTS.md`
 - `~/.claude/CLAUDE.md`
 - `~/.claude/agents/test-writer.md` when the notes repo has the target file

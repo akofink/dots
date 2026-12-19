@@ -29,12 +29,17 @@ for name in rg python3 shellcheck; do
   stub "$name" 'exit 0'
 done
 stub uname 'echo Linux'
+# Signed out, so bootstrap has to ask for a login before it can clone notes.
+# shellcheck disable=SC2016 # expanded by the stub
+stub gh 'echo "$*" >> "$HOME/gh-calls"; [ "$2" != status ]'
 stub envsubst 'cat >/dev/null; echo "# rendered"'
 stub curl 'echo "unexpected curl $*" >&2; exit 1'
 stub git "if [ \"\$1\" = clone ]; then
   case \"\$2\" in
     https://github.com/akofink/dots.git) exec '$real_git' clone -q '$tmp/dots.git' \"\$3\" ;;
-    https://github.com/akofink/notes.git) exec '$real_git' clone -q '$tmp/notes.git' \"\$3\" ;;
+    https://github.com/akofink/notes.git)
+      [ ! -f \"\$HOME/.gitconfig\" ] || : > \"\$HOME/config-before-notes\"
+      exec '$real_git' clone -q '$tmp/notes.git' \"\$3\" ;;
     *) echo \"unexpected clone \$*\" >&2; exit 1 ;;
   esac
 fi
@@ -103,9 +108,15 @@ bootstrapped() {
 for mode in file pipe; do
   bootstrap "$mode" "$tmp/$mode-personal" HAS_JAMF=0
   bootstrapped "$mode bootstrap" "$tmp/$mode-personal" personal
+  [[ -f "$tmp/$mode-personal/config-before-notes" ]] ||
+    assertion_failed "$mode bootstrap cloned notes before naming gh as a credential helper: $output"
+  # With a terminal it logs in; without one it says how to.
+  [[ "$(<"$tmp/$mode-personal/gh-calls")" == *'auth login'* || "$output" == *'run: gh auth login'* ]] ||
+    assertion_failed "$mode bootstrap never asked for a GitHub login: $output"
 
   bootstrap "$mode" "$tmp/$mode-jamf" HAS_JAMF=1
   bootstrapped "$mode bootstrap on a Jamf host" "$tmp/$mode-jamf" work
+  [[ ! -e "$tmp/$mode-jamf/gh-calls" ]] || assertion_failed "$mode bootstrap on a Jamf host called gh: $output"
 
   # A second run finds the clone already there.
   bootstrap "$mode" "$tmp/$mode-personal" HAS_JAMF=0
