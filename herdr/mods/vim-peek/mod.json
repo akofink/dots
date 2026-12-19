@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Vim peek",
+  "link_handlers": [{ "kind": "file", "pattern": "." }]
+}
