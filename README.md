@@ -390,7 +390,13 @@ when `NOTES_REPO` is missing:
 On machines other than work ones, `setup/repos.sh` first installs `gh` when it is missing (from the
 package manager, or a pinned release into `~/.local/bin` on Linux where it is not packaged). Before
 cloning notes from GitHub, it runs `gh auth login` if `gh` is not signed in; without a terminal it
-prints that command instead.
+prints that command instead. With no browser, open <https://github.com/login/device> on any device
+and enter the code shown.
+
+On those machines `setup/env.sh` also asks for the `sudo` password before installing anything and
+keeps it valid while setup runs, so the GitHub login is the only later prompt from setup's own steps.
+On macOS it asks only when Homebrew is missing, and the login follows the Homebrew install, which
+`gh` comes from.
 
 - `~/.agents/AGENTS.md`
 - `~/.claude/CLAUDE.md`
@@ -509,7 +515,7 @@ runtime. If the template mixes both kinds, supply the explicit variable list.
 Scripts that must run only once per shell session use exported `*_SETUP_COMPLETE` guards.
 Use `eval "$(make clean)"` to clear those guards while iterating in the same shell.
 
-`bootstrap.sh` is generated from `setup/env.sh`, `setup/util.sh`, `setup/git.sh`, and `setup/repos.sh` by
+`bootstrap.sh` is generated from `setup/home-guard.sh`, `setup/sudo.sh`, `setup/env.sh`, `setup/util.sh`, `setup/git.sh`, and `setup/repos.sh` by
 `create_bootstrap.sh`.
 Do not edit it directly.
 The pre-commit hook regenerates and stages it when a staged `setup/*.sh` change affects the generated bootstrap.

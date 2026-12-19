@@ -57,6 +57,7 @@ dots_github_login() {
   # A piped bootstrap.sh has the script on stdin, so prompt on the terminal itself.
   if (: </dev/tty) 2>/dev/null; then
     echo "🍄 Log in to GitHub to clone the private notes repository..."
+    echo "If no browser opens, open https://github.com/login/device on any device and enter the code shown."
     "${login[@]}" </dev/tty || warn "GitHub login did not finish; run: ${login[*]}"
   else
     warn "No terminal for the GitHub login; run: ${login[*]}"

@@ -69,7 +69,7 @@ refused 'fixture setup.sh --changed' bash "$fixture/setup.sh" --changed
 for path in "$fixture"/setup/*.sh; do
   module=${path##*/}
   case "$module" in
-    clean.sh | gh.sh | gpg.sh | home-guard.sh | npm-clis.sh) continue ;; # print, or only define functions
+    clean.sh | gh.sh | gpg.sh | home-guard.sh | npm-clis.sh | sudo.sh) continue ;; # print, or only define functions
     ghostty.sh) [[ $(uname -s) == Darwin ]] || continue ;; # returns first thing elsewhere
   esac
   refused "fixture setup/$module" bash "$path"

@@ -106,6 +106,17 @@ export SUDO
 
 PLATFORM="$(uname)"
 export PLATFORM # Linux | Darwin
+
+# bootstrap.sh embeds sudo.sh ahead of this file.
+if ! declare -F dots_prime_sudo >/dev/null; then
+  # shellcheck source=setup/sudo.sh
+  source "$env_script_dir/sudo.sh"
+fi
+# On macOS only installing Homebrew needs it.
+if [[ "$PLATFORM" != "Darwin" || ! -f /opt/homebrew/bin/brew ]]; then
+  dots_prime_sudo
+fi
+
 if [[ "$PLATFORM" == "Darwin" ]]
 then
   PKG_MGR=(brew)
@@ -123,7 +134,12 @@ then
     PKG_LIST+=("$ENVSUBST_PKG")
   fi
   if [ ! -f /opt/homebrew/bin/brew ]; then
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    # With sudo already in hand, the installer need not stop for RETURN.
+    brew_noninteractive=''
+    if [[ "$MACHINE_CLASS" != "work" ]] && sudo -n true </dev/null 2>/dev/null; then
+      brew_noninteractive=1
+    fi
+    NONINTERACTIVE="${NONINTERACTIVE:-$brew_noninteractive}" /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
   fi
   eval "$(/opt/homebrew/bin/brew shellenv)"
 elif [[ "$PLATFORM" == "Linux" ]]

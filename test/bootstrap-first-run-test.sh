@@ -21,17 +21,20 @@ stub() {
 }
 # The installers read stdin, as a password prompt or a package manager can. Piped, that is the
 # pipe bash is reading the script from.
-for name in sudo yum apt apt-get apk brew; do
+for name in yum apt apt-get apk brew; do
   # shellcheck disable=SC2016 # expanded by the stub
   stub "$name" 'cat >/dev/null; : > "$HOME/stdin-read"'
 done
+# sudo's own credential calls read no stdin; a command run through it does.
+# shellcheck disable=SC2016 # expanded by the stub
+stub sudo 'echo "sudo $*" >> "$HOME/calls"; case "$1" in -*) exit 0 ;; esac; cat >/dev/null; : > "$HOME/stdin-read"'
 for name in rg python3 shellcheck; do
   stub "$name" 'exit 0'
 done
 stub uname 'echo Linux'
 # Signed out, so bootstrap has to ask for a login before it can clone notes.
 # shellcheck disable=SC2016 # expanded by the stub
-stub gh 'echo "$*" >> "$HOME/gh-calls"; [ "$2" != status ]'
+stub gh 'echo "$*" >> "$HOME/gh-calls"; echo "gh $*" >> "$HOME/calls"; [ "$2" != status ]'
 stub envsubst 'cat >/dev/null; echo "# rendered"'
 stub curl 'echo "unexpected curl $*" >&2; exit 1'
 stub git "if [ \"\$1\" = clone ]; then
@@ -117,6 +120,11 @@ for mode in file pipe; do
   bootstrap "$mode" "$tmp/$mode-jamf" HAS_JAMF=1
   bootstrapped "$mode bootstrap on a Jamf host" "$tmp/$mode-jamf" work
   [[ ! -e "$tmp/$mode-jamf/gh-calls" ]] || assertion_failed "$mode bootstrap on a Jamf host called gh: $output"
+
+  [[ "$(head -n 1 "$tmp/$mode-personal/calls")" == 'sudo -n true' ]] ||
+    assertion_failed "$mode bootstrap did not settle sudo first: $(<"$tmp/$mode-personal/calls")"
+  ! grep -Eq '^sudo -' "$tmp/$mode-jamf/calls" ||
+    assertion_failed "$mode bootstrap on a Jamf host primed sudo: $(<"$tmp/$mode-jamf/calls")"
 
   # A second run finds the clone already there.
   bootstrap "$mode" "$tmp/$mode-personal" HAS_JAMF=0

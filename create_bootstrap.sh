@@ -8,6 +8,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # the script from stdin, and a child that reads stdin would otherwise eat the rest of it.
 printf '#!/usr/bin/env bash\n{\n' > "$ROOT_DIR/bootstrap.sh"
 cat "$ROOT_DIR/setup/home-guard.sh" >> "$ROOT_DIR/bootstrap.sh"
+cat "$ROOT_DIR/setup/sudo.sh" >> "$ROOT_DIR/bootstrap.sh"
 cat "$ROOT_DIR/setup/env.sh" >> "$ROOT_DIR/bootstrap.sh"
 cat "$ROOT_DIR/setup/util.sh" >> "$ROOT_DIR/bootstrap.sh"
 
