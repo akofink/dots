@@ -3064,7 +3064,7 @@ def move_within_recovery(path, destination):
 
 
 # Raised when reclaim learns to free what it used to keep, so holds remembered before that are judged again.
-RECLAIM_RULES = 2
+RECLAIM_RULES = 3
 
 
 class ReclaimMemory:
