@@ -54,7 +54,17 @@ install_symlink "$DOTS_REPO/bin/dots-warmup-report.sh" "$HOME/.local/bin/dots-wa
 eval_template "$DOTS_REPO/templates/.zshrc" "$HOME/.zshrc" '$GIT_EMAIL'
 
 desired_shell=$(command -v zsh)
-current_shell=$(dscl . -read "/Users/$USER" UserShell 2>/dev/null | awk '{print $2}')
+if [[ "$PLATFORM" == "Darwin" ]]; then
+  current_shell=$(dscl . -read "/Users/$USER" UserShell 2>/dev/null | awk '{print $2}')
+else
+  current_shell=$(getent passwd "$USER" 2>/dev/null | cut -d: -f7)
+  # Only if the passwd lookup gives nothing: $SHELL can lag behind a chsh until the next login.
+  current_shell=${current_shell:-${SHELL:-}}
+  # /bin/zsh and /usr/bin/zsh are one file on merged-/usr systems.
+  if [[ "$current_shell" -ef "$desired_shell" ]]; then
+    current_shell=$desired_shell
+  fi
+fi
 if [[ "$current_shell" != "$desired_shell" ]]; then
   "${SUDO[@]}" chsh -s "$desired_shell" "$USER"
 fi
