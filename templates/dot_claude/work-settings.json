@@ -29,6 +29,7 @@
       "allowLocalBinding": true
     }
   },
+  "disableSkillShellExecution": true,
   "attribution": {
     "commit": "",
     "pr": "",

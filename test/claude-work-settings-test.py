@@ -37,6 +37,7 @@ class ClaudeWorkSettingsTest(unittest.TestCase):
             self.assertEqual(data["sandbox"]["filesystem"]["allowWrite"],
                              ["~/other", *fragment["filesystem"]["allowWrite"]])
             self.assertIs(data["sandbox"]["network"]["allowLocalBinding"], True)
+            self.assertIs(data["disableSkillShellExecution"], True)
             self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
 
     def test_remove_drops_only_managed_entries(self):
