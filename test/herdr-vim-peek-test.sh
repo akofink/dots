@@ -21,12 +21,17 @@ printf '{"type":"module","main":"index.js"}\n' > "$tmp/run/node_modules/herdr/pa
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
 import { spawnSync } from "node:child_process";
 export const calls = { exec: [], hc: [], overlays: [] };
+export const live = {};
 export async function exec(command, args, options) {
   calls.exec.push({ command, args, options });
   const done = spawnSync(command, args, { encoding: "utf8" });
   return { code: done.status, stdout: done.stdout, stderr: done.stderr };
 }
 export async function hc(args) {
+  if (args[0] === "get") {
+    const found = live[args[1]];
+    return found ? { code: 0, stdout: JSON.stringify(found), stderr: "" } : { code: 3, stdout: "", stderr: "" };
+  }
   calls.hc.push(args);
   return { code: 0, stdout: '{"address":"t9"}', stderr: "" };
 }
@@ -38,8 +43,8 @@ JS
 cat > "$tmp/run/test.js" <<'JS'
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { calls } from "herdr";
-import { candidates, dirname, vimArgv } from "./path.js";
+import { calls, live } from "herdr";
+import { candidates, dirname, peekName, vimArgv } from "./path.js";
 import { handleLink } from "./link.js";
 
 const file = (path, extra) => ({ kind: "file", raw: path, path, ...extra });
@@ -68,6 +73,11 @@ assert.equal(dirname("/a/b c/d"), "/a/b c");
 assert.deepEqual(vimArgv({ path: "/a", line: null, column: null }), ["vim", "--", "/a"]);
 assert.deepEqual(vimArgv({ path: "/a", line: 4, column: null }), ["vim", "+call cursor(4,1)", "+normal! zz", "--", "/a"]);
 
+for (const path of ["/a/README.md", "/a/$(x) y", `/a/${"long".repeat(20)}.rs`, "/a/---"]) {
+  assert.match(peekName(path), /^[a-z0-9_-]{1,32}$/, path);
+}
+assert.notEqual(peekName("/a/x.js"), peekName("/b/x.js"));
+
 const dir = process.argv[2];
 const name = `${dir}/src dir/$(touch nope) 'q'.txt`;
 writeFileSync(name, "x\n");
@@ -82,9 +92,17 @@ assert.equal(calls.overlays.length, 0);
 assert.equal(await handleLink({ link: remote("$(touch nope) 'q'.txt:2:1"), source }), "handled");
 const run = calls.hc[0];
 assert.equal(run[run.indexOf("--cwd") + 1], `${dir}/src dir`);
-assert.ok(run.includes("--rm") && !run.includes("--on"));
+assert.ok(run.includes("--rm") && run.includes("--outlive-parent") && !run.includes("--on"));
+assert.equal(run[run.indexOf("--parent") + 1], "t1");
 assert.deepEqual(run.slice(run.indexOf("--") + 1), ["vim", "+call cursor(2,1)", "+normal! zz", "--", name]);
 assert.deepEqual(calls.overlays[0].layout.children[1].content, { terminal: "t9" });
+assert.ok(!calls.overlays[0].modal, "a click outside hides it");
+
+// A second click shows the running vim instead of starting another.
+live[peekName(name)] = { address: "t7", state: "live", argv: ["vim", "--", name] };
+assert.equal(await handleLink({ link: remote("$(touch nope) 'q'.txt"), source }), "handled");
+assert.equal(calls.hc.length, 1);
+assert.deepEqual(calls.overlays.at(-1).layout.children[1].content, { terminal: "t7" });
 
 process.env.HOME = dir;
 writeFileSync(`${dir}/h.txt`, "x\n");

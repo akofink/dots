@@ -17,9 +17,12 @@ No separate focus layout: `Ctrl+Shift+B` in the stock `main` layout already hide
 ## vim-peek: open clicked files in vim
 
 `mods/vim-peek` is a link mod: Ctrl-click (Cmd-click on macOS) a file in a terminal and it opens in
-vim, at the clicked line and column, on the machine that has the file, in a modal dialog with the
-keyboard. `:q` closes the dialog and removes its terminal; **✕ end vim** kills vim, leaving unsaved
-text only in its swap file. URLs, images, documents such as PDFs, and missing files
+vim, at the clicked line and column, on the machine that has the file, in a dialog with the keyboard.
+Click outside to hide it: vim keeps running as a child of the terminal that showed the link, and
+clicking the same file again, or its row in that agent's helper list, brings it back (the cursor
+stays where you left it). `:q` closes the dialog and removes the terminal; **✕ end vim** kills vim, leaving unsaved
+text only in its swap file.
+While vim is open, that agent's `hc wait --children all` waits for it too, until the wait times out. URLs, images, documents such as PDFs, and missing files
 keep the usual behavior.
 The dialog cannot be dragged: a floating window could, but cannot be given the keyboard when it
 opens (Herdr 0.1.21).
@@ -42,5 +45,5 @@ Revert: `herdr/install-vim-peek.sh remove`, then `herdr-app do layout.switch '{"
 delete `layouts/personal.json` in the app home. Deleting `vim-peek` from `link_handlers` alone turns
 it off.
 
-If the dialog goes away while vim is still running (the app quits, say), vim keeps
-running unseen with its unsaved text: `hc ls` lists it, `hc attach <address>` returns to it.
+A vim hidden from a plain shell (no helper list) is also in `hc ls`, named `peek-<file>-…`;
+`hc attach <name>` opens it.

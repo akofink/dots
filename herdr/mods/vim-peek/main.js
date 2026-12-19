@@ -1,5 +1,5 @@
-// The title bar of a vim-peek dialog. :q in vim closes it; the button is the way out when
-// vim cannot be quit, and ends vim like closing a pane would.
+// The title bar of a vim-peek dialog. :q in vim closes it; the button is for a vim that
+// cannot be quit, and ends it like closing a pane would.
 // Props: { terminal, title }.
 
 import { View, div } from "gpui-kit";
@@ -20,7 +20,7 @@ export default class VimPeekBar extends View {
       .border_color(t.border)
       .text_size(12)
       .child(div().flex_1().truncate().font_semibold().text_color(t.foreground).child(title ?? "vim"))
-      .child(div().flex_none().text_color(t.dim).child(":q closes"))
+      .child(div().flex_none().text_color(t.dim).child("click outside to hide · :q closes"))
       .child(
         div()
           .id("end")

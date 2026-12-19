@@ -49,6 +49,14 @@ export function candidates(link, cwd) {
   return found;
 }
 
+/** A terminal name for the vim on a file, so a second click finds it. 1-32 of a-z 0-9 - _. */
+export function peekName(path) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < path.length; i++) hash = Math.imul(hash ^ path.charCodeAt(i), 0x01000193);
+  const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase().replace(/[^a-z0-9_]+/g, "-");
+  return `peek-${base.replace(/^-+|-+$/g, "").slice(0, 18)}-${(hash >>> 0).toString(36)}`;
+}
+
 export function dirname(path) {
   return path.slice(0, path.lastIndexOf("/")) || "/";
 }
