@@ -587,6 +587,12 @@ sync_llm_skill_links() {
   phase_end ok
 }
 
+# On a work machine gh must not answer for GitHub: take out a credential section it added, before the
+# Git work that would fail on it. This writes the global Git config, so only with HOME allowed.
+if [[ "$home_allowed" == 1 && -f "$dots_repo/bin/git-credential-route.sh" ]]; then
+  bash "$dots_repo/bin/git-credential-route.sh" || :
+fi
+
 dots_head_before=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
 notes_head_before=$(git -C "$notes_repo" rev-parse HEAD 2>/dev/null || :)
 sync_status=0

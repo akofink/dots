@@ -174,6 +174,23 @@ grep -Fq 'Verify before delivery.' "$tmpdir/home/.config/dots/agents/global-pers
 [[ ! -e "$notes_only_state/dots-sync/warmup.log" ]] ||
   assertion_failed 'the guidance marker run started warmup'
 
+# On a work machine a sync takes gh out of Git's GitHub credential helpers before its Git work; a notes-only
+# sync too, since a publication is where a fetch would fail on it.
+cp "$repo_root/bin/git-credential-route.sh" "$dots_repo/bin/"
+route_home="$tmpdir/route-home"
+mkdir -p "$route_home"
+printf '[credential]\n\thelper = store\n[credential "https://github.com"]\n\thelper = \n\thelper = !gh auth git-credential\n' \
+  > "$route_home/.gitconfig"
+route_output=$(DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/route-state" HOME="$route_home" MACHINE_CLASS=work \
+  DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1 >/dev/null) ||
+  assertion_failed "the work-machine sync failed: $route_output"
+[[ "$route_output" == *'github.com through the general credential helper again'* ]] ||
+  assertion_failed "the sync did not say that it took gh out of the Git credential helpers: $route_output"
+[[ "$(HOME="$route_home" git config --global --get-all credential.helper)" == store ]] ||
+  assertion_failed 'the sync changed the general credential helper'
+[[ -z "$(HOME="$route_home" git config --global --get-all credential.https://github.com.helper || :)" ]] ||
+  assertion_failed 'the sync left gh as a Git credential helper for GitHub on a work machine'
+
 # Explicit preservation skips only pruning, regardless of flag order or notes-only lane.
 mkdir -p "$dots_repo/bin"
 cat > "$dots_repo/bin/notes-task.py" <<'EOF'
@@ -632,6 +649,7 @@ mkdir -p "$guard_dots/bin" "$guard_dots/setup"
 cp "$script" "$guard_dots/bin/dots-sync.sh"
 printf '#!/usr/bin/env bash\nprintf "warmup %%s\\n" "$1" >> "%s"\n' "$guard_ran" > "$guard_dots/bin/dots-warmup.sh"
 printf '#!/usr/bin/env bash\nprintf "links\\n" >> "%s"\n' "$guard_ran" > "$guard_dots/setup/llm.sh"
+printf '#!/usr/bin/env bash\nprintf "credential route\\n" >> "%s"\n' "$guard_ran" > "$guard_dots/bin/git-credential-route.sh"
 chmod +x "$guard_dots/bin/dots-warmup.sh" "$guard_dots/setup/llm.sh"
 git -C "$guard_dots" add bin setup
 git -C "$guard_dots" commit -qm 'fixture entry points'
@@ -670,12 +688,12 @@ for override in "DOTS_REPO=$guard_dots" "NOTES_REPO=$guard_notes" \
     "$script" --warmup-child 2>/dev/null || assertion_failed "the warmup child failed with $override"
   [[ ! -e "$guard_ran" ]] || assertion_failed "the warmup child ran against the real HOME with $override"
 done
-# The same home with the canonical clones syncs as before: links, then warmup.
+# The same home with the canonical clones syncs as before: the credential route, links, then warmup.
 guard_push
 guard_output=$(guard_sync) || assertion_failed 'the canonical sync failed'
 [[ "$guard_output" == *'warmup: started'* && "$guard_output" == *'  links,ok,'* ]] ||
   assertion_failed 'the canonical sync did not run links and start warmup'
-wait_for '[[ $(cat "$guard_ran" 2>/dev/null) == $'\''links\nwarmup setup\nwarmup update'\'' ]]'
+wait_for '[[ $(cat "$guard_ran" 2>/dev/null) == $'\''credential route\nlinks\nwarmup setup\nwarmup update'\'' ]]'
 wait_for '[[ ! -e "$tmpdir/guard-state/dots-sync/warmup-lock" && ! -e "$tmpdir/guard-state/dots-sync/lock" ]]'
 
 # Missing repositories are intentionally harmless for a portable shell setup.

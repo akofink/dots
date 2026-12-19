@@ -521,6 +521,9 @@ _default_github_credential_config=$'[credential "https://github.com"]\n  usernam
 if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
   _default_git_email="akofink@atlassian.com"
   _default_github_user="akofink-atlassian"
+  # No GitHub section: gh is signed in to the work account there, which cannot reach the dots and notes
+  # repositories, so Git keeps the general helper. `gh auth login` adds the section back;
+  # bin/git-credential-route.sh, run by every syncdots, takes it out again.
   _default_github_credential_config=""
 fi
 export GIT_EMAIL="${GIT_EMAIL:-"${_default_git_email}"}"
