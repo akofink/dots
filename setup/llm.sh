@@ -858,7 +858,7 @@ sync_claude_agent_inbox() {
   if [[ -f "$settings" ]]; then
     tmp=$(mktemp "${settings}.XXXXXX") || fatal "Failed to create Claude settings temp file"
     jq --argjson on "$enabled" --argjson gen "${generated:-null}" '
-      def ours: (.command // "") | test("/agent-inbox-mcp hook( |$)");
+      def ours: (.command // "") | test("/agent-inbox-mcp.? hook([ ;]|$)");
       .hooks = ((.hooks // {})
         | with_entries(.value |= (map(.hooks |= map(select(ours | not))) | map(select((.hooks | length) > 0))))
         | with_entries(select(.value | length > 0)))
