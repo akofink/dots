@@ -393,6 +393,10 @@ cloning notes from GitHub, it runs `gh auth login` if `gh` is not signed in; wit
 prints that command instead. With no browser, open <https://github.com/login/device> on any device
 and enter the code shown.
 
+The `.gitconfig` setup renders on those machines has Git ask `gh` alone for `github.com`: an empty
+`helper =` clears the general credential helper for that host. An existing machine gets it when setup
+renders the file again; `syncdots` does not.
+
 On those machines `setup/env.sh` also asks for the `sudo` password before installing anything and
 keeps it valid while setup runs, so the GitHub login is the only later prompt from setup's own steps.
 On macOS it asks only when Homebrew is missing, and the login follows the Homebrew install, which

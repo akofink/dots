@@ -36,6 +36,7 @@ NEEDS = {
     "codex-rules-test.sh": ("codex", "jq", "node"),
     "dots-sync-dirty-test.py": ("ssh-keygen",),
     "dots-sync-test.sh": ("rg",),
+    "git-credential-config-test.sh": ("envsubst",),
     "llm-skills-test.sh": ("envsubst", "jq", "rg"),
     "runbook-skills-test.sh": ("envsubst", "jq"),
     "machine-class-test.sh": ("zsh",),
