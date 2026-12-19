@@ -728,6 +728,11 @@ sync_codex_work_rules() {
   fi
 }
 
+retire_codex_default_rules() {
+  bash "$DOTS_REPO/bin/codex-retire-rules.sh" "$HOME/.codex/rules/default.rules" ||
+    warn "Could not retire blanket Codex allow rules"
+}
+
 # Non-rovo LLM CLIs that should surface the rovo-managed twg skills on work
 # machines. Rovo/RovoDev are omitted because they load the twg bundle natively.
 twg_skill_dests=(
@@ -1081,6 +1086,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       install_symlink "$agents_template" "$HOME/.codex/AGENTS.md"
       install_symlink "$agents_template" "$HOME/.pi/agent/AGENTS.md"
       sync_codex_work_rules
+      retire_codex_default_rules
       if [[ -f "$notes_repo/agents/claude/test-writer.md" ]]; then
         install_symlink "$notes_repo/agents/claude/test-writer.md" "$HOME/.claude/agents/test-writer.md"
       fi
@@ -1150,6 +1156,7 @@ mkdir -p \
   "$HOME/.pi/agent"
 
 sync_codex_work_rules
+retire_codex_default_rules
 
 render_codex_config
 sync_codex_agent_inbox

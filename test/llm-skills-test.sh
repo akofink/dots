@@ -53,6 +53,10 @@ assert_retired_rules() {
   test "$(jq '[.permissions.allow[] | select(test("send-keys|^Bash\\(tmux"))] | length' "$settings")" = 0
 }
 
+# A host-local blanket allow that setup must retire.
+mkdir -p "$home/.codex/rules"
+printf 'prefix_rule(pattern=["%s"], decision="allow")\n' command ps > "$home/.codex/rules/default.rules"
+
 obsolete_skill_roots=(
   .agents/skills
   .claude/skills
@@ -99,6 +103,7 @@ run_verify() {
 }
 
 run_setup
+test "$(cat "$home/.codex/rules/default.rules")" = 'prefix_rule(pattern=["ps"], decision="allow")'
 run_verify
 # An earlier setup's ~/dev/CLAUDE.md pointer is removed on the next run.
 ln -s "$home/dev/AGENTS.md" "$home/dev/CLAUDE.md"

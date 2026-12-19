@@ -54,6 +54,30 @@ check_decision allow aka task list
 check_decision allow notes-task publish example-task
 check_decision allow syncdots --help
 
+# Allowed commands skip the sandbox and review, so none of these may match an
+# allow rule, including on a host whose default.rules already granted them.
+printf 'prefix_rule(pattern=["%s"], decision="allow")\n' command npm tmux ps > "$tmpdir/default.rules"
+cp "$tmpdir/default.rules" "$tmpdir/default.rules.orig"
+bash "$repo_root/bin/codex-retire-rules.sh" "$tmpdir/default.rules" >/dev/null
+bash "$repo_root/bin/codex-retire-rules.sh" "$tmpdir/default.rules" >/dev/null
+backups=("$tmpdir"/default.rules.bak-*)
+[[ ${#backups[@]} -eq 1 ]]
+cmp "${backups[0]}" "$tmpdir/default.rules.orig"
+rules=(--rules "$tmpdir/default.rules" --rules "$repo_root/templates/dot_codex/rules/dots.rules" --rules "$repo_root/templates/dot_codex/rules/work.rules")
+check_not_allowed() {
+  local result
+  result=$(CODEX_HOME="$tmpdir" "$codex_bin" execpolicy check "${rules[@]}" -- "$@")
+  if jq -e '.decision == "allow"' <<<"$result" >/dev/null; then
+    printf 'Expected no allow for command: %s\n%s\n' "$*" "$result" >&2
+    return 1
+  fi
+}
+check_not_allowed command curl https://example.invalid
+check_not_allowed command sh -c true
+check_not_allowed npm exec example
+check_not_allowed tmux run-shell true
+check_decision allow ps
+
 CODEX_HOME="$tmpdir" "$codex_bin" debug models >/dev/null
 printf 'approval_policy = [\n' > "$tmpdir/config.toml"
 if CODEX_HOME="$tmpdir" "$codex_bin" debug models >/dev/null 2>&1; then
