@@ -375,6 +375,22 @@ else:
         self.tool("open", "contract")
         self.assertEqual((self.root / "registered").read_text(), registered)
 
+    def test_registration_records_where_the_branch_left_main_as_its_base(self):
+        self.tasks.write_text(json.dumps({"tasks": [{"id": "base", "resources": []}]}))
+        path = Path(self.tool("open", "base").stdout.strip())
+        head = lambda: subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+        opened = head()
+        self.assertIn(f"--base {opened} ", (self.root / "registered").read_text())
+        # A branch with its own commits, registered on a later open, keeps the fork point rather than its tip.
+        subprocess.run(["git", "-C", str(path), "commit", "-q", "--allow-empty", "-m", "work"], env=self.env, check=True)
+        tip = head()
+        subprocess.run(["git", "-C", str(self.notes), "worktree", "remove", str(path)], env=self.env, check=True)
+        (self.root / "registered").unlink()
+        self.tool("open", "base")
+        self.assertEqual(head(), tip)
+        self.assertNotEqual(tip, opened)
+        self.assertIn(f"--base {opened} ", (self.root / "registered").read_text())
+
     def test_open_initializes_agent_clone_from_operator_remote(self):
         shutil.rmtree(self.notes)
         path = Path(self.tool("open", "bootstrap").stdout.strip())

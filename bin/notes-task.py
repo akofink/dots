@@ -701,8 +701,10 @@ def register(task_id, branch, path):
         return
     if any(r.get("worktree_path") == str(path) for r in detail.get("resources") or []):
         return
+    # Where the branch left main, so a resumed branch's own commits still count. An existing resource keeps its base.
+    base = git("merge-base", "HEAD", "origin/main", cwd=path, check=False)
     subprocess.run([AKAGENT, "task", "resource", "create", task_id, "--repository", "notes",
-                    "--branch", branch, "--worktree", str(path),
+                    "--branch", branch, "--worktree", str(path), *(["--base", base] if base else []),
                     "--metadata", "delivery_contract=local_publication"], capture_output=True, text=True)
 
 
