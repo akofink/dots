@@ -11,6 +11,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -81,6 +82,13 @@ def tool_path(base):
     bin_dir = base / "bin"
     bin_dir.mkdir()
     for name, target in tools.items():
+        if name == "git":
+            # A relocatable Git (Apple's) finds its templates and helpers from the path it was
+            # started by, so a symlink here would leave new repositories without hooks/ and info/.
+            wrapper = bin_dir / name
+            wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n')
+            wrapper.chmod(0o755)
+            continue
         (bin_dir / name).symlink_to(target)
     return os.pathsep.join([str(bin_dir), *outside])
 
