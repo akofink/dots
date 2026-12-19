@@ -100,9 +100,12 @@ run_verify() {
 
 run_setup
 run_verify
+# An earlier setup's ~/dev/CLAUDE.md pointer is removed on the next run.
+ln -s "$home/dev/AGENTS.md" "$home/dev/CLAUDE.md"
 printf '\nUpdated global guidance.\n' >> "$notes_repo/agents/global-personal.md"
 printf '\n## d-new123\n\n- scope: personal\n- text: Restart at a natural pause.\n' >> "$notes_repo/agents/directions.md"
 run_setup
+test ! -L "$home/dev/CLAUDE.md"
 grep -Fq 'Updated global guidance.' "$home/.agents/AGENTS.md"
 grep -Fq 'Restart at a natural pause.' "$home/.agents/AGENTS.md"
 for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agent/AGENTS.md; do
@@ -129,7 +132,11 @@ for skill_root in "${obsolete_skill_roots[@]}"; do
 done
 
 test "$(readlink "$home/dev/AGENTS.md")" = "$notes_repo/agents/guidance/dev-root-personal.md"
-test "$(readlink "$home/dev/CLAUDE.md")" = "$home/dev/AGENTS.md"
+test ! -e "$home/dev/CLAUDE.md" && test ! -L "$home/dev/CLAUDE.md"
+printf 'hand-written\n' > "$home/dev/CLAUDE.md"
+run_setup
+test "$(cat "$home/dev/CLAUDE.md")" = hand-written
+rm "$home/dev/CLAUDE.md"
 test "$(jq -r .autoMemoryEnabled "$home/.claude/settings.json")" = false
 test "$(jq -r .permissions.defaultMode "$home/.claude/settings.json")" = auto
 test "$(jq -r .theme "$home/.claude/settings.json")" = light
@@ -213,7 +220,7 @@ jq -e '.sandbox.excludedCommands | index("tmux *")' "$home/.claude/settings.json
 jq -e '(.sandbox.excludedCommands | index("liaison-relay *")) == null' "$home/.claude/settings.json" >/dev/null
 jq -e '.sandbox.filesystem.allowWrite | index("~/dev")' "$home/.claude/settings.json" >/dev/null
 test "$(readlink "$home/dev/AGENTS.md")" = "$notes_repo/agents/guidance/dev-root-work.md"
-test "$(readlink "$home/dev/CLAUDE.md")" = "$home/dev/AGENTS.md"
+test ! -e "$home/dev/CLAUDE.md" && test ! -L "$home/dev/CLAUDE.md"
 test "$(readlink "$home/dev/AGENTS.bbc-core.md")" = "$notes_repo/agents/guidance/bitbucket-core.md"
 test "$(readlink "$home/dev/AGENTS.dss.md")" = "$notes_repo/agents/guidance/dss.md"
 test "$(readlink "$home/.pi/agent/skills/work-identity")" = "$notes_repo/agents/skills/work-identity"

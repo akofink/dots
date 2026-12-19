@@ -501,6 +501,7 @@ unlink_notes_symlinks() {
   for instruction in "$HOME/.agents/AGENTS.md" "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$HOME/.pi/agent/AGENTS.md"; do
     remove_symlink_if_points_to "$instruction" "$HOME/.config/dots/agents"
   done
+  remove_symlink_if_points_to "$HOME/dev/CLAUDE.md" "$HOME/dev/AGENTS.md"
   remove_symlink_if_points_to "$HOME/dev/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/dev/AGENTS.bbc-core.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/dev/AGENTS.dss.md" "$notes_repo"
@@ -672,9 +673,11 @@ link_development_guidance() {
   if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
     dev_agents_template="$notes_repo/agents/guidance/dev-root-work.md"
   fi
+  # No ~/dev/CLAUDE.md: an ancestor CLAUDE.md stops Claude Code loading every
+  # repository AGENTS.md below ~/dev. Remove the pointer earlier setups made.
+  remove_symlink_if_points_to "$HOME/dev/CLAUDE.md" "$HOME/dev/AGENTS.md"
   if [[ -f "$dev_agents_template" ]]; then
     install_symlink "$dev_agents_template" "$HOME/dev/AGENTS.md"
-    install_symlink "$HOME/dev/AGENTS.md" "$HOME/dev/CLAUDE.md"
   fi
 
   if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
