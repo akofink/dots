@@ -33,5 +33,11 @@
     "commit": "",
     "pr": "",
     "sessionUrl": false
-  }
+  },
+  "claudeMdExcludes": [
+    "**/dev/repos/**/tmp/**",
+    "**/dev/worktrees/**/tmp/**",
+    "**/dev/workspaces/**/tmp/**",
+    "**/dev/sandbox/**/tmp/**"
+  ]
 }
