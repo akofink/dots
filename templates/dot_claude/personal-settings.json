@@ -82,6 +82,7 @@
   "agentPushNotifEnabled": true,
   "skipDangerousModePermissionPrompt": true,
   "enableWorkflows": true,
+  "disableSkillShellExecution": true,
   "attribution": {
     "commit": "",
     "pr": "",
