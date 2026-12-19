@@ -128,7 +128,7 @@ then
   # shellcheck disable=SC2034
   TMUX_BUILD_DEPS=(autoconf automake bison gcc jemalloc libevent ncurses pkgconf utf8proc)
   # shellcheck disable=SC2034
-  RUBY_BUILD_DEPS=()
+  RUBY_BUILD_DEPS=(libyaml)
   PKG_LIST=(make ripgrep)
   if [[ -n "$ENVSUBST_PKG" ]]; then
     PKG_LIST+=("$ENVSUBST_PKG")
