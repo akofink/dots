@@ -1,0 +1,9 @@
+{
+  "layouts": {
+    "main": {
+      "sidebar_button": "rail",
+      "space_marks": "letter",
+      "helpers": "folded"
+    }
+  }
+}
