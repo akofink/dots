@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # GitHub CLI, which signs Git in for the private notes clone. Only defines functions;
-# setup/repos.sh calls them, and not on work machines.
+# setup/repos.sh calls them.
 
 dots_install_gh() {
   if [[ -x "$HOME/.local/bin/gh" ]]; then

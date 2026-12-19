@@ -19,16 +19,13 @@ command -v git &>/dev/null || "${PKG_INSTALL[@]}" git
 
 _default_git_email="ajkofink@gmail.com"
 _default_github_user="akofink"
-# The empty helper resets the list, so gh alone answers for github.com, not the general helper first.
-_default_github_credential_config=$'[credential "https://github.com"]\n  username = akofink\n  helper =\n  helper = !gh auth git-credential'
 if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
   _default_git_email="akofink@atlassian.com"
+  # The work account is a collaborator on the dots and notes repositories.
   _default_github_user="akofink-atlassian"
-  # No GitHub section: gh is signed in to the work account there, which cannot reach the dots and notes
-  # repositories, so Git keeps the general helper. `gh auth login` adds the section back;
-  # bin/git-credential-route.sh, run by every syncdots, takes it out again.
-  _default_github_credential_config=""
 fi
+# The empty helper resets the list, so gh alone answers for github.com, not the general helper first.
+_default_github_credential_config="[credential \"https://github.com\"]"$'\n'"  username = ${_default_github_user}"$'\n  helper =\n  helper = !gh auth git-credential'
 export GIT_EMAIL="${GIT_EMAIL:-"${_default_git_email}"}"
 
 export GIT_SIGNINGKEY="${GIT_SIGNINGKEY:-"2C911B0A!"}"

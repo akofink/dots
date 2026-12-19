@@ -119,7 +119,11 @@ for mode in file pipe; do
 
   bootstrap "$mode" "$tmp/$mode-jamf" HAS_JAMF=1
   bootstrapped "$mode bootstrap on a Jamf host" "$tmp/$mode-jamf" work
-  [[ ! -e "$tmp/$mode-jamf/gh-calls" ]] || assertion_failed "$mode bootstrap on a Jamf host called gh: $output"
+  # A work machine signs Git in through gh too: its account can reach the notes repository.
+  [[ -f "$tmp/$mode-jamf/config-before-notes" ]] ||
+    assertion_failed "$mode bootstrap on a Jamf host cloned notes before naming gh as a credential helper: $output"
+  [[ "$(<"$tmp/$mode-jamf/gh-calls")" == *'auth login'* || "$output" == *'run: gh auth login'* ]] ||
+    assertion_failed "$mode bootstrap on a Jamf host never asked for a GitHub login: $output"
 
   [[ "$(head -n 1 "$tmp/$mode-personal/calls")" == 'sudo -n true' ]] ||
     assertion_failed "$mode bootstrap did not settle sudo first: $(<"$tmp/$mode-personal/calls")"

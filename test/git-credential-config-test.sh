@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The rendered .gitconfig: outside work machines gh alone answers for github.com; on work machines the
-# general helper does.
+# The rendered .gitconfig: gh alone answers for github.com on every machine class, under that class's
+# GitHub account.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -40,8 +40,12 @@ asked() {
   cat "$home/asked"
 }
 
-for class in personal agent; do
+for class in personal agent work; do
   render "$class"
+  expected_user=akofink
+  [[ "$class" != work ]] || expected_user=akofink-atlassian
+  [[ "$(HOME="$home" git config --global --get credential.https://github.com.username)" == "$expected_user" ]] ||
+    assertion_failed "$class: expected the GitHub username $expected_user"
   helpers=$(HOME="$home" git config --global --get-all credential.https://github.com.helper)
   [[ "$helpers" == $'\n!gh auth git-credential' ]] ||
     assertion_failed "$class: expected an empty helper then gh for github.com, got: $helpers"
@@ -49,9 +53,4 @@ for class in personal agent; do
   [[ "$(asked example.invalid)" == general ]] || assertion_failed "$class: another host lost the general helper"
 done
 
-render work
-[[ -z "$(HOME="$home" git config --global --get-regexp '^credential\.https://' || :)" ]] ||
-  assertion_failed "a work machine got a per-host credential section: $(<"$home/.gitconfig")"
-[[ "$(asked github.com)" == general ]] || assertion_failed 'a work machine does not use the general helper for github.com'
-
-printf 'the rendered Git config asks gh alone for github.com outside work machines\n'
+printf 'the rendered Git config asks gh alone for github.com on every machine class\n'
