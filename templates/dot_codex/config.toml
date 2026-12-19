@@ -5,6 +5,12 @@ approval_policy = "on-request"
 approvals_reviewer = "auto_review"
 sandbox_mode = "workspace-write"
 
+[features]
+# Hand-started Codex must not reuse a shared app-server daemon whose hooks carry another terminal's HC_TERMINAL_ID.
+daemon_auto_start = false
+# List skill descriptions so routing does not depend on skill names alone.
+omit_skill_descriptions = false
+
 [projects."$DOTS_REPO"]
 trust_level = "trusted"
 
