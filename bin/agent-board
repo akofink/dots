@@ -398,6 +398,31 @@ def run_answer(ident):
     return 1
 
 
+def on_wsl():
+    return 'microsoft' in os.uname().release.lower()
+
+
+def opener_command(page):
+    """The command that shows a local page in the desktop's browser."""
+    if sys.platform == 'darwin':
+        return ['open', str(page)]
+    if on_wsl():
+        # xdg-open in WSL looks only for Linux browsers; hand the page to Windows instead.
+        windows_page = subprocess.run(['wslpath', '-w', str(page)], check=True, capture_output=True, text=True).stdout.strip()
+        cmd = subprocess.run(['wslpath', r'C:\Windows\System32\cmd.exe'], check=True, capture_output=True, text=True).stdout.strip()
+        return [cmd, '/d', '/c', 'start', '', windows_page]
+    return ['xdg-open', str(page)]
+
+
+def opener_cwd():
+    """cmd.exe warns and falls back to C:\\Windows when started in a Linux folder, so start it on a Windows drive."""
+    if sys.platform != 'darwin' and on_wsl():
+        drive = subprocess.run(['wslpath', 'C:\\'], check=True, capture_output=True, text=True).stdout.strip()
+        if os.path.isdir(drive):
+            return drive
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--medium', choices=('terminal', 'both', 'html'), default='terminal')
@@ -432,8 +457,7 @@ def main():
                 with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                     stream.write(html_board(sections, asks))
                 if args.open_page and not opened:
-                    opener = 'open' if sys.platform == 'darwin' else 'xdg-open'
-                    subprocess.run([opener, str(output)], check=True)
+                    subprocess.run(opener_command(output), check=True, cwd=opener_cwd())
                     opened = True
                 print(f'HTML board: {output}', file=sys.stderr if args.medium == 'both' else sys.stdout)
             if args.medium != 'html':

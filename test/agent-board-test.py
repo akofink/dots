@@ -363,6 +363,22 @@ class AgentBoardTest(unittest.TestCase):
             counts.append(len(visited))
         self.assertEqual(counts[1] - counts[0], 279)
 
+    def test_open_uses_windows_on_wsl(self):
+        # xdg-open in WSL finds no Linux browser, so the page goes to Windows' default handler.
+        board = runpy.run_path(str(ROOT / 'bin/agent-board'))
+        paths = {('-w', '/tmp/board.html'): r'\\wsl.localhost\Ubuntu\tmp\board.html',
+                 (r'C:\Windows\System32\cmd.exe',): '/mnt/c/Windows/System32/cmd.exe'}
+        def wslpath(command, **_):
+            return subprocess.CompletedProcess(command, 0, stdout=paths[tuple(command[1:])] + '\n')
+        wsl = os.uname_result(('Linux', 'host', '6.6.0-microsoft-standard-WSL2', '#1', 'x86_64'))
+        with patch('sys.platform', 'linux'), patch('os.uname', return_value=wsl), patch('subprocess.run', side_effect=wslpath):
+            self.assertEqual(board['opener_command']('/tmp/board.html'),
+                             ['/mnt/c/Windows/System32/cmd.exe', '/d', '/c', 'start', '', r'\\wsl.localhost\Ubuntu\tmp\board.html'])
+        linux = os.uname_result(('Linux', 'host', '6.6.0-generic', '#1', 'x86_64'))
+        with patch('sys.platform', 'linux'), patch('os.uname', return_value=linux):
+            self.assertEqual(board['opener_command']('/tmp/board.html'), ['xdg-open', '/tmp/board.html'])
+            self.assertIsNone(board['opener_cwd']())
+
     def test_card_open_distinguishes_failures(self):
         command = [str(ROOT / 'bin/card-open'), 'ask-board']
         for asks, message in (([], 'not open'), ([{'id': 'ask-board'}], 'has no card'),
