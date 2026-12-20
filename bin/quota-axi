@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+
+if [[ "${MACHINE_CLASS:-}" == work ]]; then
+  printf '%s\n' 'quota-axi: unavailable on work machines' >&2
+  exit 1
+fi
+
+exec npx -y quota-axi "$@"
