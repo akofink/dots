@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -51,8 +50,10 @@ def write_record(descriptor, command):
     if not name:
         terminal = os.environ.get("HC_TERMINAL_ID")
         name = f"hc {terminal}" if terminal else ""
+    # Older readers require `what` even for queue ordering. Leave it empty, and use a new
+    # field so newer readers can show the program without ever reading legacy argv text.
     record = {"pid": pid, "who": f"{name} (pid {pid})" if name else f"pid {pid}", "since": time.time(),
-              "what": f"in {os.getcwd()}: {shlex.join(command)[:500]}"}
+              "what": "", "program": os.path.basename(command[0])}
     os.ftruncate(descriptor, 0)
     os.pwrite(descriptor, json.dumps(record).encode(), 0)
 
@@ -77,7 +78,7 @@ def live_record(path):
         if not locked(descriptor):
             return None
         record = json.loads(os.pread(descriptor, 65536, 0))
-        record["since"], record["who"], record["what"]
+        record["since"], record["who"]
         return record if alive(record["pid"]) else None
     except (ValueError, KeyError, TypeError):
         return None
@@ -86,9 +87,13 @@ def live_record(path):
 
 
 def inspect(path):
-    """(seconds, who, what) of the live process holding this file locked, else None."""
+    """(seconds, who, program label) of the live process holding this file locked, else None."""
     record = live_record(path)
-    return record and (max(0, int(time.time() - record["since"])), record["who"], record["what"])
+    if record:
+        program = record.get("program")
+        label = f"(program: {program!r})" if program else "(program unavailable)"
+        return max(0, int(time.time() - record["since"])), record["who"], label
+    return None
 
 
 def waiters_ahead(directory, mine=None):

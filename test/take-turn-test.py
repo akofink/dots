@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """bin/take-turn: one command at a time per ID."""
+import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -45,11 +47,11 @@ class TakeTurnTest(unittest.TestCase):
                 self.fail(f"timed out waiting for {what}")
             time.sleep(0.02)
 
-    def hold(self, *identifier, **env):
+    def hold(self, *identifier, prefix=(), **env):
         """A take-turn whose command records its pid and then sleeps."""
         ready = self.tmp / "holding"
         ready.unlink(missing_ok=True)
-        holder = self.start(*identifier, "--", "sh", "-c", f"echo $$ > {ready}.new; mv {ready}.new {ready}; exec sleep 600", **env)
+        holder = self.start(*identifier, "--", *prefix, "sh", "-c", f"echo $$ > {ready}.new; mv {ready}.new {ready}; exec sleep 600", **env)
         self.until(ready.exists, "the holder to start")
         holder.command_pid = int(ready.read_text())
         return holder
@@ -71,7 +73,7 @@ class TakeTurnTest(unittest.TestCase):
         holder = self.hold(AKAGENT_TASK_ID="first-task")
         waiter = self.wait_behind(holder)
         self.assertIn(f"held by first-task (pid {holder.pid})", waiter.output())
-        self.assertIn("sleep 600", waiter.output())
+        self.assertIn("(program: 'sh')", waiter.output())
         os.kill(holder.pid, signal.SIGKILL)  # only take-turn: its command lives on without the lock
         holder.wait()
         self.assertEqual(waiter.wait(timeout=15), 0)
@@ -155,8 +157,40 @@ class TakeTurnTest(unittest.TestCase):
         holder = self.hold("test-db", HC_TERMINAL_ID="t1")
         waiter = self.wait_behind(holder, "test-db")
         output = self.status()
-        self.assertRegex(output, rf"test-db: held \d+s by hc t1 \(pid {holder.pid}\) in .*sleep 600")
-        self.assertRegex(output, rf"test-db: waiting \d+s: pid {waiter.pid} in .*: touch ")
+        self.assertRegex(output, rf"test-db: held \d+s by hc t1 \(pid {holder.pid}\) \(program: 'sh'\)")
+        self.assertRegex(output, rf"test-db: waiting \d+s: pid {waiter.pid} \(program: 'touch'\)")
+
+    def test_status_and_waiting_log_omit_holder_and_waiter_arguments(self):
+        prefix = ("env", "GITHUB_TOKEN=secret-value")
+        holder = self.hold(prefix=prefix)
+        waiter = self.start("--", *prefix, "true")
+        self.until(lambda: "waiting for" in waiter.output(), "a waiting message")
+        status = self.status()
+        self.assertIn(f"pid {holder.pid}", status)
+        self.assertIn(f"pid {waiter.pid}", status)
+        directory = self.tmp / ".cache" / "take-turn" / "default"
+        records = [directory / "holder.lock", *directory.glob("waiting-*")]
+        self.assertEqual(len(records), 2)
+        outputs = [("status", status), ("waiting log", waiter.output())]
+        outputs.extend((path.name, path.read_text()) for path in records)
+        for label, output in outputs:
+            with self.subTest(output=label):
+                self.assertNotIn("secret-value", output)
+
+    def test_status_and_waiting_log_do_not_echo_legacy_records(self):
+        directory = self.tmp / ".cache" / "take-turn" / "default"
+        directory.mkdir(parents=True)
+        legacy = {"pid": os.getpid(), "who": "legacy", "since": time.time(),
+                  "what": "in /path: env GITHUB_TOKEN=secret-value true"}
+        with (directory / "holder.lock").open("w") as record:
+            fcntl.flock(record, fcntl.LOCK_EX)
+            json.dump(legacy, record)
+            record.flush()
+            waiter = self.start("--", "true")
+            self.until(lambda: "waiting for" in waiter.output(), "a waiting message")
+            for output in (self.status(), waiter.output()):
+                self.assertIn("legacy", output)
+                self.assertNotIn("secret-value", output)
 
     def test_status_never_shows_the_dead(self):
         self.assertEqual(self.status(), "nobody is holding or waiting\n")
