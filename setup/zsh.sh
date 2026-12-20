@@ -45,6 +45,9 @@ install_symlink "$DOTS_REPO/bin/agent-board" "$HOME/.local/bin/agent-board"
 install_symlink "$DOTS_REPO/bin/card-open" "$HOME/.local/bin/card-open"
 install_symlink "$DOTS_REPO/bin/herdr-child" "$HOME/.local/bin/herdr-child"
 install_symlink "$DOTS_REPO/bin/take-turn" "$HOME/.local/bin/take-turn"
+if [[ "${MACHINE_CLASS:-}" == personal ]]; then
+  install_symlink "$DOTS_REPO/bin/quota-axi" "$HOME/.local/bin/quota-axi"
+fi
 install_symlink "$DOTS_REPO/bin/notes-task.py" "$HOME/.local/bin/notes-task"
 install_symlink "$DOTS_REPO/bin/akupdate.sh" "$HOME/.local/bin/akupdate"
 install_symlink "$DOTS_REPO/bin/dots-warmup-report.sh" "$HOME/.local/bin/dots-warmup-report"
