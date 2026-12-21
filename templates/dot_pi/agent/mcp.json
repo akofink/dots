@@ -15,11 +15,15 @@
       }
     },
     "code-navigator-mcp": {
-      "command": "sh",
+      "command": "uvx",
       "args": [
-        "-c",
-        "exec uvx --from atlassian-code-navigator-mcp code-navigator-mcp --email \"${ATLASSIAN_EMAIL:?ATLASSIAN_EMAIL is required}\" --api-key \"${CODE_NAVIGATOR_API_KEY:?CODE_NAVIGATOR_API_KEY is required}\""
-      ]
+        "--default-index", "https://packages.atlassian.com/pypi/pypi/simple",
+        "--from", "atlassian-code-navigator-mcp", "code-navigator-mcp"
+      ],
+      "env": {
+        "CODE_NAVIGATOR_EMAIL": "${ATLASSIAN_EMAIL}",
+        "CODE_NAVIGATOR_API_KEY": "${CODE_NAVIGATOR_API_KEY}"
+      }
     },
     "atlassian-remote": {
       "url": "https://mcp.atlassian.com/v2/mcp"

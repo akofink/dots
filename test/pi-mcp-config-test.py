@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 """Check Pi built-in MCP config and runtime-only credential expansion."""
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,27 +24,17 @@ class PiMcpConfigTest(unittest.TestCase):
         self.assertEqual(self.config["mcpServers"]["atlassian-remote"],
                          {"url": "https://mcp.atlassian.com/v2/mcp"})
 
-    def test_code_navigator_expands_and_quotes_credentials_at_runtime(self):
+    def test_code_navigator_uses_company_index_and_env_credentials(self):
         server = self.config["mcpServers"]["code-navigator-mcp"]
-        with tempfile.TemporaryDirectory() as folder:
-            uvx = Path(folder) / "uvx"
-            uvx.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
-            uvx.chmod(0o755)
-            email = "test@example.invalid"
-            key = "synthetic key $not_expanded ; not a command"
-            env = {**os.environ, "PATH": folder + os.pathsep + os.environ["PATH"],
-                   "ATLASSIAN_EMAIL": email, "CODE_NAVIGATOR_API_KEY": key}
-            result = subprocess.run([server["command"], *server["args"]],
-                                    env=env, check=True, text=True, capture_output=True)
-            self.assertEqual(json.loads(result.stdout), [
-                "--from", "atlassian-code-navigator-mcp", "code-navigator-mcp",
-                "--email", email, "--api-key", key,
-            ])
-            del env["CODE_NAVIGATOR_API_KEY"]
-            result = subprocess.run([server["command"], *server["args"]],
-                                    env=env, text=True, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("CODE_NAVIGATOR_API_KEY is required", result.stderr)
+        self.assertEqual(server["command"], "uvx")
+        self.assertEqual(server["args"], [
+            "--default-index", "https://packages.atlassian.com/pypi/pypi/simple",
+            "--from", "atlassian-code-navigator-mcp", "code-navigator-mcp",
+        ])
+        self.assertEqual(server["env"], {
+            "CODE_NAVIGATOR_EMAIL": "${ATLASSIAN_EMAIL}",
+            "CODE_NAVIGATOR_API_KEY": "${CODE_NAVIGATOR_API_KEY}",
+        })
 
 
 if __name__ == "__main__":

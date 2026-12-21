@@ -63,7 +63,7 @@ class ClaudePiMcpTest(unittest.TestCase):
             for key, value in o["env"].items():
                 self.assertTrue(re.fullmatch(r"\$\{%s\}" % key, value) or not value.startswith("$"), key)
             c = pi["code-navigator-mcp"]
-            self.assertEqual(servers["code-navigator-mcp"], {"type": "stdio", "command": c["command"], "args": c["args"]})
+            self.assertEqual(servers["code-navigator-mcp"], {"type": "stdio", "command": c["command"], "args": c["args"], "env": c["env"]})
 
     def test_atlassian_remote_is_not_registered(self):
         with tempfile.TemporaryDirectory() as home:
