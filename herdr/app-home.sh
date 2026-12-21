@@ -8,7 +8,8 @@ herdr_app_home() {
     local cmd windows_home
     # Windows programs are not always on PATH.
     cmd=$(command -v cmd.exe || echo /mnt/c/Windows/System32/cmd.exe)
-    windows_home=$(cd /mnt/c 2>/dev/null && "$cmd" /d /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r') || return 1
+    # Run from a Windows drive so cmd.exe does not warn about a Linux working directory.
+    windows_home=$( (cd /mnt/c 2>/dev/null || true; "$cmd" /d /c 'echo %USERPROFILE%' 2>/dev/null) | tr -d '\r')
     [[ -n "$windows_home" ]] || return 1
     printf '%s\n' "$(wslpath -u "$windows_home")/.config/herdr-app"
   else
