@@ -123,6 +123,24 @@ managed installation uses `pi update --all` to update Pi and its packages; this 
 `MACHINE_CLASS=work` machines `akupdate` also runs the Atlas CLI and plugin update commands. Each
 updater is reported separately, and the command returns nonzero if any step fails.
 
+#### Pi Solarized Auto
+
+New Pi profiles use `"theme": "solarized-light/solarized-dark"` (Pi 1.10).
+Setup and `syncdots` link the two palettes and the Herdr extension without
+replacing existing files or resetting a saved choice. To adopt the pair in
+an existing profile, change just `theme` in `~/.pi/agent/settings.json` to
+the value above. Start Pi or run `/reload` in an idle session.
+
+Pi normally follows the terminal background and switches live when the
+terminal reports changes. The terminal still paints the page behind Pi.
+Herdr Core can report a dark background even when its app is light, so
+on macOS in Herdr the extension follows the Mac's appearance for this
+pair. It checks the global preferences file timestamp every three seconds
+and runs `plutil` only at startup and on changes. Allow one interval after
+a change or reload. With extensions disabled or preferences unavailable,
+Pi uses terminal detection. Choose a single theme in `/settings` to pin it,
+or use `pi --use-theme solarized-dark` for one launch.
+
 #### Pi session retention
 
 [The session retention guide](pi/session-retention.md) covers opt-in seven-day archival, restore, and a coordinated maintenance procedure for existing histories. Use `pi --resume` for ordinary sessions.

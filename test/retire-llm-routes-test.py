@@ -84,6 +84,34 @@ class Upgrade(unittest.TestCase):
         self.assertNotIn("apiKeyHelper", json.loads(self.claude.read_bytes()))
         self.assertFalse((self.agent / "work-proxy-sessions").exists())
 
+    def test_pi_theme_setup(self):
+        # A real pi install can create settings.json before the end of setup.
+        (self.agent / "bin/pi").write_text(
+            '#!/bin/sh\nif [ "$1" = install ] && [ ! -e "$HOME/.pi/agent/settings.json" ]; then\n'
+            '  echo "{}" > "$HOME/.pi/agent/settings.json"\nfi\n')
+        self.setup(full=True)
+        template = ROOT / "templates/dot_pi/agent"
+        self.assertEqual(self.pi.read_bytes(), (template / "settings.json").read_bytes())
+        resources = ("themes/solarized-light.json", "themes/solarized-dark.json", "extensions/solarized-herdr.js")
+        for resource in resources:
+            self.assertEqual((self.agent / resource).readlink(), template / resource)
+            (self.agent / resource).unlink()
+
+        # The old default and an intentional light pin are indistinguishable.
+        original = b'{"theme":"light","defaultProvider":"local","extensions":["custom.js"]}'
+        self.pi.write_bytes(original)
+        self.setup(LLM_VERIFY_ONLY="1")
+        self.assertFalse((self.agent / resources[0]).exists())
+        self.setup()
+        for resource in resources:
+            self.assertEqual((self.agent / resource).readlink(), template / resource)
+        custom = self.agent / resources[0]
+        custom.unlink()
+        custom.write_text("mine")
+        self.setup(full=True)
+        self.assertEqual(custom.read_text(), "mine")
+        self.assertEqual(self.pi.read_bytes(), original)
+
     def test_link_sync_and_full_upgrade(self):
         for full in (False, True):
             with self.subTest(full=full):

@@ -41,7 +41,7 @@ NEEDS = {
     "machine-class-test.sh": ("zsh",),
     "pi-managed-install-test.sh": ("rg",),
     "pi-session-retention-test.py": ("lsof",),
-    "pi-settings-test.sh": ("rg",),
+    "pi-settings-test.sh": ("rg", "node"),
     "setup-modules-test.sh": ("rg",),
     "tmuxinator-ai-cleanup-test.rb": ("ruby", "tmux"),
     "tmuxinator-ai-layout-test.rb": ("ruby", "tmux"),

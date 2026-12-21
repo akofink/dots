@@ -232,11 +232,27 @@ install_claude_plugin() {
   fi
 }
 
+# Pi discovers these files without changing an existing profile's settings or
+# extension list. Keep a user's own theme or extension with the same name.
+link_pi_themes() {
+  local file src dest
+  for file in themes/solarized-{light,dark}.json extensions/solarized-herdr.js; do
+    src="$DOTS_REPO/templates/dot_pi/agent/$file"
+    dest="$HOME/.pi/agent/$file"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+      [[ "$dest" -ef "$src" ]] || warn "Keeping existing Pi resource: $dest"
+    else
+      install_symlink "$src" "$dest"
+    fi
+  done
+}
+
 # Clean up before any CLI can be launched, including on a links-only sync
 # and on machines without private guidance. Verification must stay read-only.
 if [[ "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
   migrated_codex=$(python3 -B "$DOTS_REPO/bin/retire-llm-routes.py") ||
     fatal "Failed to retire obsolete LLM settings"
+  link_pi_themes
 fi
 
 # Tool installs are best-effort: each helper skips work that is already present
@@ -251,6 +267,11 @@ if [[ "${LLM_LINK_ONLY:-0}" != 1 && "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
   install_llm_cli "Codex" codex "https://chatgpt.com/codex/install.sh" env CODEX_NON_INTERACTIVE=1 sh || true
   echo "→ Installing Pi Coding Agent..."
   install_pi_coding_agent || true
+  # Seed before 'pi install' can create a packages-only settings file. Pi
+  # resolves any declared but missing packages on startup.
+  if [[ ! -e "$HOME/.pi/agent/settings.json" && ! -L "$HOME/.pi/agent/settings.json" ]]; then
+    eval_template "$DOTS_REPO/templates/dot_pi/agent/settings.json" "$HOME/.pi/agent/settings.json" ''
+  fi
   echo "→ Installing ACPX and Pi ACP adapter..."
   install_acpx || true
   install_ccusage || true
@@ -1166,15 +1187,6 @@ if [[ "$migrated_codex" != preserve ]]; then
 fi
 sync_codex_agent_inbox
 eval_template "$DOTS_REPO/templates/dot_codex/rules/dots.rules" "$HOME/.codex/rules/dots.rules" ''
-# Pi settings contain user-managed providers, model lists, and UI preferences.
-# Seed defaults only for a new installation; never overwrite an existing file.
-# Empty substitution list: settings.json must never expand shell variables.
-if [[ ! -e "$HOME/.pi/agent/settings.json" ]]; then
-  eval_template \
-    "$DOTS_REPO/templates/dot_pi/agent/settings.json" \
-    "$HOME/.pi/agent/settings.json" \
-    ''
-fi
 mkdir -p "$HOME/.pi/agent/extensions"
 seed_pi_subagent_settings
 eval_template \

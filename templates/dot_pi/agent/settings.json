@@ -1,6 +1,6 @@
 {
   "lastChangelogVersion": "0.84.1",
-  "theme": "light",
+  "theme": "solarized-light/solarized-dark",
   "defaultProvider": "openai-codex",
   "defaultModel": "gpt-6.2-sol",
   "defaultThinkingLevel": "low",
