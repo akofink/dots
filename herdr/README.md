@@ -1,9 +1,9 @@
 # Herdr desktop preferences
 
 `setup.sh` (module `herdr`, so `syncdots` too) applies this on any machine that has the app: it
-merges `settings-fragment.json` into the app's `settings.json` and installs or refreshes the
-vim-peek mod. Without the app it does nothing and prints nothing; it needs no network, never
-prompts, and a failure there does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
+merges `settings-fragment.json` into the app's `settings.json`, copies `themes/*.json` into the
+app's `themes/`, and installs or refreshes the vim-peek mod. Without the app it does nothing and
+prints nothing; it needs no network, never prompts, and a failure there does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
 profile's `.config/herdr-app` on WSL, otherwise `~/.config/herdr-app`.
 
 `settings-fragment.json` is what a trial of the stock sidebar kept: helper rows folded (a blocked
@@ -19,6 +19,16 @@ and `layouts.personal`, and run `herdr/install-vim-peek.sh remove`; without the 
 setup applies them again.
 
 A folded parent can show Done while its helpers are still working; the helper count beside it opens them.
+
+## Themes
+
+`solarized-light` and `solarized-dark` are the managed default pair; the app shows the one matching
+the system's light or dark mode, or `"appearance": "light"|"dark"` in `settings.json`, which setup
+does not manage. A theme already picked in a layout wins over the default; pick the pair there once
+with `herdr-app do app.theme '{"name":"solarized-dark"}'` (each name sets only its own half).
+Edit the copies here, not in the app home: setup overwrites those. Both follow the official palette
+(https://ethanschoonover.com/solarized/), which the test checks. So bright black is the dark
+background, and a program that prints bright-black text on it is unreadable, as in any strict Solarized.
 
 No separate focus layout: `Ctrl+Shift+B` in the stock `main` layout already hides and restores the sidebar.
 

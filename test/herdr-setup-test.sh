@@ -55,10 +55,19 @@ cat > "$app/settings.json" <<'JSON'
 }
 JSON
 out=$(run_setup "$app")
-want='{"layouts":{"custom":{"x":true},"main":{"helpers":"folded","other":1,"sidebar_button":"rail","space_marks":"letter"}},"sounds":{"enabled":false},"zoom":1.2}'
+want='{"layouts":{"custom":{"x":true},"main":{"helpers":"folded","other":1,"sidebar_button":"rail","space_marks":"letter"}},"sounds":{"enabled":false},"theme":{"dark":"solarized-dark","light":"solarized-light"},"zoom":1.2}'
 got=$(jq -S -c . "$app/settings.json")
 [[ "$got" == "$want" ]] || assertion_failed "merge result: $got"
 cmp -s "$repo/herdr/mods/vim-peek/mod.json" "$app/mods/vim-peek/mod.json" || assertion_failed 'mod not installed'
+for theme in solarized-light solarized-dark; do
+  cmp -s "$repo/herdr/themes/$theme.json" "$app/themes/$theme.json" || assertion_failed "$theme not installed"
+done
+# Official Solarized values (https://ethanschoonover.com/solarized/): background, body text,
+# highlight, emphasis, then the 16 terminal colors, which both modes share.
+ansi='"#073642","#dc322f","#859900","#b58900","#268bd2","#d33682","#2aa198","#eee8d5","#002b36","#cb4b16","#586e75","#657b83","#839496","#6c71c4","#93a1a1","#fdf6e3"'
+colors() { jq -c '[.background, .foreground, .selection, .cursor] + .ansi' "$app/themes/$1.json"; }
+[[ "$(colors solarized-dark)" == "[\"#002b36\",\"#839496\",\"#073642\",\"#93a1a1\",$ansi]" ]] || assertion_failed 'solarized-dark is off palette'
+[[ "$(colors solarized-light)" == "[\"#fdf6e3\",\"#657b83\",\"#eee8d5\",\"#586e75\",$ansi]" ]] || assertion_failed 'solarized-light is off palette'
 grep -q 'layout.clone' <<<"$out" || assertion_failed "no one-time layout command printed: $out"
 [[ ! -e "$app/layouts/personal.json" ]] || assertion_failed 'cloned a layout'
 
