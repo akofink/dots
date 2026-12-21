@@ -21,9 +21,6 @@ import time
 import unittest
 
 TEST = Path(__file__).resolve().parent
-EXCLUDED = {
-    "pi-work-proxy-test.py": "needs an installed managed Pi launcher; run `make test-pi-proxy PI=/path`",
-}
 # Slow unittest files, split by test method into this many processes.
 SHARDS = {"notes-task-test.py": 36, "dots-sync-dirty-test.py": 4}
 SLOWEST_FIRST = ("notes-task", "dots-sync", "llm-skills", "dots-warmup", "tmuxinator-ai-cleanup")
@@ -39,6 +36,7 @@ NEEDS = {
     "dots-sync-test.sh": ("rg",),
     "git-credential-config-test.sh": ("envsubst",),
     "llm-skills-test.sh": ("envsubst", "jq", "rg"),
+    "retire-llm-routes-test.py": ("envsubst", "jq"),
     "runbook-skills-test.sh": ("envsubst", "jq"),
     "machine-class-test.sh": ("zsh",),
     "pi-managed-install-test.sh": ("rg",),
@@ -112,7 +110,7 @@ def test_names(path):
 def jobs(not_run):
     files = sorted(path for path in TEST.iterdir()
                    if path.suffix in RUNNERS and path.stem.endswith("-test")
-                   and path.name not in EXCLUDED and path.name not in not_run)
+                   and path.name not in not_run)
     files.sort(key=lambda path: next((i for i, name in enumerate(SLOWEST_FIRST) if path.name.startswith(name)),
                                      len(SLOWEST_FIRST)))
     for path in files:
@@ -188,8 +186,6 @@ def main():
                 skipped.extend(f"{name}: {line}" for line in output.splitlines() if re.search(r"-test: skipped", line))
     finally:
         shutil.rmtree(base, ignore_errors=True)
-    for name, reason in EXCLUDED.items():
-        print(f"excluded: {name}: {reason}")
     for line in skipped:
         print(f"skipped: {line}")
     for name, missing in not_run.items():

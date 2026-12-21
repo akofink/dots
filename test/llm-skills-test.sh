@@ -179,11 +179,9 @@ printf 'preserved legacy vendor source\n' > "$home/.local/share/rovo/current/twg
 ln -s "$home/.local/share/rovo/current/twg/skills/twg" "$home/.codex/skills/twg"
 ln -s "$home/.local/share/rovo/current/twg/skills/twg" "$home/.pi/agent/skills/twg-old"
 
-# Seed a provisioned proxy helper and an existing Codex model before switching roles.
+# Existing model preferences survive a role change.
 mkdir -p "$home/.codex"
 printf 'model = "previous-model"\n' > "$home/.codex/config.toml"
-printf '#!/bin/sh\nexit 97\n' > "$home/.local/bin/internal-ai-proxy-api-key-helper"
-chmod +x "$home/.local/bin/internal-ai-proxy-api-key-helper"
 
 env \
   HOME="$home" \
@@ -191,7 +189,6 @@ env \
   NOTES_REPO="$notes_repo" \
   ENV_SETUP_COMPLETE=1 \
   MACHINE_CLASS=work \
-  DOTS_WORK_AI_PROXY_DEFAULTS=1 \
   LLM_LINK_ONLY=1 \
   bash "$repo_root/setup/llm.sh"
 
@@ -202,22 +199,6 @@ for instruction in .agents/AGENTS.md .claude/CLAUDE.md .codex/AGENTS.md .pi/agen
   grep -Fq 'work instructions' "$home/$instruction"
 done
 cmp -s "$repo_root/templates/dot_codex/rules/work.rules" "$home/.codex/rules/work.rules"
-jq -e --arg helper "$home/.local/bin/internal-ai-proxy-api-key-helper" '
-  .model == "claude-sonnet-5-5" and .apiKeyHelper == $helper and
-  (.env.ANTHROPIC_BASE_URL | startswith("https://"))
-' "$home/.claude/settings.json" >/dev/null
-rg -Fx 'model = "gpt-6.2-sol"' "$home/.codex/config.toml" >/dev/null
-rg -Fx 'model_provider = "internal-ai-proxy"' "$home/.codex/config.toml" >/dev/null
-
-# The proxy defaults are opt-in: a default work run converges them away and restores the model.
-env \
-  HOME="$home" \
-  DOTS_REPO="$repo_root" \
-  NOTES_REPO="$notes_repo" \
-  ENV_SETUP_COMPLETE=1 \
-  MACHINE_CLASS=work \
-  LLM_LINK_ONLY=1 \
-  bash "$repo_root/setup/llm.sh"
 jq -e 'has("apiKeyHelper") or has("model") or (.env.ANTHROPIC_BASE_URL? != null) | not' \
   "$home/.claude/settings.json" >/dev/null
 test "$(cat "$home/.codex/config.toml")" = 'model = "previous-model"'

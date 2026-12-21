@@ -54,8 +54,8 @@ class Retention(unittest.TestCase):
         return subprocess.run([sys.executable, SCRIPT, *args], env=self.env, cwd=self.cwd,
                               capture_output=True, check=check, timeout=8)
 
-    def session(self, sid, route="direct", archived=False, parent=None, timestamp=None, msg_timestamp=None, closed=True):
-        path = retention.where(self.root, route, archived) / f"2026-01-01T10-00-00-000Z_{sid}.jsonl"
+    def session(self, sid, archived=False, parent=None, timestamp=None, msg_timestamp=None, closed=True):
+        path = retention.where(self.root, archived) / f"2026-01-01T10-00-00-000Z_{sid}.jsonl"
         header = {"type": "session", "version": 3, "cwd": str(self.cwd), "id": sid, "timestamp": iso(self.old)}
         if parent is not None:
             header["parentSession"] = str(parent)
@@ -83,7 +83,7 @@ class Retention(unittest.TestCase):
         touched = self.session("recent-mtime")
         os.utime(touched, (self.now - 2, self.now - 2))
         parent = self.session("parent")
-        self.session("child", "proxy", archived=True, parent=parent)
+        self.session("child", archived=True, parent=parent)
         pinned = self.session("pinned")
         self.command("pin", "direct", pinned.name)
         collision = self.session("collision")
@@ -94,7 +94,7 @@ class Retention(unittest.TestCase):
             "protected": 3, "collisions": 1, "changed": 0, "failed": 0,
         })
         self.assertEqual(retention.maintain(self.root, apply=True, now=self.now)["archived"], 1)
-        archived = retention.where(self.root, "direct", True) / old.name
+        archived = retention.where(self.root, True) / old.name
         self.assertFalse(old.exists())
         self.assertEqual(archived.read_bytes(), raw)
         self.assertEqual(stat.S_IMODE(archived.stat().st_mode), 0o600)
@@ -105,6 +105,23 @@ class Retention(unittest.TestCase):
         self.assertFalse(archived.exists())
         self.assertGreater(old.stat().st_mtime, self.old)
         self.assertTrue(all(path.exists() for path in (recent, metadata, touched, parent, pinned, collision, unwitnessed)))
+
+    def test_retired_stores_are_read_only_and_still_protect_parents(self):
+        parent = self.session("parent")
+        preserved = [parent]
+        for archived, base in enumerate((self.root, self.root / "archive")):
+            directory = base / "work-proxy-sessions"
+            self.assertFalse(directory.exists())
+            directory.mkdir(mode=0o700)
+            for sid, ancestor in (("child", parent), ("old", None)):
+                path = self.session(f"{sid}{archived}", parent=ancestor)
+                preserved.append(path.rename(directory / path.name))
+        snapshots = {p: p.read_bytes() for p in preserved}
+        self.command("init")
+        self.assertNotEqual(self.command("run", "proxy", check=False).returncode, 0)
+        result = retention.maintain(self.root, apply=True, now=self.now)
+        self.assertEqual((result["scanned"], result["protected"], result["archived"]), (1, 1, 0))
+        self.assertEqual({p: p.read_bytes() for p in preserved}, snapshots)
 
     def test_busy_current_and_disable(self):
         old = self.session("old")
@@ -142,7 +159,7 @@ class Retention(unittest.TestCase):
         with patch.object(retention, "move_exclusive", side_effect=OSError(errno.EIO, "fixture")):
             self.assertEqual(retention.maintain(self.root, apply=True, now=self.now)["failed"], 1)
         self.assertTrue(old.exists())
-        self.assertFalse((retention.where(self.root, "direct", True) / old.name).exists())
+        self.assertFalse((retention.where(self.root, True) / old.name).exists())
 
         original = retention.scan
 
@@ -173,7 +190,7 @@ class Retention(unittest.TestCase):
         linked.rename(linked_dest)
         proxy = agent / "work-proxy-sessions"
         proxy.mkdir()
-        child = self.session("child", "proxy", parent=linked_dest, closed=False)
+        child = self.session("child", parent=linked_dest, closed=False)
         child.rename(proxy / child.name)
         original_plan = retention.legacy_plan
         with patch.object(retention, "legacy_idle", side_effect=retention.Hold("busy")), self.assertRaises(retention.Hold):
@@ -211,18 +228,13 @@ class Retention(unittest.TestCase):
         (config / "bin/pi").symlink_to(pi)
         (config / "settings.json").write_text(json.dumps({"tuiMode": "regular", "quietStartup": True,
                                                            "defaultProjectTrust": "never"}))
-        helper = self.home / "fixture-helper"
-        helper.write_text("#!/bin/sh\nexit 1\n")  # The picker must not request credentials.
-        helper.chmod(0o700)
-        self.env.update(MACHINE_CLASS="work", INTERNAL_AI_PROXY_URL="http://127.0.0.1:9",
-                        INTERNAL_AI_PROXY_HELPER=str(helper))
 
-        def picker(route, present, absent=(), resume=False, age=None):
+        def picker(present, absent=(), resume=False, age=None):
             pid, tty = pty.fork()
             if not pid:
                 try:
                     os.chdir(self.cwd)
-                    argv = [str(SCRIPT), "run", route, "--resume", "--offline", "-ne", "-nc", "-ns"]
+                    argv = [str(SCRIPT), "run", "direct", "--resume", "--offline", "-ne", "-nc", "-ns"]
                     if age is None:
                         os.execve(SCRIPT, argv, self.env)
                     # Simulate time passing through the same CLI and exec path.
@@ -285,16 +297,14 @@ class Retention(unittest.TestCase):
                     os.waitpid(pid, 0)
                 os.close(tty)
 
-        for route in ("direct", "proxy"):
-            with self.subTest(route=route):
-                old = self.session(route + "-hidden", route)
-                self.session(route + "-visible", route, msg_timestamp=self.now - 2)
-                picker(route, route + "-visible-picker", [route + "-hidden-picker"], age=self.now)
-                self.assertFalse(old.exists())
-                self.command("restore", route, old.name)
-                picker(route, route + "-hidden-picker", resume=True)
-                entries = [json.loads(line) for line in old.read_text().splitlines()]
-                self.assertEqual([entry["data"]["state"] for entry in entries[-2:]], ["open", "closed"])
+        old = self.session("hidden")
+        self.session("visible", msg_timestamp=self.now - 2)
+        picker("visible-picker", ["hidden-picker"], age=self.now)
+        self.assertFalse(old.exists())
+        self.command("restore", "direct", old.name)
+        picker("hidden-picker", resume=True)
+        entries = [json.loads(line) for line in old.read_text().splitlines()]
+        self.assertEqual([entry["data"]["state"] for entry in entries[-2:]], ["open", "closed"])
 
 
 if __name__ == "__main__":

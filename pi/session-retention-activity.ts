@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 export default function sessionRetentionActivity(pi: ExtensionAPI) {
   const dir = process.env.PI_RETENTION_STORE;
   const root = join(realpathSync(homedir()), ".local/share/pi-session-retention-v1");
-  if (dir !== join(root, "direct-sessions") && dir !== join(root, "work-proxy-sessions")) return;
+  if (dir !== join(root, "direct-sessions")) return;
 
   function record(ctx: ExtensionContext, state: "open" | "closed") {
     const path = ctx.sessionManager.getSessionFile();

@@ -123,59 +123,9 @@ managed installation uses `pi update --all` to update Pi and its packages; this 
 `MACHINE_CLASS=work` machines `akupdate` also runs the Atlas CLI and plugin update commands. Each
 updater is reported separately, and the command returns nonzero if any step fails.
 
-#### Pi work proxy
-
-On a provisioned work machine, put the approved proxy origin (without `/v1`) in
-`~/.config/dots/pi-work-proxy-url` and install the official short-lived credential helper at
-`~/.local/bin/internal-ai-proxy-api-key-helper`. Keep that configuration local.
-Run `bin/pi-work-proxy-link on` from the canonical checkout to route new `pi` sessions launched
-through `~/.local/bin/pi` to GPT-6.2 Sol via OpenAI Responses. The managed Pi binary, settings,
-and running sessions are not changed. An explicit Sol selection from an existing Codex-based
-launch template is also routed to the proxy.
-
-In a work session, open `/model` to choose among your configured providers. Choose
-`work-responses-proxy/gpt-6.2-sol` to switch back to the proxy. The next prompt uses the
-selected provider with the current conversation history. To start on a direct model with
-the proxy still in the picker, use `pi --model <provider>/<model>`.
-In a work-proxy session opened before this change, run `/reload` once at idle. Its original
-model scope still applies, so press Tab in the picker to show all configured models.
-
-Pi uses the official helper for proxy authentication. A deadline retry obtains a fresh
-short-lived credential for the same validated route. Other providers use their own
-authentication. Credential acquisition has an eight-second total deadline and retries once for
-recognized DNS, connection, or transport timeout failures. Cancellation stops credential
-acquisition, and a failed acquisition sends no model request for that attempt.
-
-In the interactive editor, `/proxy-budget <milliseconds> <event-bytes>` sets optional limits
-for each foreground proxy response. The defaults are five minutes per attempt and 32 MiB total
-per response. Use `0` for either unlimited value, `/proxy-budget` to inspect the limits, or
-`/proxy-budget off` to clear them for the current session. Existing sessions can adopt the new
-defaults with `/reload` at idle; this also clears session overrides.
-
-The clock starts after authentication and includes provider retry waits. If the local deadline
-expires, Pi retries that response once on the same route with the same conversation and a fresh
-deadline. You do not need to resubmit your prompt. Previously completed tools are not rerun.
-Text and thinking stream until the first tool call. When the deadline is enabled, tool previews
-wait until the response is finalized. Text already shown for a timed-out attempt may remain
-visible until the retry updates or finishes, but the timed-out output is not saved to chat history.
-
-The byte limit counts the UTF-8 size of each parsed Responses event serialized as compact JSON,
-across both attempts, including tool arguments, metadata, and repeated final items. If the byte
-limit is exceeded or both attempts reach their deadline, Pi stops and restores queued messages
-and your draft to the editor. Press Enter when ready to submit. With a response budget enabled,
-Escape cancels promptly even if a provider hook is still waiting. It does not trigger a retry,
-and the abandoned attempt cannot send another request or run a tool. Direct models, tool
-execution, and background compaction keep their usual behavior.
-
-Sessions launched through the work shim use the existing work history directory. A failed
-proxy request stays on the proxy route.
-
-Use `pi --direct` (first argument) or `PI_DIRECT=1 pi` to opt out when starting Pi. To undo the
-proxy default, run `bin/pi-work-proxy-link off`.
-
 #### Pi session retention
 
-[The session retention guide](pi/session-retention.md) covers opt-in seven-day archival, restore, and a coordinated maintenance procedure for existing histories. Ordinary Pi routing and existing session pickers are unchanged.
+[The session retention guide](pi/session-retention.md) covers opt-in seven-day archival, restore, and a coordinated maintenance procedure for existing histories. Use `pi --resume` for ordinary sessions.
 
 #### Repository sync
 
@@ -435,7 +385,7 @@ overwrite those.
 The LLM tools do not expose one common config model, so tool-specific configuration remains explicit rather than
 hidden behind an abstraction layer. When changing durable defaults, check the corresponding tool config directly:
 
-- Codex model, reasoning, approval policy, sandbox mode, and TUI defaults live in `templates/dot_codex/config.toml`.
+- Codex model, reasoning, approval policy, sandbox mode, and TUI defaults live in `templates/dot_codex/config.toml`. Upgrades that restore custom settings add a `# dots: keep restored settings` comment to `config.toml`. Remove that line only when ready for setup to replace the file with the template.
 - Work setup installs `templates/dot_pi/agent/mcp.json` into `~/.pi/agent/mcp.json` and uses its `atlassian-remote` URL in `~/.codex/config.toml`. Both clients use native streamable HTTP. In a fresh terminal, run `pi mcp login atlassian-remote` or `codex mcp login atlassian-remote` to authorize that client; v1 credentials do not carry over.
 - In Claude Code, check `claude mcp list` for the connected Atlassian v2 connector first. A user entry at the same URL hides the claude.ai connector, so setup does not add a duplicate. Only if your Claude profile has no connector, use `claude mcp add --transport http --scope user atlassian-remote https://mcp.atlassian.com/v2/mcp`, then `claude mcp login atlassian-remote`. See the [Atlassian migration guide](https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-mcp-v1-to-atlassian-mcp-v2/) for existing v1 registrations.
 - Pi's agent-level retry defaults are managed in `templates/dot_pi/agent/settings.json`: retries are enabled with up to 8 attempts and a 2-second base delay, while provider-level retries remain disabled.
@@ -623,8 +573,7 @@ without the noisier informational suggestions. Each file is checked on its own b
 `make test` (`test/run.py`) runs every `test/*-test.{sh,py,rb}`. Tests use `envsubst`, `jq`, `lsof`, `rg`,
 `ruby`, `ssh-keygen`, `tmux`, `zsh`, and for the Codex rules, `codex` and `node`. CI (`CI` set) fails when one is
 missing; elsewhere each test needing it is reported as `NOT RUN`, with a final count, and does not block the
-commit. A missing `shellcheck` always fails. The Pi work proxy test needs a managed Pi launcher and runs only
-through `make test-pi-proxy PI=/path`.
+commit. A missing `shellcheck` always fails.
 
 Tests run several at once: three on a work machine (`MACHINE_CLASS=work`), where starting a process is slow
 and more workers push tests past their time limit, and otherwise one per CPU, between 4 and 16.

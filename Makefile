@@ -19,12 +19,6 @@ check:
 test:
 	python3 test/run.py
 
-# Excluded from `test`: needs an installed managed Pi launcher.
-.PHONY: test-pi-proxy
-test-pi-proxy:
-	python3 test/pi-work-proxy-test.py "$(PI)"
-	python3 test/pi-work-proxy-budget.py "$(PI)"
-
 .PHONY: clean
 clean:
 	@bash setup/clean.sh --print

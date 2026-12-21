@@ -20,7 +20,8 @@ from pathlib import Path
 
 
 WEEK = 7 * 86400
-ROUTES = {"direct": "direct-sessions", "proxy": "work-proxy-sessions"}
+STORE = "direct-sessions"
+RETIRED = "work-proxy-sessions"  # Existing files can still reference active histories.
 SESSION = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.jsonl")
 MAX_ITEMS = 5000
 MAX_BYTES = 128 * 1024 * 1024
@@ -81,11 +82,11 @@ def try_lock(fd, op):
         return False
 
 
-def where(root, route, archive=False):
+def where(root, archive=False):
     base = root / "archive" if archive else root
     if archive:
         private_dir(base)
-    path = base / ROUTES[route]
+    path = base / STORE
     if private_dir(base).st_dev != private_dir(path).st_dev:
         raise Hold("store spans volumes")
     return path
@@ -98,9 +99,8 @@ def init(root):
         raise Hold("invalid state directory")
     root.mkdir(mode=0o700)
     (root / "archive").mkdir(mode=0o700)
-    for bucket in ROUTES.values():
-        (root / bucket).mkdir(mode=0o700)
-        (root / "archive" / bucket).mkdir(mode=0o700)
+    (root / STORE).mkdir(mode=0o700)
+    (root / "archive" / STORE).mkdir(mode=0o700)
     (root / "keep").mkdir(mode=0o700)
     # An interrupted initialization stays unusable until inspected; lease is last.
     (root / "lease").touch(mode=0o600, exist_ok=False)
@@ -170,7 +170,12 @@ def inspect_file(path, st, budget, cutoff, *, managed=True):
 
 
 def stores(root):
-    return [where(root, route, archive) for route in ROUTES for archive in (False, True)]
+    directories = [where(root), where(root, True)]
+    for path in (root / RETIRED, root / "archive" / RETIRED):
+        if os.path.lexists(path):
+            private_dir(path)
+            directories.append(path)
+    return directories
 
 
 def check_handles(directories, budget):
@@ -205,28 +210,27 @@ def scan(root, budget, now):
             if not owned_file(entry.stat(follow_symlinks=False)):
                 raise Hold("unrecognized pin")
             parents.add(entry.name)
-    for route in ROUTES:
-        for archived in (False, True):
-            directory = where(root, route, archived)
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    budget.check(items=1)
-                    path = directory / entry.name
-                    st = entry.stat(follow_symlinks=False)
-                    sid, activity, parent, closed = inspect_file(path, st, budget, cutoff if not archived else -math.inf)
-                    if parent:
-                        parents.add(Path(parent).name)
-                        parents.add(path.name)
-                    by_id[sid] += 1
-                    if not archived:
-                        found.append((route, path, st, sid, activity, closed))
+    for directory in directories:
+        active = directory == root / STORE
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                budget.check(items=1)
+                path = directory / entry.name
+                st = entry.stat(follow_symlinks=False)
+                sid, activity, parent, closed = inspect_file(path, st, budget, cutoff if active else -math.inf)
+                if parent:
+                    parents.add(Path(parent).name)
+                    parents.add(path.name)
+                by_id[sid] += 1
+                if active:
+                    found.append((path, st, sid, activity, closed))
     counts = Counter(scanned=len(found), eligible=0, archived=0, recent=0, protected=0, collisions=0, changed=0, failed=0)
     candidates = []
     current = os.environ.get("PI_SESSION_FILE")
     current_id = os.environ.get("PI_SESSION_ID")
-    for route, path, st, sid, activity, closed in found:
+    for path, st, sid, activity, closed in found:
         budget.check()
-        dest = root / "archive" / ROUTES[route] / path.name
+        dest = root / "archive" / STORE / path.name
         if os.path.lexists(dest):
             counts["collisions"] += 1
         elif path.name in parents or by_id[sid] > 1 or sid == current_id or (current and Path(current).resolve() == path):
@@ -278,13 +282,13 @@ def maintain(root, apply=False, now=None):
     return {"status": "enabled" if enabled else "disabled", **counts}
 
 
-def audit(agent, proxy_agent):
+def audit(agent):
     """Read-only metadata count. Legacy roots are never eligible for a move."""
     budget = Budget()
     current = os.environ.get("PI_SESSION_FILE")
     cutoff = time.time() - WEEK
     report = {}
-    for route, root in (("direct", agent / "sessions"), ("proxy", proxy_agent / "work-proxy-sessions")):
+    for route, root in (("direct", agent / "sessions"), ("retired", agent / RETIRED)):
         counts = Counter(seen=0, old_by_mtime=0, recent_by_mtime=0, irregular=0, current=0, eligible=0, archived=0)
         complete = True
         try:
@@ -337,11 +341,11 @@ def legacy_dir(path):
     return st
 
 
-def legacy_key(route, key):
+def legacy_key(key):
     parts = key.split("/")
-    if (len(parts) != (2 if route == "direct" else 1) or not SESSION.fullmatch(parts[-1])
-            or (route == "direct" and not (parts[0].startswith("--") and parts[0].endswith("--")))):
-        raise Hold("use an exact legacy filename, prefixed with its cwd bucket for direct sessions")
+    if (len(parts) != 2 or not SESSION.fullmatch(parts[-1])
+            or not (parts[0].startswith("--") and parts[0].endswith("--"))):
+        raise Hold("use an exact legacy filename prefixed with its cwd bucket")
     return Path(*parts)
 
 
@@ -349,8 +353,8 @@ def legacy_dirs(agent, root):
     dirs = {}
     legacy_dir(agent)
     private_dir(root / "archive")
-    for route, name in (("direct", "sessions"), ("proxy", "work-proxy-sessions")):
-        for archived, path in ((False, agent / name), (True, root / "archive" / ("legacy-" + route))):
+    for route, name, archive in (("direct", "sessions", "legacy-direct"), ("retired", RETIRED, "legacy-proxy")):
+        for archived, path in ((False, agent / name), (True, root / "archive" / archive)):
             if os.path.lexists(path):
                 (private_dir if archived else legacy_dir)(path)
                 dirs[route, archived] = path
@@ -383,7 +387,7 @@ def legacy_plan(agent, root, route, keys, now=None):
     source_root = dirs.get((route, False))
     if source_root is None:
         raise Hold("selected legacy store is missing")
-    targets = {source_root / legacy_key(route, key) for key in keys}
+    targets = {source_root / legacy_key(key) for key in keys}
     budget = Budget()
     check_handles(dirs.values(), budget)
     cutoff = (time.time() if now is None else now) - WEEK
@@ -422,7 +426,7 @@ def legacy_maintenance(command, agent, root, route, keys, plan=None):
     legacy_idle()
     if command == "legacy-restore":
         dirs = legacy_dirs(agent, root)
-        key = legacy_key(route, keys[0])
+        key = legacy_key(keys[0])
         try:
             source = dirs[route, True] / key
             dest = dirs[route, False] / key
@@ -465,15 +469,15 @@ def legacy_maintenance(command, agent, root, route, keys, plan=None):
     return result
 
 
-def selected_path(root, route, filename, archived=False):
+def selected_path(root, filename, archived=False):
     if not SESSION.fullmatch(filename):
         raise Hold("use the exact session filename, not a path")
-    return where(root, route, archived) / filename
+    return where(root, archived) / filename
 
 
-def restore(root, route, filename):
-    source = selected_path(root, route, filename, True)
-    dest = selected_path(root, route, filename)
+def restore(root, filename):
+    source = selected_path(root, filename, True)
+    dest = selected_path(root, filename)
     if os.path.lexists(dest):
         raise Hold("restore destination exists; no overwrite")
     if not owned_file(source.lstat()):
@@ -486,31 +490,21 @@ def restore(root, route, filename):
     return {"status": "restored", "restored": 1}
 
 
-def launch(root, fd, home, agent, route, args):
+def launch(root, fd, home, agent, args):
     if os.environ.get("AKAGENT_TASK_ID") or os.environ.get("AKAGENT_EXECUTION_ID"):
         raise Hold("task-bound launches must use ordinary Pi for recovery references")
     if sys.platform not in ("darwin", "linux"):
         raise Hold("unsupported platform")
     # Never allow these arguments to override the selected storage/profile.
-    forbidden = ("--agent-dir", "--session-dir", "--session", "--fork", "--direct", "--export")
+    forbidden = ("--agent-dir", "--session-dir", "--session", "--fork", "--export")
     if any(arg == key or arg.startswith(key + "=") for key in forbidden for arg in args):
         raise Hold("use --resume or --continue; storage and explicit session paths are not overridable")
     env = os.environ.copy()
-    for key in ("PI_CODING_AGENT_SESSION_DIR", "PI_SESSION_ID", "PI_SESSION_FILE", "OSC7577_TOKEN", "PI_DIRECT"):
+    for key in ("PI_CODING_AGENT_SESSION_DIR", "PI_SESSION_ID", "PI_SESSION_FILE", "OSC7577_TOKEN"):
         env.pop(key, None)
-    directory = where(root, route)
-    if route == "direct":
-        executable = home / ".pi/agent/bin/pi"
-        flags = ["--agent-dir", str(agent), "--session-dir", str(directory)]
-    else:
-        if env.get("MACHINE_CLASS") != "work":
-            raise Hold("proxy route requires a work-machine environment")
-        # The existing proxy shim derives its explicit --session-dir from
-        # this environment variable. Pi's --agent-dir independently restores
-        # the ordinary profile for configuration/auth/resources.
-        executable = Path(__file__).resolve().with_name("pi-work-proxy")
-        env["PI_CODING_AGENT_DIR"] = str(root)
-        flags = ["--agent-dir", str(agent)]
+    directory = where(root)
+    executable = home / ".pi/agent/bin/pi"
+    flags = ["--agent-dir", str(agent), "--session-dir", str(directory)]
     activity = Path(__file__).resolve().parents[1] / "pi/session-retention-activity.ts"
     if not os.access(executable, os.X_OK) or not activity.is_file():
         raise Hold("managed Pi launcher or activity extension unavailable")
@@ -552,7 +546,7 @@ def cli():
     sweep.add_argument("--apply", action="store_true")
     for name in ("restore", "pin"):
         p = cmds.add_parser(name)
-        p.add_argument("route", choices=ROUTES)
+        p.add_argument("store", choices=["direct"])
         p.add_argument("filename")
     for name in ("legacy-plan", "legacy-archive", "legacy-restore"):
         p = cmds.add_parser(name)
@@ -560,10 +554,10 @@ def cli():
         if name == "legacy-archive":
             p.add_argument("--references-checked", required=True, action="store_true", help="attest selected sessions have no external references")
             p.add_argument("--plan", required=True)
-        p.add_argument("route", choices=ROUTES)
+        p.add_argument("route", choices=["direct"])
         p.add_argument("keys", nargs=1 if name == "legacy-restore" else "+")
     run = cmds.add_parser("run")
-    run.add_argument("route", choices=ROUTES)
+    run.add_argument("store", choices=["direct"])
     run.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     os.umask(0o077)
@@ -578,7 +572,7 @@ def cli():
     if command == "audit":
         if os.environ.get("PI_CODING_AGENT_SESSION_DIR"):
             raise Hold("custom session directory set; standard root inventory is not authoritative")
-        print(json.dumps(audit(agent, agent)))
+        print(json.dumps(audit(agent)))
         return 0
     if command == "init":
         if not os.path.lexists(root):
@@ -590,7 +584,7 @@ def cli():
     try:
         if command == "run":
             tail = args.args[1:] if args.args[:1] == ["--"] else args.args
-            launch(root, fd, home, agent, args.route, tail)
+            launch(root, fd, home, agent, tail)
         if not try_lock(fd, fcntl.LOCK_EX):
             print(json.dumps({"status": "busy", "archived": 0}))
             return 0 if command == "sweep" else 2
@@ -601,9 +595,9 @@ def cli():
         elif command == "sweep":
             result = maintain(root, args.apply)
         elif command == "restore":
-            result = restore(root, args.route, args.filename)
+            result = restore(root, args.filename)
         elif command == "pin":
-            path = selected_path(root, args.route, args.filename)
+            path = selected_path(root, args.filename)
             if not owned_file(path.lstat()):
                 raise Hold("session is linked or nonprivate")
             private_dir(root / "keep")

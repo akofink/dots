@@ -74,8 +74,8 @@ ensure_pi_link() {
   if [[ -L "$link" && "$(readlink "$link")" == "$launcher" ]]; then
     return 0
   fi
-  if [[ -e "$link" && ! -L "$link" ]]; then
-    warn "Refusing to replace non-symlink $link; pi may not be the managed install"
+  if [[ -e "$link" ]]; then
+    warn "Refusing to replace $link; pi may not be the managed install"
     return 1
   fi
   mkdir -p "$HOME/.local/bin" && ln -sfn "$launcher" "$link" || {
@@ -231,6 +231,13 @@ install_claude_plugin() {
     return 1
   fi
 }
+
+# Clean up before any CLI can be launched, including on a links-only sync
+# and on machines without private guidance. Verification must stay read-only.
+if [[ "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
+  migrated_codex=$(python3 -B "$DOTS_REPO/bin/retire-llm-routes.py") ||
+    fatal "Failed to retire obsolete LLM settings"
+fi
 
 # Tool installs are best-effort: each helper skips work that is already present
 # and warns instead of aborting on failure. The `|| true` guards keep a single
@@ -688,9 +695,6 @@ link_notes_skill_set() {
       install_symlink "$helper_src" "$HOME/.local/bin/${helper_src##*/}" || failed=1
     fi
   done
-  if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
-    install_symlink "$DOTS_REPO/bin/ai-proxy" "$HOME/.local/bin/ai-proxy" || failed=1
-  fi
   return "$failed"
 }
 
@@ -797,33 +801,6 @@ sync_codex_personal_hooks() {
   fi
   python3 "$DOTS_REPO/bin/claude-work-settings.py" apply \
     "$DOTS_REPO/templates/dot_codex/personal-hooks.json" "$hooks"
-}
-
-# Make the proxy the default Claude Code and Codex route on work hosts with the API-key helper
-# provisioned. Off by default for now, so the defaults converge away; set
-# DOTS_WORK_AI_PROXY_DEFAULTS=1 (or change the default below) to restore them. `ai-proxy claude|codex`
-# still routes a single launch through the proxy either way.
-sync_work_ai_proxy_settings() {
-  local action=remove fragment status=0
-  local enabled="${DOTS_WORK_AI_PROXY_DEFAULTS:-0}"
-  local url="${INTERNAL_AI_PROXY_URL:-https://internal-ai-proxy.us-east-1.prod.atl-paas.net}"
-  local helper="${INTERNAL_AI_PROXY_HELPER:-$HOME/.local/bin/internal-ai-proxy-api-key-helper}"
-  if [[ "$enabled" == 1 && "${MACHINE_CLASS:-personal}" == work && -x "$helper" ]]; then
-    action=apply
-  fi
-
-  fragment=$(mktemp) || return 1
-  jq -n --arg url "$url" --arg helper "$helper" '{
-    model: "claude-sonnet-5-5",
-    apiKeyHelper: $helper,
-    env: {ANTHROPIC_BASE_URL: $url, CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1"}
-  }' > "$fragment" &&
-    python3 "$DOTS_REPO/bin/claude-work-settings.py" "$action" \
-      "$fragment" "$HOME/.claude/settings.json" || status=1
-  rm -f "$fragment"
-  python3 "$DOTS_REPO/bin/codex-ai-proxy-settings.py" "$HOME/.codex/config.toml" \
-    "$action" "$url" "$helper" || status=1
-  return "$status"
 }
 
 set_claude_base_settings() {
@@ -1123,7 +1100,6 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       sync_claude_work_settings
       sync_claude_personal_settings
       sync_codex_personal_hooks
-      sync_work_ai_proxy_settings || status=$?
       sync_claude_agent_inbox
       sync_codex_agent_inbox
 
@@ -1152,7 +1128,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
   if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     exit "$status"
   fi
-  if [[ "$status" -ne 0 ]]; then
+  if [[ "$status" -ne 0 || "${LLM_VERIFY_ONLY:-0}" == 1 ]]; then
     return "$status"
   fi
 fi
@@ -1184,7 +1160,10 @@ mkdir -p \
 sync_codex_work_rules
 retire_codex_default_rules
 
-render_codex_config
+# Do not discard recovered local settings on this or a later warmup.
+if [[ "$migrated_codex" != preserve ]]; then
+  render_codex_config
+fi
 sync_codex_agent_inbox
 eval_template "$DOTS_REPO/templates/dot_codex/rules/dots.rules" "$HOME/.codex/rules/dots.rules" ''
 # Pi settings contain user-managed providers, model lists, and UI preferences.
@@ -1217,7 +1196,6 @@ set_claude_base_settings
 sync_claude_work_settings
 sync_claude_personal_settings
 sync_codex_personal_hooks
-sync_work_ai_proxy_settings || fatal "Failed to synchronize work AI proxy settings"
 sync_claude_agent_inbox
 sync_claude_pi_mcp_servers
 

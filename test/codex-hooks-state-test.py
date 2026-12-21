@@ -20,7 +20,6 @@ def load(name):
 
 
 helper = load("codex-hooks-state")
-proxy = load("codex-ai-proxy-settings")
 
 # Fixture values only; they are not trust hashes for any real hook.
 STATE = '''[hooks.state]
@@ -84,20 +83,6 @@ class Carry(unittest.TestCase):
                     operation(old, TEMPLATE)
                 self.assertEqual(caught.exception.code, helper.NO_PARSER)
 
-    def test_proxy_writes_utf8_whatever_the_locale(self):
-        old = '# caf\u00e9\u2028# END dots ai-proxy provider\n[hooks.state."caf\u00e9\u2028\u00a0:stop:0:0"]\n' \
-              'trusted_hash = "fixture" # \u00a0\n'
-        env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.toml"
-            path.write_bytes(old.encode())
-            for mode in ("apply", "remove"):
-                subprocess.run([sys.executable, str(ROOT / "bin/codex-ai-proxy-settings.py"), str(path), mode,
-                                "https://example.invalid", "/h"], check=True, env=env)
-                self.assertEqual(state(path.read_bytes().decode()), state(old), mode)
-            self.assertIn("# caf\u00e9\u2028# END", path.read_bytes().decode())
-        self.assertNotIn('#', helper.carry(old, TEMPLATE))
-
     def test_notify_installer_keeps_bytes(self):
         spec = importlib.util.spec_from_file_location("signals_install", ROOT / "tmux-agent-signals/install.py")
         installer = importlib.util.module_from_spec(spec)
@@ -160,21 +145,6 @@ class Carry(unittest.TestCase):
     def test_type_changes_are_refused(self):
         with self.assertRaises(helper.CarryError):
             helper.check('[hooks.state.k]\nenabled = true\n', '[hooks.state.k]\nenabled = 1\n')
-
-    def test_proxy_block_removal_keeps_state(self):
-        enabled = proxy.configure(TEMPLATE, True, "https://example.invalid", "/h")
-        inside = enabled.replace(proxy.PROVIDER_END, "\n" + STATE + proxy.PROVIDER_END)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.toml"
-            for mode in ("apply", "remove"):
-                path.write_text(inside)
-                command = [sys.executable, str(ROOT / "bin/codex-ai-proxy-settings.py"), str(path), mode,
-                           "https://example.invalid", "/h"]
-                subprocess.run(command, check=True)
-                result = path.read_text()
-                self.assertEqual(state(result), state(STATE), mode)
-                subprocess.run(command, check=True)
-                self.assertEqual(path.read_text(), result, mode)
 
 
 class Setup(unittest.TestCase):
@@ -292,21 +262,13 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if existing:
                 (shared / "config.toml").write_text(existing)
             self.run_functions("render_codex_config; sync_codex_agent_inbox")
-            subprocess.run([sys.executable, str(ROOT / "bin/codex-ai-proxy-settings.py"), str(self.config), "apply",
-                            "https://example.invalid", "/h"], check=True, capture_output=True)
             self.assertEqual([p.read_text() for p in shared.iterdir()], [existing] if existing else [])
 
     def test_cr_files_are_left_byte_for_byte(self):
-        enabled = proxy.configure(TEMPLATE + "\n" + STATE, True, "https://example.invalid", "/h")
-        for content in (enabled.replace("\n", "\r\n").encode(),
+        for content in ((TEMPLATE + STATE).replace("\n", "\r\n").encode(),
                         b'a = 1\r[hooks.state.k]\rtrusted_hash = "x"\r'):
             self.config.write_bytes(content)
             self.run_functions("render_codex_config; sync_codex_agent_inbox")
-            for mode in ("apply", "remove"):
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / "bin/codex-ai-proxy-settings.py"), str(self.config), mode,
-                     "https://example.invalid", "/h"], check=True, capture_output=True, text=True)
-                self.assertIn("left unchanged", result.stderr)
             self.assertEqual(self.config.read_bytes(), content)
 
     def test_a_config_appearing_meanwhile_is_not_replaced(self):

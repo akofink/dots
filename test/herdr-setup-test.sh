@@ -63,10 +63,15 @@ grep -q 'layout.clone' <<<"$out" || assertion_failed "no one-time layout command
 [[ ! -e "$app/layouts/personal.json" ]] || assertion_failed 'cloned a layout'
 
 # Second run changes nothing (file bytes and mtimes).
-before=$(cksum "$app/settings.json" "$app/mods/vim-peek/"*; stat -c %Y "$app/settings.json" "$app/mods/vim-peek/mod.json")
+snapshot() {
+  cksum "$app/settings.json" "$app/mods/vim-peek/"* || return 1
+  python3 -c 'import os, sys; print([os.stat(p).st_mtime_ns for p in sys.argv[1:]])' \
+    "$app/settings.json" "$app/mods/vim-peek/mod.json"
+}
+before=$(snapshot)
 sleep 1
 run_setup "$app" >/dev/null
-after=$(cksum "$app/settings.json" "$app/mods/vim-peek/"*; stat -c %Y "$app/settings.json" "$app/mods/vim-peek/mod.json")
+after=$(snapshot)
 [[ "$before" == "$after" ]] || assertion_failed 'second run changed files'
 
 # A personal layout also gets the keys, and the layout line is not printed.
@@ -152,7 +157,7 @@ grep -q 'Cloned Herdr layout' <<<"$out" || assertion_failed "no clone line: $out
   assertion_failed 'changed the shipped layout'
 before=$(cksum "$lay/layouts/personal.json" "$lay/settings.json")
 out=$(run_setup "$lay")
-[[ "$(wc -l < "$lay/.clones")" == 1 ]] || assertion_failed 'cloned twice'
+[[ "$(wc -l < "$lay/.clones")" -eq 1 ]] || assertion_failed 'cloned twice'
 ! grep -q 'Cloned' <<<"$out" || assertion_failed 'second run cloned'
 [[ "$before" == "$(cksum "$lay/layouts/personal.json" "$lay/settings.json")" ]] || assertion_failed 'second run changed layout files'
 
