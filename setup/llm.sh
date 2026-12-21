@@ -61,13 +61,38 @@ install_llm_cli() {
 # shellcheck source=setup/npm-clis.sh
 source "$script_dir/npm-clis.sh"
 
+# Links the managed Pi launcher onto PATH. The official installer only does this
+# when ~/.local/bin is on its PATH, which the isolated installer PATH below omits.
+ensure_pi_link() {
+  local launcher="$HOME/.pi/agent/bin/pi"
+  local link="$HOME/.local/bin/pi"
+
+  if [[ ! -x "$launcher" ]]; then
+    warn "Pi managed launcher $launcher not found; cannot link pi onto PATH"
+    return 1
+  fi
+  if [[ -L "$link" && "$(readlink "$link")" == "$launcher" ]]; then
+    return 0
+  fi
+  if [[ -e "$link" && ! -L "$link" ]]; then
+    warn "Refusing to replace non-symlink $link; pi may not be the managed install"
+    return 1
+  fi
+  mkdir -p "$HOME/.local/bin" && ln -sfn "$launcher" "$link" || {
+    warn "Failed to link $link to $launcher"
+    return 1
+  }
+  echo "Linked $link -> $launcher"
+}
+
 install_pi_coding_agent() {
   local managed_marker="$HOME/.pi/agent/install/managed-install.json"
   local node_path npm_path install_script installer_bin
 
-  if [[ -f "$managed_marker" && -x "$HOME/.local/bin/pi" ]]; then
+  if [[ -f "$managed_marker" && -x "$HOME/.pi/agent/bin/pi" ]]; then
     echo "Pi Coding Agent managed install already present; skipping."
-    return 0
+    ensure_pi_link
+    return
   fi
 
   if ! command -v curl >/dev/null 2>&1; then
@@ -109,6 +134,7 @@ install_pi_coding_agent() {
     return 1
   fi
   rm -rf "$installer_bin" "$install_script"
+  ensure_pi_link
 }
 
 # install_pi_extension <name> <source>
