@@ -1,6 +1,7 @@
 # Herdr desktop preferences
 
-`setup.sh` (module `herdr`, so `syncdots` too) applies this on any machine that has the app: it
+`setup.sh` (module `herdr`) applies this on any machine that has the app. `syncdots` only pulls the
+files; it does not run this module, so after a change run `./setup.sh --only herdr`. The module
 merges `settings-fragment.json` into the app's `settings.json`, copies `themes/*.json` into the
 app's `themes/`, and installs or refreshes the vim-peek mod. Without the app it does nothing and
 prints nothing; it needs no network, never prompts, and a failure there does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
@@ -68,7 +69,7 @@ To do it by hand, on each machine that shows the window:
    first time it sees the mod; put any image viewer before it), then run
    `herdr-app check <app home>/mods/vim-peek`.
 
-Setup repeats step 2 whenever it runs, so an update to this repository reaches the app on the next sync.
+Setup repeats step 2 whenever it runs, so an update to this repository reaches the app on the next `./setup.sh --only herdr`.
 
 Revert (also set `DOTS_HERDR=0`, or setup clones and installs again): `herdr/install-vim-peek.sh remove`, then `herdr-app do layout.switch '{"name":"main"}'` and
 delete `layouts/personal.json` in the app home. Deleting `vim-peek` from `link_handlers` alone turns
