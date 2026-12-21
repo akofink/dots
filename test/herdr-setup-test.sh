@@ -8,12 +8,34 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo/test/assert.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/home"
+mkdir -p "$tmp/home" "$tmp/fake"
+# A fake herdr-app, so the real app is never reached. FAKE_APP is the app home; its .shown file
+# holds the shown layout (absent: app not running). layout.clone copies it to a personal layout.
+cat > "$tmp/fake/herdr-app" <<'FAKE'
+#!/usr/bin/env python3
+import json, sys, os
+app = os.environ["FAKE_APP"]
+shown = os.path.join(app, ".shown")
+if sys.argv[1:2] == ["status"]:
+    if not os.path.exists(shown):
+        sys.exit(1)
+    print(json.dumps({"layout": open(shown).read().strip()}))
+elif sys.argv[1:3] == ["do", "layout.clone"]:
+    args = json.loads(sys.argv[3])
+    data = json.load(open(f"{app}/layouts/{args['name']}.json"))
+    data["cloned_from"] = {"name": args["name"]}
+    json.dump(data, open(f"{app}/layouts/{args['as']}.json", "w"))
+    open(shown, "w").write(args["as"])
+    open(f"{app}/.clones", "a").write("clone\n")
+else:
+    sys.exit(2)
+FAKE
+chmod +x "$tmp/fake/herdr-app"
 
 run_setup() { # run_setup <app home or empty> [extra env...]
   local app=$1
   shift
-  env -i PATH="$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" "$@" \
+  env -i PATH="$tmp/fake:$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" FAKE_APP="$app" "$@" \
     bash -c 'source "$DOTS_REPO/setup/herdr.sh"' 2>&1
 }
 
@@ -49,7 +71,8 @@ after=$(cksum "$app/settings.json" "$app/mods/vim-peek/"*; stat -c %Y "$app/sett
 
 # A personal layout also gets the keys, and the layout line is not printed.
 mkdir -p "$app/layouts"
-printf '{"id":"root"}\n' > "$app/layouts/personal.json"
+printf '{"id":"root","cloned_from":{"name":"main"},"link_handlers":["vim-peek"]}\n' > "$app/layouts/personal.json"
+printf personal > "$app/.shown"
 out=$(run_setup "$app")
 got=$(jq -S -c .layouts.personal "$app/settings.json")
 [[ "$got" == '{"helpers":"folded","sidebar_button":"rail","space_marks":"letter"}' ]] ||
@@ -109,7 +132,56 @@ printf '{}\n' > "$wsl/.config/herdr-app/settings.json"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$wsl" > "$tmp/fakebin/wslpath"
 printf '#!/usr/bin/env bash\nprintf "C:\\\\Users\\\\x\\r\\n"\n' > "$tmp/fakebin/cmd.exe"
 chmod +x "$tmp/fakebin/wslpath" "$tmp/fakebin/cmd.exe"
-env -i PATH="$tmp/fakebin:$PATH" HOME="$tmp/home2" DOTS_REPO="$repo" \
+env -i PATH="$tmp/fakebin:$tmp/fake:$PATH" FAKE_APP="$wsl/.config/herdr-app" HOME="$tmp/home2" DOTS_REPO="$repo" \
   bash -c 'source "$DOTS_REPO/setup/herdr.sh"' >/dev/null 2>&1
 [[ "$(jq -c .layouts.main.helpers "$wsl/.config/herdr-app/settings.json")" == '"folded"' ]] || assertion_failed 'WSL app home not used'
 [[ -f "$wsl/.config/herdr-app/mods/vim-peek/mod.json" ]] || assertion_failed 'WSL mod missing'
+
+# Layout: a shown shipped layout is cloned to personal, shown, given the handler; only once.
+lay=$tmp/lay
+mkdir -p "$lay/layouts"
+printf '{}\n' > "$lay/settings.json"
+printf '{"id":"root"}\n' > "$lay/layouts/main.json"
+printf main > "$lay/.shown"
+out=$(run_setup "$lay")
+grep -q 'Cloned Herdr layout' <<<"$out" || assertion_failed "no clone line: $out"
+[[ "$(<"$lay/.shown")" == personal ]] || assertion_failed 'personal layout not shown'
+[[ "$(jq -c .link_handlers "$lay/layouts/personal.json")" == '["vim-peek"]' ]] || assertion_failed 'handler not added'
+[[ "$(jq -c .layouts.personal.helpers "$lay/settings.json")" == '"folded"' ]] || assertion_failed 'settings not applied to the new personal layout'
+[[ "$(jq -c .id "$lay/layouts/main.json")" == '"root"' && -z "$(jq -c .cloned_from "$lay/layouts/main.json" | grep -v null)" ]] ||
+  assertion_failed 'changed the shipped layout'
+before=$(cksum "$lay/layouts/personal.json" "$lay/settings.json")
+out=$(run_setup "$lay")
+[[ "$(wc -l < "$lay/.clones")" == 1 ]] || assertion_failed 'cloned twice'
+! grep -q 'Cloned' <<<"$out" || assertion_failed 'second run cloned'
+[[ "$before" == "$(cksum "$lay/layouts/personal.json" "$lay/settings.json")" ]] || assertion_failed 'second run changed layout files'
+
+# A shown personal layout lacking the handler gets it added, nothing else changed.
+printf '{"id":"mine","cloned_from":{"name":"main"},"link_handlers":["img"]}\n' > "$lay/layouts/personal.json"
+run_setup "$lay" >/dev/null
+[[ "$(jq -c .link_handlers "$lay/layouts/personal.json")" == '["img","vim-peek"]' && "$(jq -r .id "$lay/layouts/personal.json")" == mine ]] ||
+  assertion_failed 'handler not appended to the personal layout'
+
+# An existing personal layout that is not shown is never overwritten.
+ex=$tmp/ex
+mkdir -p "$ex/layouts"
+printf '{}\n' > "$ex/settings.json"
+printf '{"id":"root"}\n' > "$ex/layouts/main.json"
+printf '{"id":"keep"}\n' > "$ex/layouts/personal.json"
+printf main > "$ex/.shown"
+out=$(run_setup "$ex")
+[[ "$(<"$ex/layouts/personal.json")" == '{"id":"keep"}' && ! -e "$ex/.clones" ]] || assertion_failed 'overwrote or cloned over personal'
+grep -q 'layout.switch' <<<"$out" || assertion_failed "no switch hint: $out"
+
+# A shipped layout whose handler already works, and an app that is not running, change nothing.
+ok=$tmp/ok
+mkdir -p "$ok/layouts"
+printf '{}\n' > "$ok/settings.json"
+printf '{"link_handlers":["vim-peek"]}\n' > "$ok/layouts/main.json"
+printf main > "$ok/.shown"
+run_setup "$ok" >/dev/null
+[[ ! -e "$ok/.clones" && ! -e "$ok/layouts/personal.json" ]] || assertion_failed 'cloned though the handler works'
+rm "$ok/.shown"
+printf '{"id":"root"}\n' > "$ok/layouts/main.json"
+out=$(run_setup "$ok")
+[[ ! -e "$ok/layouts/personal.json" ]] && grep -q 'layout.clone' <<<"$out" || assertion_failed "app not running: $out"

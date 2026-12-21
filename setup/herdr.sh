@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
 # Apply the Herdr desktop app's managed settings and refresh the vim-peek mod. A no-op without
-# the app; never fails setup. Opt out with DOTS_HERDR=0. See herdr/README.md.
+# the app; never fails setup. Clones the shown shipped layout to a personal one when vim-peek
+# needs it. Opt out with DOTS_HERDR=0. See herdr/README.md.
 if [[ -n "${HERDR_SETUP_COMPLETE:-}" ]]; then
   return
 fi
@@ -21,13 +22,12 @@ herdr_setup() {
   [[ -n "$app" && -d "$app" ]] || return 0
 
   echo "Herdr app found at $app"
-  python3 "$herdr_dir/apply-settings.py" "$app" "$herdr_dir/settings-fragment.json" ||
-    echo "Herdr settings not applied: the merge failed." >&2
   HERDR_APP_HOME="$app" "$herdr_dir/install-vim-peek.sh" ||
     echo "Herdr vim-peek mod not installed." >&2
-  if [[ ! -f "$app/layouts/personal.json" ]]; then
-    echo "vim-peek needs a personal layout; once, run: herdr-app do layout.clone '{\"name\":\"main\",\"as\":\"personal\"}'"
-  fi
+  python3 "$herdr_dir/ensure-layout.py" "$app" ||
+    echo "Herdr layout check failed." >&2
+  python3 "$herdr_dir/apply-settings.py" "$app" "$herdr_dir/settings-fragment.json" ||
+    echo "Herdr settings not applied: the merge failed." >&2
   return 0
 }
 herdr_setup || true

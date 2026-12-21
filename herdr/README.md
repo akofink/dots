@@ -39,9 +39,16 @@ opens (Herdr 0.1.21).
 
 It is trusted code with command access. It needs `hc` and `vim` on the machine with the file.
 
-Setup installs the mod (step 2 below) on each run, but does not clone or switch layouts: cloning
-`main` stops that layout receiving Herdr's updates, so step 1 stays yours. Until a personal layout
-exists, setup prints the one command. To do it by hand, on each machine that shows the window:
+Setup does steps 1 and 2 below, only as needed (`ensure-layout.py`, then the mod install):
+
+- If a shipped layout (such as `main`) is shown and does not already run the handler, setup clones
+  it to `personal` and shows it, and prints one line saying so. **Cost:** the copy no longer
+  receives Herdr's updates to `main`.
+- If a personal layout is shown, setup only adds `vim-peek` to its `link_handlers` when missing.
+- It never overwrites `layouts/personal.json`: if one exists but is not shown, setup prints the
+  `layout.switch` command and changes nothing. Without a running app it prints the clone command.
+
+To do it by hand, on each machine that shows the window:
 
 1. Link handlers only work from a personal layout. If the shown layout is a shipped one (`main`),
    duplicate it once: `herdr-app do layout.clone '{"name":"main","as":"personal"}'`. A duplicate
@@ -53,7 +60,7 @@ exists, setup prints the one command. To do it by hand, on each machine that sho
 
 Setup repeats step 2 whenever it runs, so an update to this repository reaches the app on the next sync.
 
-Revert: `herdr/install-vim-peek.sh remove`, then `herdr-app do layout.switch '{"name":"main"}'` and
+Revert (also set `DOTS_HERDR=0`, or setup clones and installs again): `herdr/install-vim-peek.sh remove`, then `herdr-app do layout.switch '{"name":"main"}'` and
 delete `layouts/personal.json` in the app home. Deleting `vim-peek` from `link_handlers` alone turns
 it off.
 

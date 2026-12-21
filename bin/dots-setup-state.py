@@ -14,7 +14,7 @@ DEPENDENCIES = {
     "tmuxinator": ("setup/rbenv.sh",),
     "glow": ("setup/go.sh",),
     "akagent": ("setup/go.sh",),
-    "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/mods/vim-peek/mod.json", "herdr/mods/vim-peek/link.js", "herdr/mods/vim-peek/main.js", "herdr/mods/vim-peek/path.js"),
+    "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/ensure-layout.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/mods/vim-peek/mod.json", "herdr/mods/vim-peek/link.js", "herdr/mods/vim-peek/main.js", "herdr/mods/vim-peek/path.js"),
 }
 
 
