@@ -1,12 +1,22 @@
 # Herdr desktop preferences
 
-Opt-in and applied by hand; setup installs nothing from here.
+`setup.sh` (module `herdr`, so `syncdots` too) applies this on any machine that has the app: it
+merges `settings-fragment.json` into the app's `settings.json` and installs or refreshes the
+vim-peek mod. Without the app it does nothing and prints nothing; it needs no network, never
+prompts, and a failure there does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
+profile's `.config/herdr-app` on WSL, otherwise `~/.config/herdr-app`.
 
 `settings-fragment.json` is what a trial of the stock sidebar kept: helper rows folded (a blocked
-helper still unfolds) and letter space marks. Set the same choices in Settings > Look, or merge the
-`layouts.main` keys into the app's `settings.json` without replacing the file (on Windows,
-`%USERPROFILE%\.config\herdr-app\settings.json`). The window applies them without a restart.
-To undo, remove `space_marks` and `helpers`.
+helper still unfolds) and letter space marks. The fragment is the managed default: its keys are
+set on every run, in `layouts.main` and also in `layouts.personal` when that layout exists, so a
+different value you set for one of those keys in Settings is put back. Every other key and value in
+`settings.json` is preserved. A missing or invalid `settings.json` is not written; setup says so.
+The window applies the keys without a restart.
+
+Opt out: set `DOTS_HERDR=0` in the environment of setup (nothing is applied or installed). To
+revert the settings, remove `space_marks` and `helpers` (and `sidebar_button`) from `layouts.main`
+and `layouts.personal`, and run `herdr/install-vim-peek.sh remove`; without the opt-out the next
+setup applies them again.
 
 A folded parent can show Done while its helpers are still working; the helper count beside it opens them.
 
@@ -29,7 +39,9 @@ opens (Herdr 0.1.21).
 
 It is trusted code with command access. It needs `hc` and `vim` on the machine with the file.
 
-Install, on each machine that shows the window:
+Setup installs the mod (step 2 below) on each run, but does not clone or switch layouts: cloning
+`main` stops that layout receiving Herdr's updates, so step 1 stays yours. Until a personal layout
+exists, setup prints the one command. To do it by hand, on each machine that shows the window:
 
 1. Link handlers only work from a personal layout. If the shown layout is a shipped one (`main`),
    duplicate it once: `herdr-app do layout.clone '{"name":"main","as":"personal"}'`. A duplicate
@@ -39,7 +51,7 @@ Install, on each machine that shows the window:
    first time it sees the mod; put any image viewer before it), then run
    `herdr-app check <app home>/mods/vim-peek`.
 
-Run step 2 again after updating this repository.
+Setup repeats step 2 whenever it runs, so an update to this repository reaches the app on the next sync.
 
 Revert: `herdr/install-vim-peek.sh remove`, then `herdr-app do layout.switch '{"name":"main"}'` and
 delete `layouts/personal.json` in the app home. Deleting `vim-peek` from `link_handlers` alone turns

@@ -6,17 +6,9 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/mods/vim-peek" && pwd)
 
-app_home=${HERDR_APP_HOME:-}
-if [[ -z "$app_home" ]]; then
-  if command -v wslpath >/dev/null 2>&1; then
-    # Windows programs are not always on PATH.
-    cmd=$(command -v cmd.exe || echo /mnt/c/Windows/System32/cmd.exe)
-    windows_home=$(cd /mnt/c && "$cmd" /d /c 'echo %USERPROFILE%' | tr -d '\r')
-    app_home=$(wslpath -u "$windows_home")/.config/herdr-app
-  else
-    app_home=$HOME/.config/herdr-app
-  fi
-fi
+# shellcheck source=herdr/app-home.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/app-home.sh"
+app_home=$(herdr_app_home)
 [[ -d "$app_home" ]] || {
   echo "No Herdr app home at $app_home; set HERDR_APP_HOME." >&2
   exit 1
@@ -26,11 +18,12 @@ target=$app_home/mods/vim-peek
 case ${1:-install} in
   install)
     mkdir -p "$target"
+    changed=0
     # mod.json last: it is what makes the app offer the mod clicks.
     for file in path.js link.js main.js mod.json; do
-      cp "$source_dir/$file" "$target/$file"
+      cmp -s "$source_dir/$file" "$target/$file" || { cp "$source_dir/$file" "$target/$file"; changed=1; }
     done
-    echo "Installed vim-peek in $target"
+    if ((changed)); then echo "Installed vim-peek in $target"; else echo "vim-peek already current in $target"; fi
     ;;
   remove)
     rm -rf -- "$target"

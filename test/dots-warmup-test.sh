@@ -21,7 +21,7 @@ c=$(python3 "$repo/bin/dots-setup-state.py" llm "$tmp/dots" "$tmp/notes")
 # --changed selection and --dry-run do not touch state or run modules.
 state="$tmp/dots-setup"
 mkdir -p "$state"
-for module in http aws vim tmux zsh llm rbenv go tmuxinator glow ghostty akagent; do
+for module in http aws vim tmux zsh llm rbenv go tmuxinator glow ghostty herdr akagent; do
   printf '%s\n' "$(python3 "$repo/bin/dots-setup-state.py" "$module" "$repo" "$tmp/notes")" > "$state/$module"
 done
 before=$(shasum -a 256 "$state"/* | shasum -a 256)
@@ -71,7 +71,7 @@ REPOS_SETUP_COMPLETE=1 DOTS_REPO="$fake_repo" NOTES_REPO="$tmp/notes" XDG_STATE_
   bash "$repo/setup.sh" --changed > "$tmp/pending.out"
 [[ -s "$tmp/pending-state/dots-setup/pending" ]] ||
   assertion_failed 'pending interactive modules were not recorded'
-[[ $(<"$tmp/pending-state/dots-setup/pending") == 'http aws vim tmux zsh rbenv go tmuxinator glow ghostty akagent' ]] ||
+[[ $(<"$tmp/pending-state/dots-setup/pending") == 'http aws vim tmux zsh rbenv go tmuxinator glow ghostty herdr akagent' ]] ||
   assertion_failed 'the pending interactive module list was wrong'
 mkdir -p "$tmp/pending-state/dots-warmup" "$tmp/actions"
 printf 'warmup.log\n' > "$tmp/pending-state/dots-warmup/failure"
