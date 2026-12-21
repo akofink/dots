@@ -144,7 +144,7 @@ test "$(cat "$home/dev/CLAUDE.md")" = hand-written
 rm "$home/dev/CLAUDE.md"
 test "$(jq -r .autoMemoryEnabled "$home/.claude/settings.json")" = false
 test "$(jq -r .permissions.defaultMode "$home/.claude/settings.json")" = auto
-test "$(jq -r .theme "$home/.claude/settings.json")" = light
+test "$(jq -r .theme "$home/.claude/settings.json")" = auto
 assert_retired_rules
 for helper in "${helper_scripts[@]}"; do
   test "$(readlink "$home/.local/bin/${helper##*/}")" = "$notes_repo/agents/skills/$helper"
@@ -252,7 +252,7 @@ env \
 
 test ! -e "$home/.codex/rules/work.rules"
 test "$(jq -c .sandbox "$home/.claude/settings.json")" = null
-test "$(jq -r .theme "$home/.claude/settings.json")" = light
+test "$(jq -r .theme "$home/.claude/settings.json")" = auto
 assert_retired_rules
 test ! -e "$home/dev/AGENTS.bbc-core.md"
 test ! -e "$home/dev/AGENTS.dss.md"

@@ -77,7 +77,7 @@
   },
   "feedbackDrafts": "off",
   "effortLevel": "high",
-  "theme": "light",
+  "theme": "auto",
   "editorMode": "vim",
   "agentPushNotifEnabled": true,
   "skipDangerousModePermissionPrompt": true,
