@@ -93,7 +93,7 @@ import hashlib
 import json
 from multiprocessing import get_context
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import signal
@@ -1223,7 +1223,10 @@ def ignored_paths(path):
 
 
 def archive_plan(path):
-    ignored = [rel.rstrip("/") for rel in ignored_paths(path) if rel]
+    listed = [rel.rstrip("/") for rel in ignored_paths(path) if rel]
+    # Git can list an ignored directory and also paths inside it; the directory already covers those.
+    names = set(listed)
+    ignored = [rel for rel in listed if not any(str(parent) in names for parent in PurePosixPath(rel).parents)]
     expected, budget = {}, [ARCHIVE_MAX_BYTES]
     for rel in ignored:
         expected.update(archive_manifest(path, rel, budget))
@@ -1232,6 +1235,16 @@ def archive_plan(path):
         raise SystemExit(f"notes-task: ignored files in {path.name} total {total} bytes, over the "
                          f"{ARCHIVE_MAX_BYTES} byte archive cap; keeping the checkout")
     return ignored, expected
+
+
+def remove_partial_archive(dest):
+    """Remove the directory a failed archive_ignored call created."""
+    try:
+        for directory, _, _ in os.walk(dest):
+            os.chmod(directory, 0o700)  # copied directory modes may forbid removal
+        shutil.rmtree(dest)
+    except OSError as error:
+        print(f"notes-task: could not remove partial archive {dest}: {error}", file=sys.stderr)
 
 
 def archive_ignored(path):
@@ -1251,37 +1264,41 @@ def archive_ignored(path):
             continue
     else:
         raise SystemExit(f"notes-task: no unused archive directory under {parent}; keeping the checkout")
-    skipped = {rel: item[0] for rel, item in expected.items() if item[0] in SKIPPED_KINDS}
-    special = {str(path / rel) for rel in skipped}
+    try:
+        skipped = {rel: item[0] for rel, item in expected.items() if item[0] in SKIPPED_KINDS}
+        special = {str(path / rel) for rel in skipped}
 
-    def skip_special(directory, names):
-        return {name for name in names if os.path.join(directory, name) in special}
+        def skip_special(directory, names):
+            return {name for name in names if os.path.join(directory, name) in special}
 
-    for rel in ignored:
-        if rel in skipped:
-            continue
-        source, target = path / rel, dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if expected[rel][0] == "dir":
-                shutil.copytree(source, target, symlinks=True, ignore=skip_special)
-            else:
-                shutil.copy2(source, target, follow_symlinks=False)
-        except (OSError, shutil.Error) as error:
-            raise SystemExit(f"notes-task: could not archive {rel} to {dest}: {error}; keeping the checkout")
-    actual = {}
-    for rel in ignored:
-        if rel not in skipped:
-            actual.update(archive_manifest(dest, rel))
-    copied = {rel: item for rel, item in expected.items() if rel not in skipped}
-    if actual != copied or archive_plan(path) != (ignored, expected):
-        raise SystemExit(f"notes-task: archive at {dest} does not match {path}; keeping the checkout")
-    if skipped:
-        # Beside the archive, so it cannot collide with an archived name.
-        record = dest.with_name(f"{dest.name}.skipped.txt")
-        record.write_text("".join(f"{kind}\t{rel}\n" for rel, kind in sorted(skipped.items())))
-        print(f"notes-task: {path.name}: skipped {len(skipped)} socket or FIFO path(s), recorded in {record}",
-              file=sys.stderr)
+        for rel in ignored:
+            if rel in skipped:
+                continue
+            source, target = path / rel, dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if expected[rel][0] == "dir":
+                    shutil.copytree(source, target, symlinks=True, ignore=skip_special)
+                else:
+                    shutil.copy2(source, target, follow_symlinks=False)
+            except (OSError, shutil.Error) as error:
+                raise SystemExit(f"notes-task: could not archive {rel} to {dest}: {error}; keeping the checkout")
+        actual = {}
+        for rel in ignored:
+            if rel not in skipped:
+                actual.update(archive_manifest(dest, rel))
+        copied = {rel: item for rel, item in expected.items() if rel not in skipped}
+        if actual != copied or archive_plan(path) != (ignored, expected):
+            raise SystemExit(f"notes-task: archive at {dest} does not match {path}; keeping the checkout")
+        if skipped:
+            # Beside the archive, so it cannot collide with an archived name.
+            record = dest.with_name(f"{dest.name}.skipped.txt")
+            record.write_text("".join(f"{kind}\t{rel}\n" for rel, kind in sorted(skipped.items())))
+            print(f"notes-task: {path.name}: skipped {len(skipped)} socket or FIFO path(s), recorded in {record}",
+                  file=sys.stderr)
+    except BaseException:
+        remove_partial_archive(dest)
+        raise
     # The source travels with the recovery checkout, including writes after verification.
     return dest
 

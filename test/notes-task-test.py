@@ -1719,6 +1719,14 @@ else:
         [helper] = [node for node in tree.body if getattr(node, "name", "") == "delete_ref"]
         self.assertIn("git('update-ref', '-d', ref, tip)", ast.unparse(helper))
         tree.body.remove(helper)
+        # One tree removal: the archive directory that a failed archive_ignored call itself created.
+        [partial] = [node for node in tree.body if getattr(node, "name", "") == "remove_partial_archive"]
+        self.assertEqual(ast.unparse(partial).count("shutil.rmtree(dest)"), 1)
+        self.assertEqual(ast.unparse(partial).count("shutil.rmtree("), 1)
+        tree.body.remove(partial)
+        [archiver] = [node for node in tree.body if getattr(node, "name", "") == "archive_ignored"]
+        self.assertEqual(ast.unparse(tree).count("remove_partial_archive("), 1)
+        self.assertIn("remove_partial_archive(dest)", ast.unparse(archiver))
         source = ast.unparse(tree)
         for operation in ("shutil.rmtree(", "'branch', '-D'", "'branch', '-d'", "'worktree', 'prune'",
                           "'worktree', 'remove'", "'update-ref', '-d'"):
@@ -2812,6 +2820,21 @@ print(json.dumps({"terminals": [{"address": "t1", "cwd": "/elsewhere"}]}))
         self.assertFalse(path.exists())
         self.assertEqual((old / "unique.txt").read_text(), "older evidence")
         self.assertEqual([p.read_text() for p in self.archived("clash", "tmp/unique.txt")], ["unique evidence"])
+
+    def test_archive_copies_overlapping_ignored_paths_once(self):
+        path = self.open_and_commit("overlap")
+        self.tool("publish", "overlap")
+        (self.notes / ".git" / "info" / "exclude").write_text("*.log\n__pycache__/\n")
+        (path / "trials" / "__pycache__").mkdir(parents=True)
+        (path / "trials" / "run.log").write_text("log")
+        (path / "trials" / "__pycache__" / "m.pyc").write_text("bytecode")
+        listed = self.git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory").split()
+        self.assertLessEqual({"trials/", "trials/__pycache__/", "trials/run.log"}, set(listed))
+        self.env["NOTES_TASK_ARCHIVE_MAX_BYTES"] = "11"  # exactly the two files, each counted once
+        self.tool("prune", "--idle-hours", "0")
+        self.assertFalse(path.exists())
+        self.assertEqual([p.read_text() for p in self.archived("overlap", "trials/run.log")], ["log"])
+        self.assertEqual([p.read_text() for p in self.archived("overlap", "trials/__pycache__/m.pyc")], ["bytecode"])
 
     def test_archive_failure_holds_the_checkout_and_loses_nothing(self):
         path = self.open_and_commit("stuck")
@@ -4922,18 +4945,26 @@ scope["over_budget"] = lambda: bool(ran_out)
         def interrupt(source, dest, **kwargs):
             dest.mkdir()
             (dest / "a.txt").write_bytes(b"orig")
+            (dest / "sealed").mkdir()
+            (dest / "sealed" / "b.txt").write_bytes(b"part")
+            (dest / "sealed").chmod(0o500)  # copytree keeps source modes, read-only ones included
             raise OSError("interrupted copy")
 
+        earlier = self.notes / "tmp" / "liar" / "20000101T000000Z-0"
+        (earlier / "tmp").mkdir(parents=True)
+        (earlier / "tmp" / "old.txt").write_text("older evidence")
         for copy_attempt, message in ((corrupt, "does not match"), (interrupt, "could not archive")):
             with patch.object(module.shutil, "copytree", side_effect=copy_attempt):
                 with self.assertRaisesRegex(SystemExit, message):
                     module.archive_ignored(path)
             self.assertEqual(original.read_bytes(), b"original")
             self.assertEqual(os.readlink(path / "tmp/link"), "a.txt")
+            self.assertEqual(list(earlier.parent.iterdir()), [earlier], "the partial archive must be removed")
+            self.assertEqual((earlier / "tmp" / "old.txt").read_text(), "older evidence")
         dest = module.archive_ignored(path)
         self.assertEqual((dest / "tmp/a.txt").read_bytes(), original.read_bytes())
         self.assertEqual(os.readlink(dest / "tmp/link"), "a.txt")
-        self.assertEqual(len(list(dest.parent.iterdir())), 3)
+        self.assertEqual(sorted(dest.parent.iterdir()), [earlier, dest])
 
     def test_split_index_and_locked_checkouts_hold_in_preview_and_inventory(self):
         path = self.open_and_commit("split")
