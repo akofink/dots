@@ -938,6 +938,220 @@ else:
         calls = self.sync_calls.read_text().splitlines()
         self.assertEqual(calls, [f"{self.notes.resolve()}\t1\t0"])
 
+    def publish_one(self, task):
+        """Publish a task through the agent clone; returns the result and the published short commit."""
+        self.open_and_commit(task)
+        result = self.tool("publish", task)
+        return result, self.git(self.remote, "rev-parse", "--short", "main")
+
+    def primary_head(self):
+        return self.git(self.operator_notes, "rev-parse", "--short", "HEAD")
+
+    def refresh_lines(self, result):
+        return [line for line in (result.stdout + result.stderr).splitlines() if "primary notes clone" in line]
+
+    def test_publish_fast_forwards_a_clean_primary_clone(self):
+        untracked = self.operator_notes / "operator-untracked.md"
+        untracked.write_text("untracked operator data\n")
+        result, tip = self.publish_one("refresh")
+        self.assertEqual(self.primary_head(), tip)
+        self.assertEqual(self.git(self.operator_notes, "branch", "--show-current"), "main")
+        self.assertEqual((self.operator_notes / "refresh.md").read_text(), "report\n")
+        self.assertEqual(untracked.read_text(), "untracked operator data\n")
+        self.assertEqual(self.refresh_lines(result),
+                         [f"notes-task: primary notes clone {self.operator_notes.resolve()} is at {tip}"])
+
+    def assert_primary_left_alone(self, task, reason):
+        (self.operator_notes / "operator-untracked.md").write_text("untracked operator data\n")
+        before = self.operator_snapshot()
+        result, tip = self.publish_one(task)
+        self.assertIn(f"published docs/{task} at {tip}", result.stdout)
+        after = self.operator_snapshot()
+        # Finding out that the clone diverged takes a fetch, which moves only remote-tracking refs.
+        for snapshot in (before, after):
+            snapshot["refs"] = [ref for ref in snapshot["refs"].splitlines() if not ref.startswith("refs/remotes/")]
+        self.assertEqual(after, before)
+        lines = self.refresh_lines(result)
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        self.assertIn(f"left at {before['head'][:len(tip)]}", lines[0])
+        self.assertIn(reason, lines[0])
+        self.assertIn("`syncdots --quiet`", lines[0])
+
+    def test_publish_leaves_a_dirty_primary_clone_alone(self):
+        (self.operator_notes / "README.md").write_text("operator edit\n")
+        self.assert_primary_left_alone("dirty-primary", "local changes")
+
+    def test_publish_leaves_a_diverged_primary_clone_alone(self):
+        self.git(self.operator_notes, "commit", "--quiet", "--allow-empty", "-m", "operator only")
+        self.assert_primary_left_alone("diverged-primary", "commits that origin/main does not")
+
+    def test_publish_leaves_a_non_main_primary_clone_alone(self):
+        self.git(self.operator_notes, "checkout", "--quiet", "-b", "operator-local")
+        self.assert_primary_left_alone("branch-primary", "not on main")
+
+    def test_publish_leaves_a_primary_clone_mid_operation_alone(self):
+        git_dir = self.operator_notes / ".git"
+        for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "index.lock"):
+            with self.subTest(marker=marker):
+                head = self.git(self.operator_notes, "rev-parse", "HEAD")
+                (git_dir / marker).write_text(head + "\n" if marker != "index.lock" else "")
+                self.assert_primary_left_alone(f"busy-{marker.split('_')[0].split('.')[0].lower()}", f"{marker} is present")
+                (git_dir / marker).unlink()
+
+    def test_publish_does_not_overwrite_an_ignored_file_in_the_primary_clone(self):
+        (self.operator_notes / ".git/info/exclude").write_text("clash.md\n")
+        (self.operator_notes / "clash.md").write_text("only copy\n")
+        before = self.primary_head()
+        result, _ = self.publish_one("clash")
+        self.assertEqual(self.primary_head(), before)
+        self.assertEqual((self.operator_notes / "clash.md").read_text(), "only copy\n")
+        self.assertIn(f"left at {before}", self.refresh_lines(result)[0])
+
+    def test_publish_does_not_wait_for_a_held_fetch_lock_to_refresh(self):
+        # The sync stand-in leaves a process holding fetch.lock, as a syncdots started meanwhile would.
+        self.open_and_commit("contended")
+        before = self.primary_head()
+        ready, stop = self.root / "lock-held", self.root / "lock-release"
+        keeper = self.root / "bin/keep-lock"
+        self.fake(keeper, f"""
+import fcntl, pathlib, time
+held = open({str(self.root / "state/notes-task/fetch.lock")!r}, "a")
+fcntl.flock(held, fcntl.LOCK_EX)
+pathlib.Path({str(ready)!r}).touch()
+end = time.monotonic() + 60
+while not pathlib.Path({str(stop)!r}).exists() and time.monotonic() < end:
+    time.sleep(0.05)
+""")
+        holding_sync = self.root / "bin/holding-sync"
+        self.fake(holding_sync, f"""
+import os, subprocess, sys, time
+subprocess.check_call([{str(self.root / "bin/syncdots")!r}, *sys.argv[1:]])
+if sys.argv[1:] != ["--help"]:
+    subprocess.Popen([{str(keeper)!r}], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while not os.path.exists({str(ready)!r}):
+        time.sleep(0.01)
+""")
+        self.addCleanup(stop.touch)
+        self.env["SYNCDOTS_BIN"] = str(holding_sync)
+        started = time.monotonic()
+        result = self.tool("publish", "contended")
+        self.assertLess(time.monotonic() - started, 30, "it must not wait for the holder")
+        self.assertIn("published docs/contended", result.stdout)
+        self.assertEqual(self.primary_head(), before)
+        lines = self.refresh_lines(result)
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        self.assertIn("fetch.lock is held", lines[0])
+
+    def meddling_git(self, when, script):
+        """Put a git on PATH that runs shell `script` in the primary clone just before Git's `when` command there."""
+        bin_dir = self.root / "meddling-bin"
+        bin_dir.mkdir()
+        git = shlex.quote(shutil.which("git"))
+        repo = shlex.quote(str(self.operator_notes.resolve()))
+        (bin_dir / "git").write_text(f"""#!/usr/bin/env bash
+if [ "$1" = -C ] && [ "$2" = {repo} ] && [ "$3" = {when} ]; then
+  cd {repo} && git() {{ {git} "$@"; }} && {script}
+fi
+exec {git} "$@"
+""")
+        (bin_dir / "git").chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env['PATH']}"
+
+    def test_publish_leaves_a_primary_clone_that_changed_branch_during_the_fetch(self):
+        before = self.git(self.operator_notes, "rev-parse", "HEAD")
+        self.meddling_git("fetch", "git checkout --quiet -b operator-work")
+        result, _ = self.publish_one("switched")
+        self.assertEqual(self.git(self.operator_notes, "rev-parse", "operator-work", "main").split(), [before, before])
+        self.assertIn("not on main", self.refresh_lines(result)[0])
+
+    def test_publish_refresh_never_autostashes(self):
+        self.git(self.operator_notes, "config", "merge.autostash", "true")
+        self.meddling_git("merge", "echo operator edit > README.md")
+        before = self.primary_head()
+        self.open_and_commit("stash", name="README.md")
+        result = self.tool("publish", "stash")
+        self.assertEqual(self.primary_head(), before)
+        self.assertEqual((self.operator_notes / "README.md").read_text(), "operator edit\n")
+        self.assertEqual(self.git(self.operator_notes, "stash", "list"), "")
+        self.assertIn(f"left at {before}", self.refresh_lines(result)[0])
+
+    def test_publish_result_is_out_before_the_refresh_runs(self):
+        self.open_and_commit("unbuffered")
+        env, ready, release = self.blocking_git("fetch")
+        # Block only the primary clone's fetch, not the publication's own.
+        stand_in = self.root / "blocking-bin/git"
+        stand_in.write_text(stand_in.read_text().replace(
+            '[ "$arg" = "$FAKE_GIT_BLOCK" ]',
+            '[ "$arg" = "$FAKE_GIT_BLOCK" ] && [ "$2" = ' + shlex.quote(str(self.operator_notes.resolve())) + ' ]'))
+        publish = self.start("python3", str(TOOL), "publish", "unbuffered", **env)
+        try:
+            self.wait_until_blocked(ready, publish)
+            self.assertIsNotNone(publish.line_containing("published docs/unbuffered", timeout=20),
+                                 "a caller that gives up during the refresh must still have the result")
+        finally:
+            release.touch()
+        status, output = publish.finish()
+        self.assertEqual(status, 0, output)
+
+    def test_publish_says_the_clone_advanced_when_only_the_guidance_notice_fails(self):
+        (self.root / "state").mkdir()
+        (self.root / "state/dots-sync").write_text("not a directory\n")
+        agents = self.notes / "agents"
+        agents.mkdir()
+        (agents / "guidance.md").write_text("changed guidance\n")
+        self.git(self.notes, "add", "agents")
+        self.git(self.notes, "commit", "--quiet", "-m", "Update guidance")
+        result, tip = self.publish_one("notice-fails")
+        self.assertEqual(self.primary_head(), tip)
+        lines = self.refresh_lines(result)
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        self.assertIn(f"is at {tip}, but its guidance notice or render failed", lines[0])
+        self.assertNotIn("Traceback", lines[0])
+        self.assertNotIn("left at", lines[0])
+
+    def test_publish_succeeds_when_the_refresh_cannot_fetch(self):
+        self.git(self.operator_notes, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        before = self.primary_head()
+        result, tip = self.publish_one("no-fetch")
+        self.assertIn(f"published docs/no-fetch at {tip}", result.stdout)
+        self.assertEqual(self.primary_head(), before)
+        lines = self.refresh_lines(result)
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        self.assertIn("fetch", lines[0])
+
+    def guidance_publish(self, home):
+        """Publish a change to shared guidance with HOME as the home directory holding the primary clone."""
+        agents = self.notes / "agents"
+        agents.mkdir()
+        (agents / "global-work.md").write_text("Work guidance\n")
+        (agents / "directions.md").write_text(
+            "# Directions\n\n## d-abc123\n\n- scope: work\n- text: Read this.\n")
+        self.git(self.notes, "add", "agents")
+        self.git(self.notes, "commit", "--quiet", "-m", "Update guidance")
+        self.env.update(HOME=str(home), MACHINE_CLASS="work")
+        return self.publish_one("guidance")
+
+    def test_publish_refresh_marks_and_renders_changed_guidance(self):
+        home = self.root / "home"
+        primary = home / "dev/repos/notes"
+        primary.parent.mkdir(parents=True)
+        self.operator_notes.rename(primary)
+        self.operator_notes = primary
+        self.env["NOTES_REPO"] = str(primary)
+        _, tip = self.guidance_publish(home)
+        self.assertEqual(self.primary_head(), tip)
+        marker = self.root / "state/dots-sync/guidance-changed"
+        self.assertEqual(marker.read_text().strip(), "commit=" + self.git(primary, "rev-parse", "HEAD"))
+        self.assertIn("Read this.", (home / ".config/dots/agents/global-work.md").read_text())
+
+    def test_publish_refresh_renders_no_guidance_from_a_clone_outside_home(self):
+        home = self.root / "home"
+        home.mkdir()
+        _, tip = self.guidance_publish(home)
+        self.assertEqual(self.primary_head(), tip)
+        self.assertTrue((self.root / "state/dots-sync/guidance-changed").exists())
+        self.assertFalse((home / ".config").exists())
+
     def test_publish_lock_refuses_without_merging_and_can_be_retried(self):
         self.open_and_commit("locked")
         lock = self.root / "state/notes-task/publish.lock"

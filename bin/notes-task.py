@@ -7,6 +7,7 @@ Agents call this instead of running git worktree or git branch in the notes repo
                                  restoring it from origin when the task was parked; files that were
                                  uncommitted when it was parked come back uncommitted
   notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync;
+                                 then fast-forward the NOTES_REPO clone when that is safe;
                                  refuses first if a commit it would push is a park checkpoint, or adds a
                                  likely credential or raw dump
   notes-task prune [--dry-run]   remove the task worktrees and branches that origin already holds
@@ -1131,8 +1132,88 @@ def drop_parked_ref(name, branch, tip):
         print(f"notes-task: published, but origin's {ref} could not be removed: {error}", file=sys.stderr)
 
 
+def primary_clone_hold(repo):
+    """Why `repo` must not be fast-forwarded as it stands, or None."""
+    if git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=repo, check=False) != "main":
+        return "it is not on main"
+    for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply",
+                   "index.lock"):
+        if Path(git("rev-parse", "--path-format=absolute", "--git-path", marker, cwd=repo)).exists():
+            return f"{marker} is present, so another operation may be under way"
+    if git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no", cwd=repo):
+        return "it has local changes"
+    return None
+
+
+def announce_guidance(repo, old, new):
+    """Do for a fast-forward what syncdots does for the ones it makes, since a later sync sees no movement:
+    mark changed guidance and render it. Returns why that failed, or None."""
+    dots = Path(__file__).resolve().parents[1]
+    state = PUBLISH_LOCK.parent.parent / "dots-sync"
+    env = {**os.environ, "DOTS_REPO": str(dots), "NOTES_REPO": str(repo), "DOTS_SETUP_ENV_ONLY": "1"}
+    commands = [[sys.executable, str(dots / "bin/dots-guidance-marker.py"), str(repo), old, new, str(state)]]
+    # As in syncdots, only the canonical clone may write HOME's rendered guidance.
+    if repo == (HOME / "dev/repos/notes").resolve():
+        commands.insert(0, ["bash", "-c", 'source "$DOTS_REPO/setup/util.sh" && python3 '
+                            '"$DOTS_REPO/bin/render-agent-guidance.py" --notes "$NOTES_REPO" --class "$MACHINE_CLASS"'])
+    failure = None
+    for command in commands:
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=GIT_TIMEOUT)
+        if result.returncode != 0:
+            failure = (result.stderr.strip().splitlines() or [f"exit {result.returncode}"])[-1]
+    return failure
+
+
+def refresh_primary_clone(repo):
+    """Fast-forward the clone that skills and scripts are read from, after a publication through another one.
+
+    Best effort: it never waits for fetch.lock, never does more than a fast-forward, and nothing here changes
+    the publication's result. Prints one line either way."""
+    if not (repo / ".git").exists():
+        return
+    note, warning = None, None
+    try:
+        try:
+            descriptor = publisher_lock(FETCH_LOCK, 0, "publish-refresh")
+        except SystemExit:
+            note = f"fetch.lock is held ({describe_holder(FETCH_LOCK)})"
+        else:
+            try:
+                note = primary_clone_hold(repo)
+                if note is None:
+                    git("fetch", "--quiet", "origin", cwd=repo, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                    # Again: nothing keeps someone from using the clone while the network is slow.
+                    note = primary_clone_hold(repo)
+                if note is None and not is_ancestor("HEAD", "origin/main", cwd=repo):
+                    note = "it has commits that origin/main does not"
+                if note is None:
+                    old = git("rev-parse", "HEAD", cwd=repo)
+                    git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--quiet", "origin/main",
+                        cwd=repo)
+                    new = git("rev-parse", "HEAD", cwd=repo)
+                    if new != old:
+                        warning = announce_guidance(repo, old, new)
+            finally:
+                release_publisher_lock(descriptor)
+    except (Exception, SystemExit) as error:
+        note = str(error).removeprefix("notes-task: ")
+    try:
+        tip = git("rev-parse", "--short", "HEAD", cwd=repo)
+    except (Exception, SystemExit):
+        tip = "an unknown commit"
+    line, reason = f"notes-task: primary notes clone {repo} is at {tip}", None
+    if note is not None:
+        line, reason = f"notes-task: primary notes clone {repo} left at {tip}", note
+    elif warning is not None:
+        line, reason = line + ", but its guidance notice or render failed", warning
+    if reason is not None:
+        line += f": {' '.join(reason.split())}; run `syncdots --quiet`"
+    print(line, file=sys.stderr)  # stdout stays the publication's own result
+
+
 def cmd_publish(args):
     global NOTES
+    primary = NOTES
     branch, path = f"docs/{args.task_id}", ROOT / args.task_id
     require_task_worktree(args.task_id, path, branch)
     NOTES = repository_for_worktree(path)
@@ -1147,6 +1228,9 @@ def cmd_publish(args):
         cmd_publish_locked(branch, path, no_prune=args.no_prune, descriptor=descriptor)
     finally:
         release_publisher_lock(descriptor)
+    if NOTES != primary:  # a publication through the primary clone has already synced it
+        sys.stdout.flush()  # a caller that times out during the refresh still gets the publication's result
+        refresh_primary_clone(primary)
 
 
 ARCHIVE_MAX_BYTES = int(os.environ.get("NOTES_TASK_ARCHIVE_MAX_BYTES", str(1 << 30)))
