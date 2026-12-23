@@ -14,7 +14,7 @@ command. Prints one line when it acts or cannot.
 
 The attention nodes go only into the shown personal layout: an `attention-chip` block beside node
 `tabs` (right of it on macOS, else left, clear of the window buttons; the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
-`attention` block after `panel` in its row, matched by id and never overwritten, plus the layout option `attention_auto_close`. The floating
+`attention` block after `panel` in its row, matched by id and never overwritten, plus the layout options `attention_auto_close` and `attention_auto_open`. The floating
 `attention-pill` of earlier versions is dropped once the chip is placed.
 """
 import json
@@ -30,9 +30,12 @@ PANEL = {"id": "attention", "type": "block", "size": {"px": 360}, "min": 260, "m
          "content": {"mod": MOD, "props": {"part": "panel"}}}
 CHIP = {"id": "attention-chip", "type": "block", "size": {"px": 56}, "content": {"mod": MOD, "props": {"part": "chip"}}}
 BAR = "attention-bar"
-OPTION = "attention_auto_close"
-AUTO_CLOSE = {"kind": "switch", "label": "Close Needs you when done",
-              "description": "The panel closes itself after its last item is addressed.", "default": True}
+OPTIONS = {
+    "attention_auto_close": {"kind": "switch", "label": "Close Needs you when done",
+                             "description": "The panel closes itself after its last item is addressed.", "default": True},
+    "attention_auto_open": {"kind": "switch", "label": "Open Needs you for new decisions",
+                            "description": "A new decision opens the closed panel, without taking the keyboard.", "default": True},
+}
 # Sizing along the parent's axis: it belongs to whichever node sits in that column.
 SIZING = ("size", "min", "max")
 OLD_PILL = "attention-pill"
@@ -176,13 +179,15 @@ def add_attention(app):
             row["children"].insert(row["children"].index(panel) + 1, PANEL)
             added.append("panel")
     options = data.get("options", {})
-    option = PANEL["id"] in every_id(data) and isinstance(options, dict) and OPTION not in options
-    if option:
-        data["options"] = {**options, OPTION: AUTO_CLOSE}
-    if added or dropped or option:
+    missing = {}
+    if PANEL["id"] in every_id(data) and isinstance(options, dict):
+        missing = {name: option for name, option in OPTIONS.items() if name not in options}
+    if missing:
+        data["options"] = {**options, **missing}
+    if added or dropped or missing:
         save(path, data)
         done = [f"added the attention {' and '.join(added)}"] if added else []
-        done += ["added the auto-close option"] if option else []
+        done += ["added " + " and ".join(o["label"] for o in missing.values())] if missing else []
         done += ["removed the floating pill"] if dropped else []
         print(f"Herdr layout {path.name}: {', '.join(done)}.")
     return 0
@@ -208,7 +213,7 @@ def remove_attention(app):
                         del node[key]
                     changed = True
         options = data.get("options")
-        if isinstance(options, dict) and options.pop(OPTION, None) is not None:
+        if isinstance(options, dict) and [name for name in OPTIONS if options.pop(name, None) is not None]:
             if not options:
                 del data["options"]
             changed = True

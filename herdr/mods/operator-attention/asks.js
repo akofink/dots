@@ -55,10 +55,44 @@ export function ready(ask, value) {
 
 const FLAG = { one: "--choice", many: "--choices", text: "--text" };
 
-export function answerCommand(ask, value) {
+/** akagent's limit on `--note`, in UTF-8 bytes. */
+export const NOTE_MAX_BYTES = 1024;
+
+/** The note as it is sent; "" sends none. */
+export const noteText = (note) => String(note ?? "").trim();
+
+function utf8Bytes(text) {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/**
+ * Why a typed note cannot be sent with this ask yet, or null. `written` is the ask revision the note
+ * was typed or confirmed for. An empty note never holds anything up.
+ */
+export function noteBlock(ask, note, written) {
+  const text = noteText(note);
+  if (!text) return null;
+  const bytes = utf8Bytes(text);
+  if (bytes > NOTE_MAX_BYTES) {
+    return { kind: "long", text: `The note is ${bytes} bytes; the limit is ${NOTE_MAX_BYTES}. Shorten it to send.` };
+  }
+  if (written !== ask.revision) {
+    return { kind: "stale", text: "You typed this note for an earlier version of this ask. Read it again, then edit, keep or clear the note." };
+  }
+  return null;
+}
+
+/** A note rides on an answer; on its own it sends nothing. */
+export function answerCommand(ask, value, note) {
   const kind = answerKind(ask);
+  const text = noteText(note);
   return askCommand("operator", "answer", ask.id, FLAG[kind], kind === "many" ? value.join(",") : value,
-    "--expected-revision", revision(ask), "--format", "json");
+    ...(text ? ["--note", text] : []), "--expected-revision", revision(ask), "--format", "json");
 }
 
 /** What happens if the person does nothing, or "" when the ask has no default or expiry. */
@@ -154,7 +188,9 @@ export const cardPath = (ask) => (/\.(md|markdown)$/i.test(ask.artifact) && ask.
 export const needsCard = (ask) => ask.blocking && ask.kind === "approval" && cardPath(ask) !== null;
 /** A card's text without its YAML front matter, which the row already shows. */
 export const cardBody = (text) => text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/, "");
-export const askKey = (ask) => `${ask.machine ?? ""}/${ask.id}@${ask.revision}`;
+/** An ask whatever its revision. */
+export const slotKey = (ask) => `${ask.machine ?? ""}/${ask.id}`;
+export const askKey = (ask) => `${slotKey(ask)}@${ask.revision}`;
 
 /**
  * The terminal of the agent that asked. `dispatch-agent` labels it with its inbox hash; an attended
@@ -282,6 +318,18 @@ export function chooseAlerts(seen, decisions) {
   const fresh = current.filter((a) => !known.has(askKey(a)));
   // Keep earlier keys a while, so a machine dropping out and back does not alert again.
   const next = [...new Set([...current.map(askKey), ...seen])].slice(0, 200);
+  return { fresh, next };
+}
+
+/**
+ * Which decisions have not had their chance to open the panel. Keyed without the revision, and
+ * remembered after they leave, so a revision, a failed poll or a machine coming back opens nothing.
+ */
+export function chooseOpen(seen, decisions) {
+  const current = decisions.map(slotKey);
+  const known = new Set(seen);
+  const fresh = current.filter((key) => !known.has(key));
+  const next = [...new Set([...current, ...seen])].slice(0, Math.max(500, current.length));
   return { fresh, next };
 }
 

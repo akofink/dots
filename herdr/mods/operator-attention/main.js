@@ -1,7 +1,8 @@
 // The "Needs you" indicator and panel. `part: "chip"` (a block in the top bar, always in the layout)
 // polls, alerts and shows a count; `part: "panel"` lists what waits and answers cards. `part: "bar"` is the
 // title of the inbox dialog. It runs `akagent` here and on connected machines, and reads card
-// files. Answering is by click only: there is deliberately no mod command for it.
+// files. Answering is by click only: there is deliberately no mod command for it. A new decision
+// opens the panel without taking the keyboard.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
@@ -12,7 +13,7 @@ import {
 import {
   listCommand, threadsCommand, statusCommand, stalledCommand, listenersCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
-  buildView, chooseAlerts, ageText, listed, autoClose, cardBody,
+  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey,
 } from "./asks.js";
 
 const PANEL = "attention";
@@ -117,6 +118,15 @@ function findNode(id, node = layout()) {
   return node?.id === id ? node : (node?.children ?? []).map((child) => findNode(id, child)).find(Boolean);
 }
 
+function remembered(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? [];
+  } catch {
+    // Unreadable: treat as a first poll.
+    return [];
+  }
+}
+
 function panelShown() {
   const node = findNode(PANEL);
   return Boolean(node) && !node.hidden;
@@ -127,6 +137,7 @@ export default class OperatorAttention extends View {
     this.part = props()?.part ?? "panel";
     this.picks = {};
     this.drafts = {};
+    this.notes = {};
     this.closing = null;
     this.autoCloses = true;
     this.cards = {};
@@ -183,22 +194,37 @@ export default class OperatorAttention extends View {
   /** An answer is being sent, or typed: a box has the keyboard, or a listed ask's box has text. */
   holding() {
     if (this.busy) return true;
-    const keys = new Set(view().decisions.map(askKey));
-    return Object.entries(this.drafts).some(([key, d]) => d.focused || (keys.has(key) && d.input.value().trim() !== ""));
+    const decisions = view().decisions;
+    const keys = new Set(decisions.map(askKey));
+    const slots = new Set(decisions.map(slotKey));
+    const typed = (boxes, listedKeys) =>
+      Object.entries(boxes).some(([key, d]) => d.focused || (listedKeys.has(key) && d.input.value().trim() !== ""));
+    return typed(this.drafts, keys) || typed(this.notes, slots);
   }
 
   /** Text boxes are made by a click, never in `render`. */
+  textBox(placeholder, rows, onEdit) {
+    const box = { input: TextareaState.new({ placeholder, rows }), focused: false };
+    box.input.on("change", (_e, cx) => { onEdit?.(box); cx.notify(); });
+    box.input.on("focus", () => { box.focused = true; });
+    box.input.on("blur", () => { box.focused = false; });
+    return box;
+  }
+
   write(ask, cx) {
-    const key = askKey(ask);
-    let draft = this.drafts[key];
-    if (!draft) {
-      draft = { input: TextareaState.new({ placeholder: "Your answer", rows: 4 }), focused: false };
-      draft.input.on("change", (_e, cx) => cx.notify());
-      draft.input.on("focus", () => { draft.focused = true; });
-      draft.input.on("blur", () => { draft.focused = false; });
-      this.drafts[key] = draft;
-    }
+    const draft = (this.drafts[askKey(ask)] ??= this.textBox("Your answer", 4));
     draft.input.focus();
+    cx.notify();
+  }
+
+  /** Kept by ask, not revision, so a revision does not lose what was typed. */
+  addNote(ask, cx) {
+    const note = (this.notes[slotKey(ask)] ??= Object.assign(
+      // An edit makes the note one for the revision then on screen.
+      this.textBox("Optional note, sent with your answer", 2, (box) => { box.revision = box.drawn; }),
+      { revision: ask.revision, drawn: ask.revision },
+    ));
+    note.input.focus();
     cx.notify();
   }
 
@@ -220,22 +246,29 @@ export default class OperatorAttention extends View {
     }
   }
 
+  /** Opens the closed panel once for each new decision. It takes no keyboard focus. */
+  openForNew(decisions) {
+    const { fresh, next } = chooseOpen(remembered("opened"), decisions);
+    localStorage.setItem("opened", JSON.stringify(next));
+    // Recorded even while switched off, so switching it on opens nothing old.
+    if (!fresh.length || layoutOptions()?.attention_auto_open === false) return false;
+    if (panelShown() || !findNode(PANEL)) return false;
+    run("layout.show", { id: PANEL });
+    return true;
+  }
+
   alert() {
-    let seen = null;
-    try {
-      seen = JSON.parse(localStorage.getItem("alerted"));
-    } catch {
-      // Unreadable: treat as a first poll.
-    }
     // The first poll of each machine after a start only records what is already there.
     const decisions = view().decisions;
-    const { fresh, next } = chooseAlerts(seen ?? [], decisions);
+    const opened = this.openForNew(decisions);
+    const { fresh, next } = chooseAlerts(remembered("alerted"), decisions);
     const unseen = fresh.filter((a) => this.known.has(a.machine ?? ""));
     for (const s of store.sources.values()) if (s.polled) this.known.add(s.machine ?? "");
     localStorage.setItem("alerted", JSON.stringify(next));
     if (!unseen.length) return;
     playSound("blocked");
-    if (window()?.active && !panelShown()) {
+    // An opened panel already shows what a toast would say.
+    if (window()?.active && !opened && !panelShown()) {
       for (const ask of unseen.slice(0, 3)) {
         notify({
           title: ask.title,
@@ -333,7 +366,7 @@ export default class OperatorAttention extends View {
     this.busy = key;
     this.confirming = null;
     // Kept by ask, not revision: the refusal of a revised ask must show on its new row.
-    const slot = `${ask.machine ?? ""}/${ask.id}`;
+    const slot = slotKey(ask);
     delete this.failures[slot];
     cx.spawn(async (cx) => {
       try {
@@ -342,9 +375,11 @@ export default class OperatorAttention extends View {
         await poll(ask.machine);
         delete this.picks[key];
         // A refused answer keeps its text for another try.
-        if (done.code === 0 && this.drafts[key]) {
-          this.drafts[key].input.release();
-          delete this.drafts[key];
+        if (done.code === 0) {
+          for (const [boxes, id] of [[this.drafts, key], [this.notes, slot]]) {
+            boxes[id]?.input.release();
+            delete boxes[id];
+          }
         }
       } finally {
         // Whatever went wrong, the buttons must come back.
@@ -456,7 +491,10 @@ export default class OperatorAttention extends View {
     const sending = this.busy === key;
     const gated = needsCard(ask) && !this.opened.has(key);
     const card = this.cards[key];
-    const failure = this.failures[`${ask.machine ?? ""}/${ask.id}`];
+    const failure = this.failures[slotKey(ask)];
+    const note = this.notes[slotKey(ask)];
+    if (note) note.drawn = ask.revision;
+    const blocked = note ? noteBlock(ask, note.input.value(), note.revision) : null;
     const age = ask.createdAt === null ? "" : ageText(Date.now() - ask.createdAt);
     const who = [ask.fromName, ask.machine ?? "this computer", age].filter(Boolean).join(" · ");
     return v_flex().mx(8).my(4).p(8).gap(5).rounded(7).border(1).border_color(ask.blocking ? t.blocked : t.border).text_size(12)
@@ -477,6 +515,9 @@ export default class OperatorAttention extends View {
           .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended")))))))
       .when(Boolean(draft), (el) => el.child(div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
         .child(Textarea.new(draft.input))))
+      .when(Boolean(note), (el) => el.child(div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
+        .child(Textarea.new(note.input))))
+      .when(Boolean(blocked), (el) => el.child(div().text_color(t.blocked).child(blocked.text)))
       .when(card !== undefined, (el) => el.child(div().p(6).rounded(5).bg(t.surface).text_color(t.foreground)
         .child(TextView.markdown(`${id}-card`, card).selectable(true))))
       .when(Boolean(failure), (el) => el.child(div().text_color(t.blocked).child(failure)))
@@ -486,9 +527,14 @@ export default class OperatorAttention extends View {
           // Read the box at the click: it may have changed since this was drawn.
           (cx) => {
             const answer = kind === "text" ? draft.input.value() : value;
-            if (ready(ask, answer)) this.act(ask, answerCommand(ask, answer), cx);
+            const words = note?.input.value();
+            if (!ready(ask, answer)) return;
+            if (note && noteBlock(ask, words, note.revision)) cx.notify();
+            else this.act(ask, answerCommand(ask, answer, words), cx);
           },
-          { primary: true, disabled: !ready(ask, value) || gated || Boolean(this.busy), tooltip: gated ? "Open the card first" : undefined })))
+          { primary: true, disabled: !ready(ask, value) || gated || Boolean(blocked) || Boolean(this.busy), tooltip: gated ? "Open the card first" : undefined })))
+        .when((kind === "one" || kind === "many") && !note, (row) => row.child(this.button(`${id}-note`, "Add note", (cx) => this.addNote(ask, cx))))
+        .when(blocked?.kind === "stale", (row) => row.child(this.button(`${id}-keep`, "Keep note", (cx) => { note.revision = ask.revision; cx.notify(); })))
         .when(kind === null, (row) => row.child(this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true })))
         .when(cardPath(ask) !== null, (row) => row.child(this.button(`${id}-read`, card === undefined ? "Read card" : "Hide card", (cx) => this.openCard(ask, cx))))
         .when(Boolean(ask.terminal), (row) => row.child(this.goButton(`${id}-go`, ask.terminal)))

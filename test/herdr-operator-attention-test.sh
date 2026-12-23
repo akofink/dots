@@ -150,6 +150,30 @@ const ended = a.stalledText({ task_id: "task-8", kind: "session_ended", detail: 
 assert.match(ended[0], /^Session ended: .*Resume it/);
 assert.equal(ended.some((line) => line.includes("session_ended")), false);
 assert.deepEqual(a.inspectArgv("task-9").slice(-4), ["akagent", "task", "inspect", "task-9"]);
+// A note rides on an answer, is measured in bytes and never cut.
+const noted = { id: "n", revision: 2, type: "confirm", choices: [{ key: "y", label: "yes" }] };
+assert.deepEqual(a.answerCommand(noted, "y", "  only after CI\nand not Friday \n")[1].slice(-8), ["--choice", "y", "--note", "only after CI\nand not Friday", "--expected-revision", "2", "--format", "json"]);
+for (const blank of [undefined, "", "  \n"]) assert.ok(!a.answerCommand(noted, "y", blank)[1].includes("--note"));
+assert.ok(!a.ready(noted, undefined), "a note alone is not an answer");
+assert.equal(a.noteBlock(noted, "x".repeat(1024), 2), null);
+assert.equal(a.noteBlock(noted, "x".repeat(1025), 2).kind, "long");
+assert.equal(a.noteBlock(noted, "é".repeat(513), 2).text, "The note is 1026 bytes; the limit is 1024. Shorten it to send.");
+assert.equal(a.noteBlock(noted, "€".repeat(341) + "a", 2), null, "exactly 1024 bytes");
+assert.equal(a.noteBlock(noted, "😀".repeat(257), 2).kind, "long");
+assert.equal(a.noteBlock(noted, "for the old one", 1).kind, "stale");
+assert.equal(a.noteBlock(noted, " ", 1), null, "an empty note holds nothing up");
+
+// Each decision opens the panel once: not again when revised, lost to a poll error or seen after a restart.
+const ask = (id, extra) => ({ id, revision: 0, machine: null, ...extra });
+const opening = a.chooseOpen([], [ask("one"), ask("two", { machine: "vps" })]);
+assert.deepEqual(opening.fresh, ["/one", "vps/two"]);
+assert.deepEqual(a.chooseOpen(opening.next, [ask("one", { revision: 3 }), ask("two", { machine: "vps" })]).fresh, []);
+const gone = a.chooseOpen(opening.next, []);
+assert.deepEqual(a.chooseOpen(gone.next, [ask("two", { machine: "vps" })]).fresh, []);
+assert.deepEqual(a.chooseOpen(gone.next, [ask("one"), ask("three")]).fresh, ["/three"]);
+const many500 = Array.from({ length: 600 }, (_, n) => ask(`m${n}`));
+assert.deepEqual(a.chooseOpen(a.chooseOpen(opening.next, many500).next, many500).fresh, []);
+
 JS
 node "$tmp/run/test.js"
 
@@ -194,6 +218,13 @@ out=$(layout --attention)
 [[ -z "$out" && "$before" == "$(cksum "$app/layouts/personal.json")" ]] || assertion_failed "second run changed the layout: $out"
 
 [[ "$(jq -c .options.attention_auto_close.default "$app/layouts/personal.json")" == true ]] || assertion_failed 'auto-close option not on by default'
+[[ "$(jq -c .options.attention_auto_open.default "$app/layouts/personal.json")" == true ]] || assertion_failed 'auto-open option not on by default'
+jq 'del(.options.attention_auto_open) | .options.attention_auto_close.default = false' "$app/layouts/personal.json" > "$tmp/upgraded"
+cp "$tmp/upgraded" "$app/layouts/personal.json"
+layout --attention >/dev/null
+[[ "$(jq -c '[.options.attention_auto_close.default, .options.attention_auto_open.default]' "$app/layouts/personal.json")" == '[false,true]' ]] || assertion_failed 'upgrade did not add only the new option'
+jq '.options.attention_auto_close.default = true' "$app/layouts/personal.json" > "$tmp/upgraded"
+cp "$tmp/upgraded" "$app/layouts/personal.json"
 
 # Off macOS the chip sits left of the tab bar, clear of its window buttons.
 cp "$app/layouts/personal.json" "$tmp/kept"

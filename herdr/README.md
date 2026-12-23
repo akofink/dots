@@ -118,12 +118,19 @@ notices, unread thread messages and stalled tasks.
 
 Every ask type is answered in its row: confirm and poll (pick, then Send), multi (tick within the
 ask's limits), text and provide ("Write answer", type, Send) and a malformed ask (text). The row
-marks a recommendation and shows the default and expiry. A blocking approval with a card needs the
+marks a recommendation and shows the default and expiry. "Add note" on a choice ask opens an optional
+note that goes with your answer (`--note`, at most 1024 bytes); it never sends by itself, and one
+typed for an earlier revision is held until you edit, keep or clear it. A blocking approval with a card needs the
 card opened first, and an ask revised since it was drawn is refused. An akagent whose
 `operator list --format json` rows lack `choices` gets "Open inbox" for choice asks.
 
 An agent that asks in chat and also sends an ask shows once, as the ask, with "Go to agent". The
 terminal comes from the agent's `dispatch.launch` label or from `akagent operator listeners`.
+
+**Auto-open** (on by default): a new decision ask opens the closed panel, once per ask, without
+taking the keyboard. Notices, finished agents, stalled tasks, unread messages and chat questions do
+not. Turn it off under Settings > Look, "Open Needs you for new decisions" (layout option
+`attention_auto_open`).
 
 **Auto-close** (on by default): when the open panel's last item is addressed, it closes after about
 a second and a half. It stays open if you opened it empty, while an answer is being typed or sent,
@@ -135,7 +142,7 @@ running `akagent task inspect <id>` on the owning machine) and "Go to agent" whe
 live. Nothing here changes a task.
 
 A new blocking ask plays the attention sound, posts a toast while
-the window is in front and the panel is closed, and sets the Dock badge on macOS.
+the window is in front and the panel stays closed, and sets the Dock badge on macOS.
 
 It is trusted code with command access. It runs `akagent operator list|threads|status|answer|
 dismiss|ack-fyi|listeners` and `akagent task stalled|inspect` here and, through herdr-core, on connected machines,
