@@ -2,7 +2,7 @@
 """Make the shown Herdr layout able to run these mods.
 
 Usage: ensure-layout.py <app home>                    the vim-peek link handler
-       ensure-layout.py <app home> --attention        add the operator-attention pill and panel
+       ensure-layout.py <app home> --attention        add the operator-attention indicator and panel
        ensure-layout.py <app home> --remove-attention  take them out of every layout
 
 Only as needed: a shipped layout (one without `cloned_from`) cannot run link handlers, so it is
@@ -12,8 +12,10 @@ personal layout only gets `vim-peek` added to `link_handlers` when missing. An e
 running app (no `herdr-app`, or it does not answer) nothing is changed and one line gives the
 command. Prints one line when it acts or cannot.
 
-The attention nodes go only into the shown personal layout: a `floating` pill on node `sheet` and a
-hidden `attention` block after `panel` in its row, matched by id and never overwritten.
+The attention nodes go only into the shown personal layout: an `attention-chip` block at the right
+of node `tabs` (the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
+`attention` block after `panel` in its row, matched by id and never overwritten. The floating
+`attention-pill` of earlier versions is dropped once the chip is placed.
 """
 import json
 import os
@@ -26,7 +28,11 @@ HANDLER = "vim-peek"
 MOD = "operator-attention"
 PANEL = {"id": "attention", "type": "block", "size": {"px": 360}, "min": 260, "max": 600, "hidden": True,
          "content": {"mod": MOD, "props": {"part": "panel"}}}
-PILL = {"id": "attention-pill", "content": {"mod": MOD, "props": {"part": "pill"}}, "edge": "right", "align": "center"}
+CHIP = {"id": "attention-chip", "type": "block", "size": {"px": 56}, "content": {"mod": MOD, "props": {"part": "chip"}}}
+BAR = "attention-bar"
+# Sizing along the parent's axis: it belongs to whichever node sits in that column.
+SIZING = ("size", "min", "max")
+OLD_PILL = "attention-pill"
 
 
 def herdr(*args):
@@ -93,6 +99,46 @@ def every_id(tree):
     return ids
 
 
+def add_chip(tabs, parent):
+    """Put the chip at the right of the tab bar, wrapping the bar in a row if it is in a column."""
+    index = parent["children"].index(tabs)
+    if parent["type"] == "row":
+        parent["children"].insert(index + 1, dict(CHIP))
+        return
+    bar = {"id": BAR, "type": "row", "window_drag": True, "resizable": False}
+    bar.update({key: tabs.pop(key) for key in SIZING if key in tabs})
+    tabs["size"] = {"weight": 1}
+    bar["children"] = [tabs, dict(CHIP)]
+    parent["children"][index] = bar
+
+
+def drop_pill(data):
+    dropped = False
+    for node, _ in nodes(data):
+        floating = node.get("floating")
+        if isinstance(floating, list) and any(is_ours(f) and f.get("id") == OLD_PILL for f in floating):
+            node["floating"] = [f for f in floating if not (is_ours(f) and f.get("id") == OLD_PILL)]
+            if not node["floating"]:
+                del node["floating"]
+            dropped = True
+    return dropped
+
+
+def unwrap_bar(data):
+    """Give a bar left with only the tabs its place back; a bar holding anything else stays."""
+    for node, _ in list(nodes(data)):
+        children = node.get("children") or []
+        for index, bar in enumerate(children):
+            if bar.get("id") != BAR or len(bar.get("children") or []) != 1:
+                continue
+            only = bar["children"][0]
+            for key in SIZING:
+                only.pop(key, None)
+                if key in bar:
+                    only[key] = bar[key]
+            children[index] = only
+
+
 def add_attention(app):
     shown = shown_layout()
     path = app / "layouts" / f"{shown}.json" if shown else None
@@ -103,12 +149,16 @@ def add_attention(app):
     ids = every_id(data)
     found = {node.get("id"): (node, parent) for node, parent in nodes(data)}
     added = []
-    if PILL["id"] not in ids:
-        if "sheet" not in found:
-            print(f"Herdr layout {path.name} has no node \"sheet\"; add the attention pill by hand.")
+    chip = CHIP["id"] in ids
+    if not chip:
+        tabs, parent = found.get("tabs", (None, None))
+        if parent is None or parent.get("type") not in ("column", "row"):
+            print(f"Herdr layout {path.name} has no \"tabs\" node in a row or column; add the attention indicator by hand.")
         else:
-            found["sheet"][0].setdefault("floating", []).append(PILL)
-            added.append("pill")
+            add_chip(tabs, parent)
+            added.append("indicator")
+            chip = True
+    dropped = chip and drop_pill(data)
     if PANEL["id"] not in ids:
         panel, row = found.get("panel", (None, None))
         if row is None or row.get("type") != "row":
@@ -116,9 +166,11 @@ def add_attention(app):
         else:
             row["children"].insert(row["children"].index(panel) + 1, PANEL)
             added.append("panel")
-    if added:
+    if added or dropped:
         save(path, data)
-        print(f"Herdr layout {path.name}: added the attention {' and '.join(added)}.")
+        done = [f"added the attention {' and '.join(added)}"] if added else []
+        done += ["removed the floating pill"] if dropped else []
+        print(f"Herdr layout {path.name}: {', '.join(done)}.")
     return 0
 
 
@@ -142,8 +194,9 @@ def remove_attention(app):
                         del node[key]
                     changed = True
         if changed:
+            unwrap_bar(data)
             save(path, data)
-            print(f"Herdr layout {path.name}: removed the attention pill and panel.")
+            print(f"Herdr layout {path.name}: removed the attention indicator and panel.")
     return 0
 
 

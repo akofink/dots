@@ -10,6 +10,8 @@ export const threadsCommand = () => askCommand("operator", "threads", "--format"
 export const statusCommand = () => askCommand("operator", "status", "--format", "json");
 export const stalledCommand = () => askCommand("task", "stalled", "--format", "json");
 export const inboxArgv = () => [AKAGENT[0], ...AKAGENT.slice(1), "operator"];
+/** `task inspect` behind a pager, so the terminal stays until the person quits it. Read-only. */
+export const inspectArgv = (id) => ["sh", "-c", '"$@" 2>&1 | LESS= less', "sh", ...AKAGENT, "task", "inspect", id];
 
 /** An unrevised ask has no revision; akagent wants 0 for it. */
 const revision = (ask) => String(ask.revision ?? 0);
@@ -118,14 +120,45 @@ export function taskTerminal(row, machine, terminals) {
 
 export const machineOf = (address) => (String(address).includes("/") ? String(address).split("/")[0] : null);
 
+/** What a hidden stalled row is remembered by. An `idle` detail counts the days, so it is left out. */
+export const stalledKey = (row) => `${row.machine ?? ""}/${row.task_id}/${row.kind}/${row.kind === "idle" ? "" : (row.detail ?? "")}`;
+/** A row stays hidden while its task records nothing new. */
+export const isHidden = (hidden, row) => hidden[stalledKey(row)] === (row.last_activity ?? "");
+export const hideRow = (hidden, row) =>
+  Object.fromEntries([...Object.entries(hidden).filter(([key]) => key !== stalledKey(row)), [stalledKey(row), row.last_activity ?? ""]].slice(-200));
+
+const STALLED_WORDS = {
+  agent_not_running: "Agent not running: the attempt is still recorded as open, but its terminal no longer runs the agent. It exited, or another program took its place.",
+  execution_gone: "Terminal gone: the attempt is still recorded as open, but the terminal it ran in no longer exists.",
+  no_open_execution: "No attempt open: the task is marked active, but every attempt at it is closed.",
+  wait_cleared: "Ready, not started: everything this task was waiting for has succeeded.",
+  wait_failed: "A prerequisite failed: work this task was waiting for did not succeed.",
+  wait_unverified: "A prerequisite is unclear: work this task was waiting for has no recorded success.",
+  watcher_dead: "Watcher stopped: something was watching a wait for this task and is no longer running.",
+  idle: "Idle: nothing has been recorded on this task for a while.",
+};
+
+/** A stalled row in plain words, one line each. */
+export function stalledText(row, now) {
+  const at = Date.parse(row.last_activity ?? "");
+  return [
+    STALLED_WORDS[row.kind] ?? row.kind,
+    Number.isNaN(at) ? "" : `Last recorded activity ${ageText(now - at)} ago.`,
+    row.detail ? `akagent reports: ${row.detail}` : "",
+    row.action ? `It suggests: ${row.action}` : "",
+    `Task ${row.task_id}`,
+  ].filter(Boolean);
+}
+
 /**
  * Everything waiting, ranked.
  * sources: [{ machine, asks, disabled, error, unread, stalled }]; agents and terminals as Herdr reports them.
  */
-export function buildView(sources, agents, terminals) {
+export function buildView(sources, agents, terminals, hidden = {}) {
   const decisions = [];
   const notes = [];
   const stalled = [];
+  let hiddenStalled = 0;
   const problems = [];
   let unread = 0;
   for (const source of sources) {
@@ -139,7 +172,8 @@ export function buildView(sources, agents, terminals) {
       (isNotice(row) ? notes : decisions).push(row);
     }
     for (const row of source.stalled ?? []) {
-      stalled.push({ ...row, machine, terminal: taskTerminal(row, machine, terminals) });
+      if (isHidden(hidden, { ...row, machine })) hiddenStalled += 1;
+      else stalled.push({ ...row, machine, terminal: taskTerminal(row, machine, terminals) });
     }
   }
   decisions.sort((a, b) => Number(b.blocking) - Number(a.blocking) || a.rank - b.rank || (a.createdAt ?? 0) - (b.createdAt ?? 0));
@@ -181,7 +215,7 @@ export function buildView(sources, agents, terminals) {
 
   const urgent = decisions.filter((a) => a.blocking).length + blocked.length;
   const lesser = decisions.filter((a) => !a.blocking).length + questions.length + finished.length + notes.length + unread + stalled.length;
-  return { decisions, questions, blocked, finished, notes, unread, stalled, problems, urgent, lesser };
+  return { decisions, questions, blocked, finished, notes, unread, stalled, hiddenStalled, problems, urgent, lesser };
 }
 
 /** Which blocking asks were not alerted before. A revision is a new key. */

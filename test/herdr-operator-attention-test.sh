@@ -86,6 +86,24 @@ assert.equal(a.chooseAlerts(first.next, view.decisions).fresh.length, 0);
 const revised = view.decisions.map((d) => (d.id === "new" ? { ...d, revision: 3 } : d));
 assert.deepEqual(a.chooseAlerts(first.next, revised).fresh.map((d) => d.id), ["new"]);
 assert.equal(a.ageText(90_000), "1m");
+
+// Stalled rows: hidden until the task records something new; an idle row's day count is not news.
+const stalledRow = { task_id: "task-9", kind: "agent_not_running", detail: "e1 foreground_changed", last_activity: "2025-12-31T01:00:00Z", action: "Inspect" };
+const count = (row, hidden) => {
+  const v = a.buildView([{ machine: null, stalled: [row] }], [], [], hidden);
+  return [v.stalled.length, v.hiddenStalled, v.lesser, v.urgent];
+};
+assert.deepEqual(count(stalledRow, {}), [1, 0, 1, 0], "stalled alone is the quiet count");
+const hidden = a.hideRow({}, { ...stalledRow, machine: null });
+assert.deepEqual(count(stalledRow, hidden), [0, 1, 0, 0]);
+assert.deepEqual(count({ ...stalledRow, last_activity: "2026-01-01T00:00:00Z" }, hidden), [1, 0, 1, 0]);
+const idle = { ...stalledRow, kind: "idle", detail: "no recorded activity for 3d" };
+assert.deepEqual(count({ ...idle, detail: "no recorded activity for 4d" }, a.hideRow({}, { ...idle, machine: null })), [0, 1, 0, 0]);
+const words = a.stalledText(stalledRow, now);
+assert.match(words[0], /^Agent not running:/);
+assert.equal(words[1], "Last recorded activity 24h ago.");
+assert.equal(words.at(-1), "Task task-9");
+assert.deepEqual(a.inspectArgv("task-9").slice(-4), ["akagent", "task", "inspect", "task-9"]);
 JS
 node "$tmp/run/test.js"
 
@@ -93,7 +111,7 @@ node "$tmp/run/test.js"
 app=$tmp/app
 mkdir -p "$app/layouts"
 HERDR_APP_HOME="$app" "$repo/herdr/install-mod.sh" operator-attention >/dev/null
-for file in mod.json main.js asks.js; do
+for file in mod.json main.js asks.js bell.svg; do
   cmp -s "$repo/herdr/mods/operator-attention/$file" "$app/mods/operator-attention/$file" || assertion_failed "$file not installed"
 done
 node --check "$app/mods/operator-attention/main.js" 2>/dev/null ||
@@ -107,28 +125,30 @@ FAKE
 chmod +x "$tmp/fake/herdr-app"
 layout() { PATH="$tmp/fake:$PATH" FAKE_APP="$app" python3 "$repo/herdr/ensure-layout.py" "$app" "$@"; }
 
-original='{"id":"root","cloned_from":{"name":"main"},"type":"row","children":[{"id":"sheet","type":"row","children":[{"id":"main","type":"block"},{"id":"panel","type":"block","hidden":true}]}]}'
+original='{"id":"root","cloned_from":{"name":"main"},"type":"column","children":[{"id":"tabs","type":"block","size":{"px":46},"window_drag":true},{"id":"sheet","type":"row","children":[{"id":"main","type":"block"},{"id":"panel","type":"block","hidden":true}]}]}'
 printf '%s\n' "$original" > "$app/layouts/personal.json"
 printf '{"id":"root","type":"row","children":[]}\n' > "$app/layouts/main.json"
+same() { [[ "$(jq -S -c . "$app/layouts/personal.json")" == "$(jq -S -c . <<<"$1")" ]]; }
+bar() { jq -c '.children[0] | [.id, .type, .size.px, [.children[] | [.id, .size]]]' "$app/layouts/personal.json"; }
+placed='["attention-bar","row",46,[["tabs",{"weight":1}],["attention-chip",{"px":56}]]]'
 
 # Not running, or a shipped layout shown: nothing changes.
 layout --attention >/dev/null
 printf main > "$app/.shown"
 layout --attention >/dev/null
-[[ "$(jq -S -c . "$app/layouts/personal.json")" == "$(jq -S -c . <<<"$original")" ]] || assertion_failed 'changed a layout that is not shown'
+same "$original" || assertion_failed 'changed a layout that is not shown'
 
 printf personal > "$app/.shown"
 layout --attention >/dev/null
-[[ "$(jq -c '[.children[0].children[].id]' "$app/layouts/personal.json")" == '["main","panel","attention"]' ]] || assertion_failed 'panel not after panel'
-[[ "$(jq -c '.children[0].floating[0] | [.id, .edge, .content.props.part]' "$app/layouts/personal.json")" == '["attention-pill","right","pill"]' ]] || assertion_failed 'no pill'
-[[ "$(jq -c '.children[0].children[2].hidden' "$app/layouts/personal.json")" == true ]] || assertion_failed 'panel not hidden'
+[[ "$(bar)" == "$placed" ]] || assertion_failed "indicator not in the top bar: $(bar)"
+[[ "$(jq -c '[.children[1].children[].id]' "$app/layouts/personal.json")" == '["main","panel","attention"]' ]] || assertion_failed 'panel not after panel'
+[[ "$(jq -c '.children[1].children[2].hidden' "$app/layouts/personal.json")" == true ]] || assertion_failed 'panel not hidden'
 before=$(cksum "$app/layouts/personal.json")
 out=$(layout --attention)
 [[ -z "$out" && "$before" == "$(cksum "$app/layouts/personal.json")" ]] || assertion_failed "second run changed the layout: $out"
 
 # Moved or edited nodes are kept.
-jq '.floating = [.children[0].floating[0] + {edge: "top"}] | del(.children[0].floating) | .children[0].children[2].size.px = 500' \
-  "$app/layouts/personal.json" > "$tmp/edited"
+jq '.children[0].children[1].size.px = 80 | .children[1].children[2].size.px = 500' "$app/layouts/personal.json" > "$tmp/edited"
 cp "$tmp/edited" "$app/layouts/personal.json"
 layout --attention >/dev/null
 cmp -s "$tmp/edited" "$app/layouts/personal.json" || assertion_failed 'overwrote moved or edited nodes'
@@ -136,8 +156,20 @@ cmp -s "$tmp/edited" "$app/layouts/personal.json" || assertion_failed 'overwrote
 # Removal takes the nodes out, then the mod, and leaves the rest equal.
 HERDR_APP_HOME="$app" "$repo/herdr/install-mod.sh" operator-attention remove >/dev/null
 [[ ! -e "$app/mods/operator-attention" ]] || assertion_failed 'mod not removed'
-[[ "$(jq -S -c . "$app/layouts/personal.json")" == "$(jq -S -c . <<<"$original")" ]] ||
-  assertion_failed "removal changed more than our nodes: $(<"$app/layouts/personal.json")"
+same "$original" || assertion_failed "removal changed more than our nodes: $(<"$app/layouts/personal.json")"
+
+# An install with the floating pill, even a moved one, moves to the bar.
+jq '.children[1].floating = [{"id":"attention-pill","content":{"mod":"operator-attention","props":{"part":"pill"}},"edge":"top"},{"id":"other","content":{"mod":"board"}}]' \
+  <<<"$original" > "$app/layouts/personal.json"
+layout --attention >/dev/null
+[[ "$(bar)" == "$placed" ]] || assertion_failed "old install not migrated: $(bar)"
+[[ "$(jq -c '[.children[1].floating[].id]' "$app/layouts/personal.json")" == '["other"]' ]] || assertion_failed 'old pill left, or another float lost'
+
+# Without a tab bar to sit in, the old pill stays rather than nothing.
+jq 'del(.children[0]) | .children[0].floating = [{"id":"attention-pill","content":{"mod":"operator-attention"}}]' <<<"$original" > "$app/layouts/personal.json"
+layout --attention >/dev/null
+[[ "$(jq -c '.children[0].floating[0].id' "$app/layouts/personal.json")" == '"attention-pill"' ]] || assertion_failed 'dropped the pill with nowhere to put the indicator'
+printf '%s\n' "$original" > "$app/layouts/personal.json"
 
 # Setup: nothing without the switch; mod and nodes with it.
 setup() {
@@ -152,4 +184,4 @@ setup
 setup DOTS_HERDR_ATTENTION=1
 [[ -f "$app/mods/operator-attention/mod.json" ]] || assertion_failed 'not installed with the switch'
 [[ -L "$tmp/home/.claude/hooks/herdr-question.py" ]] || assertion_failed 'no question hook with the switch'
-[[ "$(jq -c '.children[0].floating[0].id' "$app/layouts/personal.json")" == '"attention-pill"' ]] || assertion_failed 'no nodes with the switch'
+[[ "$(bar)" == "$placed" ]] || assertion_failed 'no nodes with the switch'

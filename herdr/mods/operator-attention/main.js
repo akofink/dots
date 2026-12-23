@@ -1,20 +1,24 @@
-// The "Needs you" pill and panel. `part: "pill"` (floating, always in the layout) polls, alerts
-// and shows a count; `part: "panel"` lists what waits and answers cards. `part: "bar"` is the
+// The "Needs you" indicator and panel. `part: "chip"` (a block in the top bar, always in the layout)
+// polls, alerts and shows a count; `part: "panel"` lists what waits and answers cards. `part: "bar"` is the
 // title of the inbox dialog. It runs `akagent` here and on connected machines, and reads card
 // files. Answering is by click only: there is deliberately no mod command for it.
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import {
   agents, terminals, machines, exec, hc, readTextFile, watchFolder, run, props, theme, shared, setShared,
   layout, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
 } from "herdr";
 import {
-  listCommand, threadsCommand, statusCommand, stalledCommand, inboxArgv, answerCommand, dismissCommand, readCommand,
+  listCommand, threadsCommand, statusCommand, stalledCommand, inboxArgv, inspectArgv, stalledText, hideRow, machineOf, answerCommand, dismissCommand, readCommand,
   parseList, parseJson, errorText, answerable, cardPath, needsCard, askKey, buildView, chooseAlerts, ageText,
 } from "./asks.js";
 
 const PANEL = "attention";
+const CHIP = "attention-chip";
+const CHIP_PX = 56;
+// Narrow enough to read as no room at all; a hidden block would stop polling.
+const EMPTY_PX = 1;
 const REMOTE_MS = 20_000;
 const LOCAL_MS = 30_000;
 const STALLED_MS = 300_000;
@@ -93,12 +97,22 @@ function liveMachines() {
   return names;
 }
 
-const view = () => buildView([...store.sources.values()], agents(), terminals());
+function hiddenRows() {
+  try {
+    return JSON.parse(localStorage.getItem("hidden-stalled")) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const view = () => buildView([...store.sources.values()], agents(), terminals(), hiddenRows());
+
+function findNode(id, node = layout()) {
+  return node?.id === id ? node : (node?.children ?? []).map((child) => findNode(id, child)).find(Boolean);
+}
 
 function panelShown() {
-  const find = (node) =>
-    node?.id === PANEL ? node : (node?.children ?? []).map(find).find(Boolean);
-  const node = find(layout());
+  const node = findNode(PANEL);
   return Boolean(node) && !node.hidden;
 }
 
@@ -112,11 +126,13 @@ export default class OperatorAttention extends View {
     this.busy = null;
     this.failures = {};
     this.stalledOpen = false;
+    this.expanded = null;
     this.badge = undefined;
     this.known = new Set();
     if (checking()) return;
     if (this.part === "panel") cx.timer.every(15_000, (cx) => window()?.visible !== false && cx.notify());
-    if (this.part !== "pill") return;
+    // "pill" is what an older layout calls the chip.
+    if (this.part !== "chip" && this.part !== "pill") return;
 
     const each = (work) => (cx) => cx.spawn(async () => {
       await Promise.all(liveMachines().map(work));
@@ -185,10 +201,10 @@ export default class OperatorAttention extends View {
     shared("operator-attention.rev");
     if (this.part === "bar") return this.bar();
     const v = view();
-    return this.part === "pill" ? this.pill(v) : this.panel(v, cx);
+    return this.part === "panel" ? this.panel(v, cx) : this.chip(v);
   }
 
-  pill(v) {
+  chip(v) {
     const t = theme();
     const badge = v.urgent ? String(v.urgent) : null;
     if (!checking() && badge !== this.badge) {
@@ -196,21 +212,35 @@ export default class OperatorAttention extends View {
       setBadge(badge);
     }
     const unknown = v.problems.some((p) => !p.off);
-    if (!v.urgent && !v.lesser && !unknown) return div();
-    return h_flex()
-      .id("attention-pill")
-      .px(9)
-      .py(3)
-      .gap(6)
-      .items_center()
-      .cursor_pointer()
-      .text_size(13)
-      .hover((s) => s.bg(t.hover))
-      .tooltip("Needs you: open or close the panel")
-      .on_click(() => run("layout.toggle", { id: PANEL }))
-      .when(v.urgent > 0, (el) => el.child(div().px(6).rounded(8).bg(t.blocked).text_color(t.background).font_semibold().child(String(v.urgent))))
-      .when(v.urgent === 0 && v.lesser > 0, (el) => el.child(div().text_color(t.muted).child(String(v.lesser))))
-      .when(unknown, (el) => el.child(div().text_color(t.dim).child("?")));
+    const waiting = v.urgent > 0 || v.lesser > 0 || unknown;
+    const px = waiting ? CHIP_PX : EMPTY_PX;
+    const node = findNode(CHIP);
+    if (!checking() && node && node.size?.px !== px) run("layout.resize", { id: CHIP, px });
+    if (!waiting) return div();
+    const open = panelShown();
+    // The tab bar's own buttons sit in a 35px row along its bottom edge.
+    return h_flex().size_full().items_end().justify_center().child(h_flex().h(35).items_center().child(
+      h_flex()
+        .id("attention-chip")
+        .h(28)
+        .px(8)
+        .gap(6)
+        .flex_none()
+        .items_center()
+        .rounded(7)
+        .cursor_pointer()
+        .text_size(12.5)
+        .when(open, (el) => el.bg(t.selected))
+        .text_color(open ? t.foreground : t.muted)
+        .hover((s) => s.bg(t.hover))
+        .tooltip("Needs you: open or close the panel")
+        .accessibility_label("Needs you")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => run("layout.toggle", { id: PANEL }))
+        .child(svg("mods/operator-attention/bell.svg").size(14).flex_none().text_color(open ? t.foreground : t.muted))
+        .when(v.urgent > 0, (el) => el.child(div().px(5).rounded(8).bg(t.blocked).text_color(t.background).font_semibold().child(String(v.urgent))))
+        .when(v.urgent === 0 && v.lesser > 0, (el) => el.child(div().child(String(v.lesser))))
+        .when(unknown, (el) => el.child(div().text_color(t.dim).child("?")))));
   }
 
   bar() {
@@ -290,6 +320,40 @@ export default class OperatorAttention extends View {
     cx.notify();
   }
 
+  openDialog(address, title) {
+    openOverlay({
+      kind: "dialog",
+      width: 0.8,
+      height: 0.85,
+      layout: {
+        type: "column",
+        children: [
+          { type: "block", size: { px: 28 }, content: { mod: "operator-attention", props: { part: "bar", title } } },
+          { type: "block", content: { terminal: address } },
+        ],
+      },
+    });
+  }
+
+  inspect(row, cx) {
+    cx.spawn(async () => {
+      let address = terminals().find((t) => t.state === "live" && machineOf(t.address) === row.machine && t.labels?.inspect === row.task_id)?.address;
+      if (!address) {
+        const started = await hc([
+          "run", "--bg", "--rm", "--no-notify", "--no-parent", "--json",
+          "--label", "mod=operator-attention", "--label", `inspect=${row.task_id}`,
+          ...(row.machine ? ["--on", row.machine] : []), "--", ...inspectArgv(row.task_id),
+        ]);
+        if (started.code !== 0) {
+          notify({ title: "Inspect did not start", body: errorText(started), level: "error" });
+          return;
+        }
+        address = JSON.parse(started.stdout).address;
+      }
+      this.openDialog(address, `akagent task inspect ${row.task_id}${row.machine ? ` on ${row.machine}` : ""}`);
+    });
+  }
+
   openInbox(machine, cx) {
     cx.spawn(async () => {
       const name = "operator-inbox";
@@ -310,18 +374,7 @@ export default class OperatorAttention extends View {
         }
         address = JSON.parse(started.stdout).address;
       }
-      openOverlay({
-        kind: "dialog",
-        width: 0.8,
-        height: 0.85,
-        layout: {
-          type: "column",
-          children: [
-            { type: "block", size: { px: 28 }, content: { mod: "operator-attention", props: { part: "bar", title: machine ? `Operator inbox on ${machine}` : "Operator inbox" } } },
-            { type: "block", content: { terminal: address } },
-          ],
-        },
-      });
+      this.openDialog(address, machine ? `Operator inbox on ${machine}` : "Operator inbox");
     });
   }
 
@@ -382,6 +435,29 @@ export default class OperatorAttention extends View {
       .child(this.goButton(`${kind}-${a.terminal}`, a.terminal, a.pane));
   }
 
+  setHidden(hidden, cx) {
+    localStorage.setItem("hidden-stalled", JSON.stringify(hidden));
+    publish();
+    cx.notify();
+  }
+
+  stalledRow(s, cx) {
+    const t = theme();
+    const id = `stalled-${s.machine ?? "here"}-${s.task_id}-${s.kind}-${s.detail}`;
+    const open = this.expanded === id;
+    return v_flex().mx(8).my(2).px(8).py(5).gap(5).rounded(7).border(1).border_color(t.border).text_size(12)
+      .child(v_flex().id(id).gap(1).cursor_pointer()
+        .on_click((_e, cx) => { this.expanded = open ? null : id; cx.notify(); })
+        .child(div().truncate().text_color(t.foreground).child(`${open ? "▾" : "▸"} ${s.task_id}`))
+        .child(div().truncate().text_color(t.dim).child([s.kind.replaceAll("_", " "), s.machine ?? "this computer"].join(" · "))))
+      .when(open, (el) => el
+        .children(stalledText(s, Date.now()).map((line) => div().text_color(t.muted).child(line)))
+        .child(h_flex().gap(6).flex_wrap()
+          .child(this.button(`${id}-inspect`, "Inspect", (cx) => this.inspect(s, cx), { primary: true }))
+          .when(Boolean(s.terminal), (row) => row.child(this.goButton(`${id}-go`, s.terminal)))
+          .child(this.button(`${id}-hide`, "Hide", (cx) => this.setHidden(hideRow(hiddenRows(), s), cx), { tooltip: "Hide here until this task changes" }))));
+  }
+
   panel(v, cx) {
     const t = theme();
     const decisions = v.decisions.length + v.questions.length;
@@ -430,14 +506,12 @@ export default class OperatorAttention extends View {
     if (v.stalled.length) {
       body.child(div().id("stalled-fold").cursor_pointer().on_click((_e, cx) => { this.stalledOpen = !this.stalledOpen; cx.notify(); })
         .child(this.heading(`${this.stalledOpen ? "▾" : "▸"} Stalled`, v.stalled.length)));
-      if (this.stalledOpen) {
-        body.children(v.stalled.map((s) =>
-          h_flex().mx(8).my(2).px(8).py(5).gap(8).items_center().rounded(7).border(1).border_color(t.border).text_size(12)
-            .child(v_flex().flex_1().min_w(0).gap(1)
-              .child(div().truncate().text_color(t.foreground).child(s.task_id))
-              .child(div().truncate().text_color(t.dim).child([s.kind, s.machine ?? "this computer"].join(" · "))))
-            .when(Boolean(s.terminal), (el) => el.child(this.goButton(`stalled-${s.task_id}`, s.terminal)))));
-      }
+      if (this.stalledOpen) body.children(v.stalled.map((row) => this.stalledRow(row, cx)));
+    }
+    if (v.hiddenStalled) {
+      body.child(h_flex().mx(8).my(2).px(8).gap(8).items_center().text_size(12)
+        .child(div().flex_1().text_color(t.dim).child(`${v.hiddenStalled} stalled row${v.hiddenStalled === 1 ? "" : "s"} hidden`))
+        .child(this.button("show-hidden", "Show", (cx) => this.setHidden({}, cx))));
     }
     if (empty) {
       body.child(div().p(12).text_size(12).text_color(t.dim).child(waiting ? "Checking…" : v.problems.length ? "Nothing else is waiting." : "Nothing needs you."));

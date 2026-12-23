@@ -27,7 +27,8 @@ case ${2:-install} in
     mkdir -p "$target"
     changed=0
     # mod.json last: it is what makes the app offer the mod.
-    for path in "$source_dir"/*.js "$source_dir"/mod.json; do
+    for path in "$source_dir"/*.js "$source_dir"/*.svg "$source_dir"/mod.json; do
+      [[ -e "$path" ]] || continue
       file=${path##*/}
       cmp -s "$path" "$target/$file" || { cp "$path" "$target/$file"; changed=1; }
     done
