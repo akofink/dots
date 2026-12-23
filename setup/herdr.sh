@@ -2,8 +2,8 @@
 
 # Apply the Herdr desktop app's managed settings and themes, and refresh the vim-peek mod. A no-op without
 # the app; never fails setup. Clones the shown shipped layout to a personal one when vim-peek
-# needs it. DOTS_HERDR_ATTENTION=1 also installs the operator-attention mod, its layout nodes and
-# the Claude Code hook that labels a terminal whose agent ended with a question.
+# needs it. Also installs the operator-attention mod, its layout nodes and the Claude Code hook that
+# labels a terminal whose agent ended with a question; DOTS_HERDR_ATTENTION=0 leaves those alone.
 # Opt out of all of it with DOTS_HERDR=0. See herdr/README.md.
 if [[ -n "${HERDR_SETUP_COMPLETE:-}" ]]; then
   return
@@ -28,7 +28,7 @@ herdr_setup() {
     echo "Herdr vim-peek mod not installed." >&2
   python3 "$herdr_dir/ensure-layout.py" "$app" ||
     echo "Herdr layout check failed." >&2
-  if [[ "${DOTS_HERDR_ATTENTION:-0}" == 1 ]]; then
+  if [[ "${DOTS_HERDR_ATTENTION:-1}" != 0 ]]; then
     python3 "$herdr_dir/question-label.py" install ||
       echo "Herdr chat question hook not installed." >&2
     if HERDR_APP_HOME="$app" "$herdr_dir/install-mod.sh" operator-attention; then

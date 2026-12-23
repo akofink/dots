@@ -163,17 +163,19 @@ layout --attention >/dev/null
 [[ "$(jq -c '.children[0].floating[0].id' "$app/layouts/personal.json")" == '"attention-pill"' ]] || assertion_failed 'dropped the pill with nowhere to put the indicator'
 printf '%s\n' "$original" > "$app/layouts/personal.json"
 
-# Setup: nothing without the switch; mod and nodes with it.
+# Setup: mod, nodes and hook by default; nothing with the opt-out or without the app.
 setup() {
   env -i PATH="$tmp/fake:$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" FAKE_APP="$app" "$@" \
     bash -c 'source "$DOTS_REPO/setup/herdr.sh"' >/dev/null 2>&1
 }
 printf '{}\n' > "$app/settings.json"
+setup DOTS_HERDR_ATTENTION=0
+[[ ! -e "$app/mods/operator-attention" ]] || assertion_failed 'installed despite the opt-out'
+[[ ! -e "$tmp/home/.claude" ]] || assertion_failed 'question hook installed despite the opt-out'
+! grep -q attention "$app/layouts/personal.json" || assertion_failed 'layout nodes despite the opt-out'
+setup HERDR_APP_HOME="$tmp/no-app"
+[[ ! -e "$tmp/no-app" && ! -e "$tmp/home/.claude" ]] || assertion_failed 'installed something without the app'
 setup
-[[ ! -e "$app/mods/operator-attention" ]] || assertion_failed 'installed without the switch'
-[[ ! -e "$tmp/home/.claude" ]] || assertion_failed 'question hook installed without the switch'
-! grep -q attention "$app/layouts/personal.json" || assertion_failed 'layout nodes without the switch'
-setup DOTS_HERDR_ATTENTION=1
-[[ -f "$app/mods/operator-attention/mod.json" ]] || assertion_failed 'not installed with the switch'
-[[ -L "$tmp/home/.claude/hooks/herdr-question.py" ]] || assertion_failed 'no question hook with the switch'
-[[ "$(bar)" == "$placed" ]] || assertion_failed 'no nodes with the switch'
+[[ -f "$app/mods/operator-attention/mod.json" ]] || assertion_failed 'not installed by default'
+[[ -L "$tmp/home/.claude/hooks/herdr-question.py" ]] || assertion_failed 'no question hook by default'
+[[ "$(bar)" == "$placed" ]] || assertion_failed 'no nodes by default'

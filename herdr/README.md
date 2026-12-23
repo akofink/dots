@@ -80,17 +80,19 @@ A vim hidden from a plain shell (no helper list) is also in `hc ls`, named `peek
 
 ## operator-attention: what needs you
 
-`mods/operator-attention` is a trial. Setup installs it only when `DOTS_HERDR_ATTENTION=1`:
+Setup installs `mods/operator-attention`, its layout nodes and the chat question hook below
+wherever the Herdr app exists. Without the app nothing is installed. To opt out:
 
 ```sh
-DOTS_HERDR_ATTENTION=1 ./setup.sh --only herdr
+DOTS_HERDR_ATTENTION=0 ./setup.sh --only herdr
 ```
 
-A later setup without the switch leaves an installed copy as it is and does not refresh it.
+The opt-out leaves an installed copy as it is and does not refresh it; to remove one, see the end of
+this section.
 
 ### Questions asked in chat
 
-The same switch installs `question-label.py` as a Claude Code hook (`Stop`, `UserPromptSubmit`,
+Setup also installs `question-label.py` as a Claude Code hook (`Stop`, `UserPromptSubmit`,
 `SessionStart`, `SessionEnd` in `~/.claude/settings.json`). When an agent in an `hc` terminal ends
 its turn with a question, the terminal gets the label `needs.question` and the panel lists it under
 Decisions with a jump button. The next prompt clears it, as does a later turn that ends without a
@@ -103,7 +105,7 @@ a prompt (a background wake) leaves the label until that turn ends. Codex and Pi
 their own adapter: Codex's `Stop` hook or `notify` carries the last message, and a Pi extension
 would read it at the end of an agent run; both can reuse `question()`.
 
-Turn it off: `herdr/question-label.py remove`, and leave the switch unset. To clear a stuck label:
+Turn it off: `herdr/question-label.py remove`, and set `DOTS_HERDR_ATTENTION=0` for later setups. To clear a stuck label:
 `hc label <terminal> needs.question=`.
 
 A bell with a count appears at the right of the top bar, beside Files and Changes, only when
@@ -133,6 +135,6 @@ other messages into threads, as `akagent operator` does. It keeps no store of it
 answers without a click.
 
 Turn it off: `herdr/install-mod.sh operator-attention remove` takes its nodes out of every layout,
-then deletes the mod; leave `DOTS_HERDR_ATTENTION` unset so setup does not bring it back. To stop
+then deletes the mod; set `DOTS_HERDR_ATTENTION=0` so setup does not bring it back. To stop
 all operator asks instead, create `operator.disabled` in the akagent state folder; the panel then
 says the inbox is off.
