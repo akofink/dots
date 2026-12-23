@@ -185,6 +185,7 @@ const STALLED_WORDS = {
   agent_not_running: "Agent not running: the attempt is still recorded as open, but its terminal no longer runs the agent. It exited, or another program took its place.",
   execution_gone: "Terminal gone: the attempt is still recorded as open, but the terminal it ran in no longer exists.",
   no_open_execution: "No attempt open: the task is marked active, but every attempt at it is closed.",
+  session_ended: "Session ended: the agent session on this attempt was quit without closeout. Resume it, or verify it ended and close the attempt.",
   wait_cleared: "Ready, not started: everything this task was waiting for has succeeded.",
   wait_failed: "A prerequisite failed: work this task was waiting for did not succeed.",
   wait_unverified: "A prerequisite is unclear: work this task was waiting for has no recorded success.",

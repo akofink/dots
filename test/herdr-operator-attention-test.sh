@@ -146,6 +146,9 @@ const words = a.stalledText(stalledRow, now);
 assert.match(words[0], /^Agent not running:/);
 assert.equal(words[1], "Last recorded activity 24h ago.");
 assert.equal(words.at(-1), "Task task-9");
+const ended = a.stalledText({ task_id: "task-8", kind: "session_ended", detail: "e1 agent session ended", last_activity: "2025-12-31T01:00:00Z", action: "Resume that session" }, now);
+assert.match(ended[0], /^Session ended: .*Resume it/);
+assert.equal(ended.some((line) => line.includes("session_ended")), false);
 assert.deepEqual(a.inspectArgv("task-9").slice(-4), ["akagent", "task", "inspect", "task-9"]);
 JS
 node "$tmp/run/test.js"
