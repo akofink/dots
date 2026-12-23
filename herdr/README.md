@@ -38,6 +38,14 @@ environment `syncdots` runs in.
 A machine whose dots already has this step needs nothing. The sync that first pulls it may still run
 the old script; the next one refreshes.
 
+## Testing against the app
+
+Do not start a second Herdr app or core on a person's machine without first confirming that it has a
+separate core data folder. `HERDR_APP_HOME` separates only the app's settings, layouts and mods. On
+Windows, herdr-core ignores `XDG_DATA_HOME` and uses its default folder under
+`%LOCALAPPDATA%\herdr-core`, so a second app attaches to every machine that core lists and can drop
+the terminals it had saved. No way to give a probe app its own core is confirmed here yet.
+
 ## Themes
 
 `solarized-light` and `solarized-dark` are the managed default pair; the app shows the one matching
