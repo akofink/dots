@@ -2,7 +2,7 @@
 // polls, alerts and shows a count; `part: "panel"` lists what waits and answers cards. `part: "bar"` is the
 // title of the inbox dialog. It runs `akagent` here and on connected machines, and reads card
 // files. Answering is by click only: there is deliberately no mod command for it. A new decision
-// opens the panel without taking the keyboard.
+// opens the panel without taking the keyboard. `syncdots` refreshes an installed copy of this mod.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
