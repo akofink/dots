@@ -87,18 +87,10 @@ const revised = view.decisions.map((d) => (d.id === "new" ? { ...d, revision: 3 
 assert.deepEqual(a.chooseAlerts(first.next, revised).fresh.map((d) => d.id), ["new"]);
 assert.equal(a.ageText(90_000), "1m");
 
-// Stalled rows: hidden until the task records something new; an idle row's day count is not news.
+// A stalled row alone gives the quiet count, never the red one.
 const stalledRow = { task_id: "task-9", kind: "agent_not_running", detail: "e1 foreground_changed", last_activity: "2025-12-31T01:00:00Z", action: "Inspect" };
-const count = (row, hidden) => {
-  const v = a.buildView([{ machine: null, stalled: [row] }], [], [], hidden);
-  return [v.stalled.length, v.hiddenStalled, v.lesser, v.urgent];
-};
-assert.deepEqual(count(stalledRow, {}), [1, 0, 1, 0], "stalled alone is the quiet count");
-const hidden = a.hideRow({}, { ...stalledRow, machine: null });
-assert.deepEqual(count(stalledRow, hidden), [0, 1, 0, 0]);
-assert.deepEqual(count({ ...stalledRow, last_activity: "2026-01-01T00:00:00Z" }, hidden), [1, 0, 1, 0]);
-const idle = { ...stalledRow, kind: "idle", detail: "no recorded activity for 3d" };
-assert.deepEqual(count({ ...idle, detail: "no recorded activity for 4d" }, a.hideRow({}, { ...idle, machine: null })), [0, 1, 0, 0]);
+const alone = a.buildView([{ machine: null, stalled: [stalledRow] }], [], []);
+assert.deepEqual([alone.stalled.length, alone.lesser, alone.urgent], [1, 1, 0]);
 const words = a.stalledText(stalledRow, now);
 assert.match(words[0], /^Agent not running:/);
 assert.equal(words[1], "Last recorded activity 24h ago.");

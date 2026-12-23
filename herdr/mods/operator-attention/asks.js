@@ -120,13 +120,6 @@ export function taskTerminal(row, machine, terminals) {
 
 export const machineOf = (address) => (String(address).includes("/") ? String(address).split("/")[0] : null);
 
-/** What a hidden stalled row is remembered by. An `idle` detail counts the days, so it is left out. */
-export const stalledKey = (row) => `${row.machine ?? ""}/${row.task_id}/${row.kind}/${row.kind === "idle" ? "" : (row.detail ?? "")}`;
-/** A row stays hidden while its task records nothing new. */
-export const isHidden = (hidden, row) => hidden[stalledKey(row)] === (row.last_activity ?? "");
-export const hideRow = (hidden, row) =>
-  Object.fromEntries([...Object.entries(hidden).filter(([key]) => key !== stalledKey(row)), [stalledKey(row), row.last_activity ?? ""]].slice(-200));
-
 const STALLED_WORDS = {
   agent_not_running: "Agent not running: the attempt is still recorded as open, but its terminal no longer runs the agent. It exited, or another program took its place.",
   execution_gone: "Terminal gone: the attempt is still recorded as open, but the terminal it ran in no longer exists.",
@@ -154,11 +147,10 @@ export function stalledText(row, now) {
  * Everything waiting, ranked.
  * sources: [{ machine, asks, disabled, error, unread, stalled }]; agents and terminals as Herdr reports them.
  */
-export function buildView(sources, agents, terminals, hidden = {}) {
+export function buildView(sources, agents, terminals) {
   const decisions = [];
   const notes = [];
   const stalled = [];
-  let hiddenStalled = 0;
   const problems = [];
   let unread = 0;
   for (const source of sources) {
@@ -172,8 +164,7 @@ export function buildView(sources, agents, terminals, hidden = {}) {
       (isNotice(row) ? notes : decisions).push(row);
     }
     for (const row of source.stalled ?? []) {
-      if (isHidden(hidden, { ...row, machine })) hiddenStalled += 1;
-      else stalled.push({ ...row, machine, terminal: taskTerminal(row, machine, terminals) });
+      stalled.push({ ...row, machine, terminal: taskTerminal(row, machine, terminals) });
     }
   }
   decisions.sort((a, b) => Number(b.blocking) - Number(a.blocking) || a.rank - b.rank || (a.createdAt ?? 0) - (b.createdAt ?? 0));
@@ -215,7 +206,7 @@ export function buildView(sources, agents, terminals, hidden = {}) {
 
   const urgent = decisions.filter((a) => a.blocking).length + blocked.length;
   const lesser = decisions.filter((a) => !a.blocking).length + questions.length + finished.length + notes.length + unread + stalled.length;
-  return { decisions, questions, blocked, finished, notes, unread, stalled, hiddenStalled, problems, urgent, lesser };
+  return { decisions, questions, blocked, finished, notes, unread, stalled, problems, urgent, lesser };
 }
 
 /** Which blocking asks were not alerted before. A revision is a new key. */

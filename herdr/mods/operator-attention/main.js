@@ -10,7 +10,7 @@ import {
   layout, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
 } from "herdr";
 import {
-  listCommand, threadsCommand, statusCommand, stalledCommand, inboxArgv, inspectArgv, stalledText, hideRow, machineOf, answerCommand, dismissCommand, readCommand,
+  listCommand, threadsCommand, statusCommand, stalledCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand,
   parseList, parseJson, errorText, answerable, cardPath, needsCard, askKey, buildView, chooseAlerts, ageText,
 } from "./asks.js";
 
@@ -97,15 +97,7 @@ function liveMachines() {
   return names;
 }
 
-function hiddenRows() {
-  try {
-    return JSON.parse(localStorage.getItem("hidden-stalled")) ?? {};
-  } catch {
-    return {};
-  }
-}
-
-const view = () => buildView([...store.sources.values()], agents(), terminals(), hiddenRows());
+const view = () => buildView([...store.sources.values()], agents(), terminals());
 
 function findNode(id, node = layout()) {
   return node?.id === id ? node : (node?.children ?? []).map((child) => findNode(id, child)).find(Boolean);
@@ -435,12 +427,6 @@ export default class OperatorAttention extends View {
       .child(this.goButton(`${kind}-${a.terminal}`, a.terminal, a.pane));
   }
 
-  setHidden(hidden, cx) {
-    localStorage.setItem("hidden-stalled", JSON.stringify(hidden));
-    publish();
-    cx.notify();
-  }
-
   stalledRow(s, cx) {
     const t = theme();
     const id = `stalled-${s.machine ?? "here"}-${s.task_id}-${s.kind}-${s.detail}`;
@@ -454,8 +440,7 @@ export default class OperatorAttention extends View {
         .children(stalledText(s, Date.now()).map((line) => div().text_color(t.muted).child(line)))
         .child(h_flex().gap(6).flex_wrap()
           .child(this.button(`${id}-inspect`, "Inspect", (cx) => this.inspect(s, cx), { primary: true }))
-          .when(Boolean(s.terminal), (row) => row.child(this.goButton(`${id}-go`, s.terminal)))
-          .child(this.button(`${id}-hide`, "Hide", (cx) => this.setHidden(hideRow(hiddenRows(), s), cx), { tooltip: "Hide here until this task changes" }))));
+          .when(Boolean(s.terminal), (row) => row.child(this.goButton(`${id}-go`, s.terminal)))));
   }
 
   panel(v, cx) {
@@ -507,11 +492,6 @@ export default class OperatorAttention extends View {
       body.child(div().id("stalled-fold").cursor_pointer().on_click((_e, cx) => { this.stalledOpen = !this.stalledOpen; cx.notify(); })
         .child(this.heading(`${this.stalledOpen ? "▾" : "▸"} Stalled`, v.stalled.length)));
       if (this.stalledOpen) body.children(v.stalled.map((row) => this.stalledRow(row, cx)));
-    }
-    if (v.hiddenStalled) {
-      body.child(h_flex().mx(8).my(2).px(8).gap(8).items_center().text_size(12)
-        .child(div().flex_1().text_color(t.dim).child(`${v.hiddenStalled} stalled row${v.hiddenStalled === 1 ? "" : "s"} hidden`))
-        .child(this.button("show-hidden", "Show", (cx) => this.setHidden({}, cx))));
     }
     if (empty) {
       body.child(div().p(12).text_size(12).text_color(t.dim).child(waiting ? "Checking…" : v.problems.length ? "Nothing else is waiting." : "Nothing needs you."));

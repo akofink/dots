@@ -119,9 +119,8 @@ dialog. Answering needs an akagent whose `operator list --format json` rows have
 them the row offers "Open inbox".
 
 A stalled row opens on click to say what `akagent task stalled` reports, with "Inspect" (a terminal
-running `akagent task inspect <id>` on the owning machine), "Go to agent" when a terminal is live,
-and "Hide". A hidden row leaves the count and stays away until the task records something new;
-"Show" under the list brings all hidden rows back. Nothing here changes a task.
+running `akagent task inspect <id>` on the owning machine) and "Go to agent" when a terminal is
+live. Nothing here changes a task.
 
 A new blocking ask plays the attention sound, posts a toast while
 the window is in front and the panel is closed, and sets the Dock badge on macOS.
