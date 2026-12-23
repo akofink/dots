@@ -108,10 +108,10 @@ would read it at the end of an agent run; both can reuse `question()`.
 Turn it off: `herdr/question-label.py remove`, and set `DOTS_HERDR_ATTENTION=0` for later setups. To clear a stuck label:
 `hc label <terminal> needs.question=`.
 
-A bell with a count appears at the right of the top bar, beside Files and Changes, only when
-something needs you: a red count of blocking asks and blocked agents, a quiet count for lesser items,
-`?` when a machine cannot be read. It is a layout block (`attention-chip`) in a row around `tabs`
-that the mod narrows to 1px while nothing waits. It sits right of the tab bar's own window buttons
+A bell sits at the right of the top bar, beside Files and Changes, dimmed while nothing waits. With
+something waiting it carries a red count of blocking asks and blocked agents, or a quiet count for
+lesser items, and `?` when a machine cannot be read. It is a layout block (`attention-chip`) in a row
+around `tabs`. It sits right of the tab bar's own window buttons
 where the system draws none (Windows, Linux). Click it (or
 use the command palette, "Toggle the Needs you panel") for the panel: open `akagent operator` asks
 from this computer and each connected machine, blocked and finished agents, notices, unread thread

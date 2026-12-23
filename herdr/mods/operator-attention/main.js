@@ -17,8 +17,6 @@ import {
 const PANEL = "attention";
 const CHIP = "attention-chip";
 const CHIP_PX = 56;
-// Narrow enough to read as no room at all; a hidden block would stop polling.
-const EMPTY_PX = 1;
 const REMOTE_MS = 20_000;
 const LOCAL_MS = 30_000;
 const STALLED_MS = 300_000;
@@ -204,12 +202,12 @@ export default class OperatorAttention extends View {
       setBadge(badge);
     }
     const unknown = v.problems.some((p) => !p.off);
+    // Nothing waiting: the bell stays, dimmed and without a count.
     const waiting = v.urgent > 0 || v.lesser > 0 || unknown;
-    const px = waiting ? CHIP_PX : EMPTY_PX;
-    const node = findNode(CHIP);
-    if (!checking() && node && node.size?.px !== px) run("layout.resize", { id: CHIP, px });
-    if (!waiting) return div();
+    // An earlier version narrowed the chip to 1px, and that size is remembered.
+    if (!checking() && findNode(CHIP)?.size?.px === 1) run("layout.resize", { id: CHIP, px: CHIP_PX });
     const open = panelShown();
+    const ink = open ? t.foreground : waiting ? t.muted : t.dim;
     // The tab bar's own buttons sit in a 35px row along its bottom edge.
     return h_flex().size_full().items_end().justify_center().child(h_flex().h(35).items_center().child(
       h_flex()
@@ -223,13 +221,13 @@ export default class OperatorAttention extends View {
         .cursor_pointer()
         .text_size(12.5)
         .when(open, (el) => el.bg(t.selected))
-        .text_color(open ? t.foreground : t.muted)
+        .text_color(ink)
         .hover((s) => s.bg(t.hover))
         .tooltip("Needs you: open or close the panel")
         .accessibility_label("Needs you")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => run("layout.toggle", { id: PANEL }))
-        .child(svg("mods/operator-attention/bell.svg").size(14).flex_none().text_color(open ? t.foreground : t.muted))
+        .child(svg("mods/operator-attention/bell.svg").size(14).flex_none().text_color(ink))
         .when(v.urgent > 0, (el) => el.child(div().px(5).rounded(8).bg(t.blocked).text_color(t.background).font_semibold().child(String(v.urgent))))
         .when(v.urgent === 0 && v.lesser > 0, (el) => el.child(div().child(String(v.lesser))))
         .when(unknown, (el) => el.child(div().text_color(t.dim).child("?")))));
