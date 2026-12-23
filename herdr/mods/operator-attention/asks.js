@@ -8,6 +8,7 @@ export const askCommand = (...args) => [AKAGENT[0], [...AKAGENT.slice(1), ...arg
 export const listCommand = () => askCommand("operator", "list", "--format", "json");
 export const threadsCommand = () => askCommand("operator", "threads", "--format", "json");
 export const statusCommand = () => askCommand("operator", "status", "--format", "json");
+export const listenersCommand = () => askCommand("operator", "listeners", "--format", "json");
 export const stalledCommand = () => askCommand("task", "stalled", "--format", "json");
 export const inboxArgv = () => [AKAGENT[0], ...AKAGENT.slice(1), "operator"];
 /** `task inspect` behind a pager, so the terminal stays until the person quits it. Read-only. */
@@ -16,8 +17,58 @@ export const inspectArgv = (id) => ["sh", "-c", '"$@" 2>&1 | LESS= less', "sh", 
 /** An unrevised ask has no revision; akagent wants 0 for it. */
 const revision = (ask) => String(ask.revision ?? 0);
 
-export const answerCommand = (ask, key) =>
-  askCommand("operator", "answer", ask.id, "--choice", key, "--expected-revision", revision(ask), "--format", "json");
+/**
+ * How the panel takes this ask's answer: "one" choice, "many" choices, free "text", or null when it
+ * cannot (a notice, or a choice ask from an akagent that lists no `choices`). A malformed ask
+ * takes text only.
+ */
+export function answerKind(ask) {
+  if (ask.malformed || ask.type === "text" || ask.type === "provide") return "text";
+  if (!ask.choices?.length) return null;
+  if (ask.type === "confirm" || ask.type === "poll") return "one";
+  return ask.type === "multi" ? "many" : null;
+}
+
+/** How many choices a multi ask takes. akagent never accepts none. */
+export function bounds(ask) {
+  const max = ask.max || (ask.choices?.length ?? 0);
+  return { min: Math.min(Math.max(ask.min || 1, 1), max), max };
+}
+
+/** A multi pick with `key` added or removed, in option order. Nothing is added past the maximum. */
+export function toggle(ask, picked, key) {
+  const has = picked.includes(key);
+  if (!has && picked.length >= bounds(ask).max) return picked;
+  return (ask.choices ?? []).map((c) => c.key).filter((k) => (k === key ? !has : picked.includes(k)));
+}
+
+/** `value` is a key for "one", a list of keys for "many", a string for "text". */
+export function ready(ask, value) {
+  const kind = answerKind(ask);
+  if (kind === "one") return Boolean(value);
+  if (kind === "many") {
+    const { min, max } = bounds(ask);
+    return Array.isArray(value) && value.length >= min && value.length <= max;
+  }
+  return kind === "text" && typeof value === "string" && value.trim() !== "";
+}
+
+const FLAG = { one: "--choice", many: "--choices", text: "--text" };
+
+export function answerCommand(ask, value) {
+  const kind = answerKind(ask);
+  return askCommand("operator", "answer", ask.id, FLAG[kind], kind === "many" ? value.join(",") : value,
+    "--expected-revision", revision(ask), "--format", "json");
+}
+
+/** What happens if the person does nothing, or "" when the ask has no default or expiry. */
+export function defaultText(ask) {
+  const label = (key) => ask.choices?.find((c) => c.key === key)?.label ?? key;
+  const value = !ask.default || ask.default === "none" ? "" : ask.default.split(",").map(label).join(", ");
+  const at = Date.parse(ask.expires ?? "");
+  const when = Number.isNaN(at) ? "" : new Date(at).toLocaleString();
+  return [value && `Default: ${value}`, when && `expires ${when}`].filter(Boolean).join(" · ");
+}
 export const dismissCommand = (ask) =>
   askCommand("operator", "dismiss", ask.id, "--expected-revision", revision(ask), "--format", "json");
 export const readCommand = (ask) =>
@@ -79,6 +130,10 @@ export function parseList(result, now) {
     detail: row.detail ?? "",
     changed: row.changed ?? "",
     malformed: Boolean(row.malformed),
+    default: row.default ?? "",
+    expires: row.expires ?? "",
+    min: row.min ?? 0,
+    max: row.max ?? 0,
   }));
   return { asks, disabled: false, error: null };
 }
@@ -94,20 +149,24 @@ export function parseJson(result, field, fallback) {
 
 /** A notice: nothing to decide, only to read. */
 export const isNotice = (ask) => ask.type === "ack" && !ask.malformed;
-/** Two clicks answer it here; anything else goes to the inbox program. */
-export const answerable = (ask) =>
-  !ask.malformed && (ask.type === "confirm" || ask.type === "poll") && Boolean(ask.choices?.length);
 export const cardPath = (ask) => (/\.(md|markdown)$/i.test(ask.artifact) && ask.artifact.startsWith("/") ? ask.artifact : null);
 /** A blocking approval with a card is not sent before the card was opened. */
 export const needsCard = (ask) => ask.blocking && ask.kind === "approval" && cardPath(ask) !== null;
 export const askKey = (ask) => `${ask.machine ?? ""}/${ask.id}@${ask.revision}`;
 
-/** The terminal of the agent that asked: `dispatch-agent` labels it with its inbox hash. */
-export function askTerminal(ask, terminals) {
+/**
+ * The terminal of the agent that asked. `dispatch-agent` labels it with its inbox hash; an attended
+ * session has no label, so `operator listeners` rows ("hc t1 (…)" per address) cover it.
+ */
+export function askTerminal(ask, terminals, listeners = []) {
+  const here = (t) => machineOf(t.address) === (ask.machine ?? null);
   const launch = /^workflow:v1:([0-9a-f]+)$/.exec(ask.from)?.[1];
-  if (!launch) return null;
-  const found = terminals.find((t) => machineOf(t.address) === (ask.machine ?? null) && t.labels?.["dispatch.launch"] === launch);
-  return found?.address ?? null;
+  const labelled = launch && terminals.find((t) => here(t) && t.labels?.["dispatch.launch"] === launch);
+  if (labelled) return labelled.address;
+  const local = /^hc (\S+)/.exec(listeners.find((r) => r.address === ask.from)?.where ?? "")?.[1];
+  if (!local) return null;
+  const address = ask.machine ? `${ask.machine}/${local}` : local;
+  return terminals.find((t) => t.state === "live" && t.address === address)?.address ?? null;
 }
 
 export function taskTerminal(row, machine, terminals) {
@@ -160,7 +219,7 @@ export function buildView(sources, agents, terminals) {
     unread += source.unread ?? 0;
     for (const ask of source.asks ?? []) {
       const row = { ...ask, machine };
-      row.terminal = askTerminal(row, terminals);
+      row.terminal = askTerminal(row, terminals, source.listeners);
       (isNotice(row) ? notes : decisions).push(row);
     }
     for (const row of source.stalled ?? []) {
@@ -176,7 +235,9 @@ export function buildView(sources, agents, terminals) {
       const agent = agents.find((a) => a.address === t.address);
       return { terminal: t.address, name: agent?.pane_name || agent?.title || t.name || t.title || t.address, text: t.labels["needs.question"] };
     });
-  const asked = new Set(questions.map((q) => q.terminal));
+  // A decision asked in chat and sent as an ask shows once, as the card.
+  const carded = new Set(decisions.map((d) => d.terminal).filter(Boolean));
+  const asked = new Set([...questions.map((q) => q.terminal), ...carded]);
   const row = (agent) => ({
     terminal: agent.address,
     pane: agent.pane,
@@ -204,9 +265,11 @@ export function buildView(sources, agents, terminals) {
     .filter((a) => a.status === "done" && !byAddress.get(a.address)?.parent && !asked.has(a.address))
     .map(row);
 
+  const chat = questions.filter((q) => !carded.has(q.terminal));
+
   const urgent = decisions.filter((a) => a.blocking).length + blocked.length;
-  const lesser = decisions.filter((a) => !a.blocking).length + questions.length + finished.length + notes.length + unread + stalled.length;
-  return { decisions, questions, blocked, finished, notes, unread, stalled, problems, urgent, lesser };
+  const lesser = decisions.filter((a) => !a.blocking).length + chat.length + finished.length + notes.length + unread + stalled.length;
+  return { decisions, questions: chat, blocked, finished, notes, unread, stalled, problems, urgent, lesser };
 }
 
 /** Which blocking asks were not alerted before. A revision is a new key. */
@@ -225,4 +288,28 @@ export function ageText(ms) {
   if (ms < DURATION.h) return `${Math.floor(ms / DURATION.m)}m`;
   if (ms < 2 * DURATION.d) return `${Math.floor(ms / DURATION.h)}h`;
   return `${Math.floor(ms / DURATION.d)}d`;
+}
+
+/** How many rows the panel lists; unreachable and switched-off machines are not items. */
+export const listed = (v) =>
+  v.decisions.length + v.questions.length + v.blocked.length + v.finished.length + v.notes.length +
+  (v.unread ? 1 : 0) + v.stalled.length;
+
+export const CLOSE_PAUSE_MS = 1500;
+
+/**
+ * Whether the open panel should close itself: only after it listed something and now lists nothing,
+ * once that has lasted a moment. Items lost because a machine stopped answering were not addressed.
+ * `state` is what the last call returned; `errors` names the machines that cannot be read;
+ * `holding` is true while an answer is being typed or sent.
+ */
+export function autoClose(state, { now, open, count, errors, holding }) {
+  const idle = { had: false, errors: [], since: null };
+  if (!open) return { state: idle, close: false };
+  if (count > 0) return { state: { had: true, errors, since: null }, close: false };
+  if (!state?.had || errors.some((machine) => !state.errors.includes(machine))) return { state: idle, close: false };
+  if (holding) return { state: { ...state, since: null }, close: false };
+  const since = state.since ?? now;
+  if (now - since >= CLOSE_PAUSE_MS) return { state: idle, close: true };
+  return { state: { ...state, since }, close: false };
 }

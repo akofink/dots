@@ -12,9 +12,9 @@ personal layout only gets `vim-peek` added to `link_handlers` when missing. An e
 running app (no `herdr-app`, or it does not answer) nothing is changed and one line gives the
 command. Prints one line when it acts or cannot.
 
-The attention nodes go only into the shown personal layout: an `attention-chip` block at the right
-of node `tabs` (the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
-`attention` block after `panel` in its row, matched by id and never overwritten. The floating
+The attention nodes go only into the shown personal layout: an `attention-chip` block beside node
+`tabs` (right of it on macOS, else left, clear of the window buttons; the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
+`attention` block after `panel` in its row, matched by id and never overwritten, plus the layout option `attention_auto_close`. The floating
 `attention-pill` of earlier versions is dropped once the chip is placed.
 """
 import json
@@ -30,6 +30,9 @@ PANEL = {"id": "attention", "type": "block", "size": {"px": 360}, "min": 260, "m
          "content": {"mod": MOD, "props": {"part": "panel"}}}
 CHIP = {"id": "attention-chip", "type": "block", "size": {"px": 56}, "content": {"mod": MOD, "props": {"part": "chip"}}}
 BAR = "attention-bar"
+OPTION = "attention_auto_close"
+AUTO_CLOSE = {"kind": "switch", "label": "Close Needs you when done",
+              "description": "The panel closes itself after its last item is addressed.", "default": True}
 # Sizing along the parent's axis: it belongs to whichever node sits in that column.
 SIZING = ("size", "min", "max")
 OLD_PILL = "attention-pill"
@@ -99,16 +102,22 @@ def every_id(tree):
     return ids
 
 
+def chip_side():
+    """Right of the tab bar on macOS. Elsewhere the bar draws the window buttons at its right, so left."""
+    return os.environ.get("DOTS_HERDR_CHIP_SIDE") or ("right" if sys.platform == "darwin" else "left")
+
+
 def add_chip(tabs, parent):
-    """Put the chip at the right of the tab bar, wrapping the bar in a row if it is in a column."""
+    """Put the chip beside the tab bar, wrapping the bar in a row if it is in a column."""
     index = parent["children"].index(tabs)
+    after = chip_side() == "right"
     if parent["type"] == "row":
-        parent["children"].insert(index + 1, dict(CHIP))
+        parent["children"].insert(index + after, dict(CHIP))
         return
     bar = {"id": BAR, "type": "row", "window_drag": True, "resizable": False}
     bar.update({key: tabs.pop(key) for key in SIZING if key in tabs})
     tabs["size"] = {"weight": 1}
-    bar["children"] = [tabs, dict(CHIP)]
+    bar["children"] = [tabs, dict(CHIP)] if after else [dict(CHIP), tabs]
     parent["children"][index] = bar
 
 
@@ -166,9 +175,14 @@ def add_attention(app):
         else:
             row["children"].insert(row["children"].index(panel) + 1, PANEL)
             added.append("panel")
-    if added or dropped:
+    options = data.get("options", {})
+    option = PANEL["id"] in every_id(data) and isinstance(options, dict) and OPTION not in options
+    if option:
+        data["options"] = {**options, OPTION: AUTO_CLOSE}
+    if added or dropped or option:
         save(path, data)
         done = [f"added the attention {' and '.join(added)}"] if added else []
+        done += ["added the auto-close option"] if option else []
         done += ["removed the floating pill"] if dropped else []
         print(f"Herdr layout {path.name}: {', '.join(done)}.")
     return 0
@@ -193,6 +207,11 @@ def remove_attention(app):
                     if key == "floating" and not node[key]:
                         del node[key]
                     changed = True
+        options = data.get("options")
+        if isinstance(options, dict) and options.pop(OPTION, None) is not None:
+            if not options:
+                del data["options"]
+            changed = True
         if changed:
             unwrap_bar(data)
             save(path, data)

@@ -30,8 +30,9 @@ assert.deepEqual(fresh.choices, [{ key: "y", label: "Yes, merge, then stop" }]);
 assert.equal(fresh.createdAt, Date.parse("2026-01-01T00:00:00Z"));
 assert.equal(old.choices, null, "joined options are never split");
 assert.equal(old.createdAt, now - 300_000);
-assert.ok(a.answerable(fresh) && !a.answerable(old), "no choices means Open inbox");
-assert.ok(!a.answerable({ ...fresh, type: "multi" }) && !a.answerable({ ...fresh, malformed: true }));
+assert.equal(a.answerKind(fresh), "one");
+assert.equal(a.answerKind(old), null, "no choices means Open inbox");
+assert.equal(a.answerKind({ ...fresh, type: "ack" }), null);
 assert.ok(a.needsCard(fresh) && !a.needsCard({ ...fresh, blocking: false }) && !a.needsCard({ ...fresh, artifact: "/c/x.png" }));
 
 // Exact commands, with dispatched-agent variables stripped and the revision on screen.
@@ -40,6 +41,53 @@ assert.deepEqual(a.answerCommand(fresh, "y"), ["env", ["-u", "AKAGENT_TASK_ID", 
 assert.deepEqual(a.answerCommand(old, "y")[1].slice(-4), ["--expected-revision", "0", "--format", "json"]);
 assert.deepEqual(a.dismissCommand(fresh)[1].slice(-6), ["dismiss", "new", "--expected-revision", "2", "--format", "json"]);
 assert.deepEqual(a.readCommand(note)[1].slice(-5), ["ack-fyi", "--expected-revision", "note=0", "--format", "json"]);
+
+// Every ask type: its flag, and what makes it ready to send.
+const abc = ["a", "b", "c"].map((key) => ({ key, label: key.toUpperCase() }));
+const many = { ...old, type: "multi", choices: abc, min: 0, max: 2 };
+assert.equal(a.answerKind(many), "many");
+assert.deepEqual(a.bounds(many), { min: 1, max: 2 });
+assert.deepEqual(a.bounds({ ...many, max: 0, min: 2 }), { min: 2, max: 3 });
+assert.deepEqual(a.toggle(many, ["c"], "a"), ["a", "c"], "option order");
+assert.deepEqual(a.toggle(many, ["a", "c"], "b"), ["a", "c"], "nothing past the maximum");
+assert.deepEqual(a.toggle(many, ["a", "c"], "a"), ["c"]);
+assert.ok(!a.ready(many, []) && a.ready(many, ["a"]) && !a.ready(many, ["a", "b", "c"]));
+assert.deepEqual(a.answerCommand(many, ["a", "c"])[1].slice(-7, -4), ["old", "--choices", "a,c"]);
+for (const ask of [{ ...old, type: "text", choices: [] }, { ...old, type: "provide", choices: [] }, { ...old, malformed: true }]) {
+  assert.equal(a.answerKind(ask), "text");
+  assert.ok(!a.ready(ask, "  \n") && a.ready(ask, "yes, after CI"));
+  assert.deepEqual(a.answerCommand(ask, "--yes, \"now\"")[1].slice(-6, -4), ["--text", "--yes, \"now\""]);
+}
+assert.equal(a.defaultText({ ...many, default: "a,b" }), "Default: A, B");
+assert.equal(a.defaultText({ ...many, default: "none" }), "");
+assert.match(a.defaultText({ ...fresh, default: "y", expires: "2026-01-02T00:00:00Z" }), /^Default: Yes, merge, then stop · expires /);
+const bounded = a.parseList(ok({ asks: [row("m", { type: "multi", min: 1, max: 2, default: "a" })] }), now).asks[0];
+assert.deepEqual([bounded.min, bounded.max, bounded.default], [1, 2, "a"]);
+
+// Auto-close: only from something listed to nothing, after a pause, never while typing or sending.
+const step = (state, extra) => a.autoClose(state, { now: 0, open: true, count: 0, errors: [], holding: false, ...extra });
+assert.ok(!step(null, { now: 9e9 }).close && !step(step(null).state, { now: 9e9 }).close, "opened while empty");
+let s = step(null, { count: 2 }).state;
+s = step(s, { now: 1000 }).state;
+assert.ok(!step(s, { now: 2000 }).close);
+assert.ok(step(s, { now: 1000 + a.CLOSE_PAUSE_MS }).close);
+const held = step(s, { now: 9000, holding: true });
+assert.ok(!held.close && !step(held.state, { now: 9100 }).close, "the pause restarts after typing");
+assert.ok(step(step(held.state, { now: 9100 }).state, { now: 9100 + a.CLOSE_PAUSE_MS }).close);
+assert.ok(!step(s, { now: 9000, count: 1 }).close);
+assert.ok(!step(step(s, { now: 9000, errors: ["pc"] }).state, { now: 20000, errors: ["pc"] }).close, "a lost machine is not addressed");
+assert.ok(step(step(null, { count: 1, errors: ["pc"] }).state, { errors: ["pc"], now: 5 }).state.since === 5);
+assert.ok(!step(s, { now: 9000, open: false }).close && !step(step(s, { open: false }).state, { now: 9e9 }).close);
+assert.equal(a.listed({ decisions: [1], questions: [], blocked: [], finished: [], notes: [], unread: 3, stalled: [1], problems: [1] }), 3);
+
+// One row per decision: an asker's chat question gives way to its card, found by listeners.
+const chat = [{ address: "t9", state: "live", labels: { "needs.question": "ship it?" } }, { address: "pc/t9", state: "live", labels: { "needs.question": "other?" } }];
+const attended = a.buildView([{ machine: null, asks: [{ ...old, from: "workflow:v1:fff" }], listeners: [{ address: "workflow:v1:fff", where: "hc t9 (s / 1)" }] }], [], chat);
+assert.equal(attended.decisions[0].terminal, "t9");
+assert.deepEqual(attended.questions.map((q) => q.terminal), ["pc/t9"]);
+assert.equal(attended.lesser, 2);
+assert.equal(a.askTerminal({ from: "workflow:v1:fff", machine: "pc" }, chat, [{ address: "workflow:v1:fff", where: "hc t9" }]), "pc/t9");
+assert.equal(a.askTerminal({ from: "workflow:v1:fff" }, chat, [{ address: "workflow:v1:fff", where: "" }]), null);
 
 // Refusals, the kill switch and an unreachable machine.
 const off = a.parseList({ code: 1, stdout: 'error:\n  category: disabled\n  message: "off"\n', stderr: "" }, now);
@@ -115,7 +163,7 @@ cat > "$tmp/fake/herdr-app" <<'FAKE'
 printf '{"layout":"%s"}\n' "$(<"$FAKE_APP/.shown")"
 FAKE
 chmod +x "$tmp/fake/herdr-app"
-layout() { PATH="$tmp/fake:$PATH" FAKE_APP="$app" python3 "$repo/herdr/ensure-layout.py" "$app" "$@"; }
+layout() { PATH="$tmp/fake:$PATH" FAKE_APP="$app" DOTS_HERDR_CHIP_SIDE="${side-right}" python3 "$repo/herdr/ensure-layout.py" "$app" "$@"; }
 
 original='{"id":"root","cloned_from":{"name":"main"},"type":"column","children":[{"id":"tabs","type":"block","size":{"px":46},"window_drag":true},{"id":"sheet","type":"row","children":[{"id":"main","type":"block"},{"id":"panel","type":"block","hidden":true}]}]}'
 printf '%s\n' "$original" > "$app/layouts/personal.json"
@@ -138,6 +186,17 @@ layout --attention >/dev/null
 before=$(cksum "$app/layouts/personal.json")
 out=$(layout --attention)
 [[ -z "$out" && "$before" == "$(cksum "$app/layouts/personal.json")" ]] || assertion_failed "second run changed the layout: $out"
+
+[[ "$(jq -c .options.attention_auto_close.default "$app/layouts/personal.json")" == true ]] || assertion_failed 'auto-close option not on by default'
+
+# Off macOS the chip sits left of the tab bar, clear of its window buttons.
+cp "$app/layouts/personal.json" "$tmp/kept"
+printf '%s\n' "$original" > "$app/layouts/personal.json"
+side=left layout --attention >/dev/null
+[[ "$(jq -c '[.children[0].children[].id]' "$app/layouts/personal.json")" == '["attention-chip","tabs"]' ]] || assertion_failed 'indicator not left of the tabs'
+side=left layout --remove-attention >/dev/null
+same "$original" || assertion_failed 'left-side removal changed more than our nodes'
+cp "$tmp/kept" "$app/layouts/personal.json"
 
 # Moved or edited nodes are kept.
 jq '.children[0].children[1].size.px = 80 | .children[1].children[2].size.px = 500' "$app/layouts/personal.json" > "$tmp/edited"
@@ -165,7 +224,7 @@ printf '%s\n' "$original" > "$app/layouts/personal.json"
 
 # Setup: mod, nodes and hook by default; nothing with the opt-out or without the app.
 setup() {
-  env -i PATH="$tmp/fake:$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" FAKE_APP="$app" "$@" \
+  env -i DOTS_HERDR_CHIP_SIDE=right PATH="$tmp/fake:$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" FAKE_APP="$app" "$@" \
     bash -c 'source "$DOTS_REPO/setup/herdr.sh"' >/dev/null 2>&1
 }
 printf '{}\n' > "$app/settings.json"

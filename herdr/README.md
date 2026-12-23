@@ -108,17 +108,27 @@ would read it at the end of an agent run; both can reuse `question()`.
 Turn it off: `herdr/question-label.py remove`, and set `DOTS_HERDR_ATTENTION=0` for later setups. To clear a stuck label:
 `hc label <terminal> needs.question=`.
 
-A bell sits at the right of the top bar, beside Files and Changes, dimmed while nothing waits. With
-something waiting it carries a red count of blocking asks and blocked agents, or a quiet count for
-lesser items, and `?` when a machine cannot be read. It is a layout block (`attention-chip`) in a row
-around `tabs`. It sits right of the tab bar's own window buttons
-where the system draws none (Windows, Linux). Click it (or
-use the command palette, "Toggle the Needs you panel") for the panel: open `akagent operator` asks
-from this computer and each connected machine, blocked and finished agents, notices, unread thread
-messages and stalled tasks. A confirm or poll ask takes two clicks (pick, then Send); a blocking
-approval with a card needs the card opened first. Other ask types open `akagent operator` in a
-dialog. Answering needs an akagent whose `operator list --format json` rows have `choices`; without
-them the row offers "Open inbox".
+A bell stays in the top bar, dimmed while nothing needs you. A count joins it: red for blocking asks
+and blocked agents, quiet for lesser items, and `?` when a machine cannot be read. It is a layout
+block (`attention-chip`) in a row around `tabs`: right of it on macOS, and left of it elsewhere,
+where the tab bar draws the window buttons at its right. Setup places it once and leaves a moved one
+alone. Click it (or use the command palette, "Toggle the Needs you panel") for the panel: open
+`akagent operator` asks from this computer and each connected machine, blocked and finished agents,
+notices, unread thread messages and stalled tasks.
+
+Every ask type is answered in its row: confirm and poll (pick, then Send), multi (tick within the
+ask's limits), text and provide ("Write answer", type, Send) and a malformed ask (text). The row
+marks a recommendation and shows the default and expiry. A blocking approval with a card needs the
+card opened first, and an ask revised since it was drawn is refused. An akagent whose
+`operator list --format json` rows lack `choices` gets "Open inbox" for choice asks.
+
+An agent that asks in chat and also sends an ask shows once, as the ask, with "Go to agent". The
+terminal comes from the agent's `dispatch.launch` label or from `akagent operator listeners`.
+
+**Auto-close** (on by default): when the open panel's last item is addressed, it closes after about
+a second and a half. It stays open if you opened it empty, while an answer is being typed or sent,
+and when items vanish because a machine stopped answering. Turn it off under Settings > Look,
+"Close Needs you when done" (layout option `attention_auto_close`).
 
 A stalled row opens on click to say what `akagent task stalled` reports, with "Inspect" (a terminal
 running `akagent task inspect <id>` on the owning machine) and "Go to agent" when a terminal is
@@ -128,7 +138,7 @@ A new blocking ask plays the attention sound, posts a toast while
 the window is in front and the panel is closed, and sets the Dock badge on macOS.
 
 It is trusted code with command access. It runs `akagent operator list|threads|status|answer|
-dismiss|ack-fyi` and `akagent task stalled|inspect` here and, through herdr-core, on connected machines,
+dismiss|ack-fyi|listeners` and `akagent task stalled|inspect` here and, through herdr-core, on connected machines,
 watches akagent's local message folder, reads the card files asks name, and starts
 `akagent operator` in a terminal for "Open inbox". Listing asks also closes expired ones and files
 other messages into threads, as `akagent operator` does. It keeps no store of its own and never

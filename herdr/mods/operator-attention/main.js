@@ -4,19 +4,21 @@
 // files. Answering is by click only: there is deliberately no mod command for it.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
 import {
   agents, terminals, machines, exec, hc, readTextFile, watchFolder, run, props, theme, shared, setShared,
-  layout, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
+  layout, layoutOptions, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
 } from "herdr";
 import {
-  listCommand, threadsCommand, statusCommand, stalledCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand,
-  parseList, parseJson, errorText, answerable, cardPath, needsCard, askKey, buildView, chooseAlerts, ageText,
+  listCommand, threadsCommand, statusCommand, stalledCommand, listenersCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand,
+  parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
+  buildView, chooseAlerts, ageText, listed, autoClose,
 } from "./asks.js";
 
 const PANEL = "attention";
 const CHIP = "attention-chip";
 const CHIP_PX = 56;
+const CLOSE_CHECK_MS = 500;
 const REMOTE_MS = 20_000;
 const LOCAL_MS = 30_000;
 const STALLED_MS = 300_000;
@@ -27,7 +29,7 @@ const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: 
 
 function source(machine) {
   const key = machine ?? "";
-  if (!store.sources.has(key)) store.sources.set(key, { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], polled: false, busy: 0, again: false });
+  if (!store.sources.has(key)) store.sources.set(key, { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [], polled: false, busy: 0, again: false });
   return store.sources.get(key);
 }
 
@@ -57,12 +59,17 @@ async function poll(machine) {
       s.again = false;
       const list = parseList(await call(listCommand(), machine), Date.now());
       const unread = list.disabled || list.error ? 0 : parseJson(await call(threadsCommand(), machine), "unread", 0);
-      const before = JSON.stringify([s.asks, s.disabled, s.error, s.unread, s.polled]);
+      // Which terminal each asker sits in; an older akagent answers nothing and costs no row.
+      const listeners = list.asks.length ? parseJson(await call(listenersCommand(), machine), "rows", [])
+        .map((r) => ({ address: r.address, where: r.where })) : [];
+      const state = () => JSON.stringify([s.asks, s.disabled, s.error, s.unread, s.polled,
+        s.listeners.filter((r) => s.asks.some((a) => a.from === r.address)).map((r) => [r.address, /^hc \S+/.exec(r.where)?.[0]])]);
+      const before = state();
       // An unreachable machine keeps no asks: it is shown as unreachable, never as zero or stale.
-      Object.assign(s, { asks: list.asks, disabled: list.disabled, error: list.error, unread, polled: true });
+      Object.assign(s, { asks: list.asks, disabled: list.disabled, error: list.error, unread, listeners, polled: true });
       // `createdAt` worked back from a coarse age moves on every poll; that is not news.
       const stable = (json) => json.replace(/"createdAt":\d+/g, "");
-      if (stable(before) !== stable(JSON.stringify([s.asks, s.disabled, s.error, s.unread, s.polled]))) publish();
+      if (stable(before) !== stable(state())) publish();
     } while (s.again);
   } finally {
     s.busy = 0;
@@ -110,6 +117,9 @@ export default class OperatorAttention extends View {
   init(_props, cx) {
     this.part = props()?.part ?? "panel";
     this.picks = {};
+    this.drafts = {};
+    this.closing = null;
+    this.autoCloses = true;
     this.cards = {};
     this.opened = new Set();
     this.confirming = null;
@@ -120,7 +130,10 @@ export default class OperatorAttention extends View {
     this.badge = undefined;
     this.known = new Set();
     if (checking()) return;
-    if (this.part === "panel") cx.timer.every(15_000, (cx) => window()?.visible !== false && cx.notify());
+    if (this.part === "panel") {
+      store.panel = this;
+      cx.timer.every(15_000, (cx) => window()?.visible !== false && cx.notify());
+    }
     // "pill" is what an older layout calls the chip.
     if (this.part !== "chip" && this.part !== "pill") return;
 
@@ -139,7 +152,45 @@ export default class OperatorAttention extends View {
       this.alert();
     }));
     cx.timer.every(STALLED_MS, each(pollStalled));
+    cx.timer.every(CLOSE_CHECK_MS, () => this.closeWhenDone());
     cx.spawn(async (cx) => this.watch(cx));
+  }
+
+  /** The chip decides, since it always runs and sees every row go. */
+  closeWhenDone() {
+    const open = panelShown() && this.autoCloses;
+    let count = 0;
+    let errors = [];
+    if (open) {
+      const v = view();
+      count = listed(v);
+      errors = v.problems.filter((p) => !p.off).map((p) => p.machine ?? "");
+    }
+    const next = autoClose(this.closing, { now: Date.now(), open, count, errors, holding: Boolean(store.panel?.holding()) });
+    this.closing = next.state;
+    if (next.close) run("layout.hide", { id: PANEL });
+  }
+
+  /** An answer is being sent, or typed: a box has the keyboard, or a listed ask's box has text. */
+  holding() {
+    if (this.busy) return true;
+    const keys = new Set(view().decisions.map(askKey));
+    return Object.entries(this.drafts).some(([key, d]) => d.focused || (keys.has(key) && d.input.value().trim() !== ""));
+  }
+
+  /** Text boxes are made by a click, never in `render`. */
+  write(ask, cx) {
+    const key = askKey(ask);
+    let draft = this.drafts[key];
+    if (!draft) {
+      draft = { input: TextareaState.new({ placeholder: "Your answer", rows: 4 }), focused: false };
+      draft.input.on("change", (_e, cx) => cx.notify());
+      draft.input.on("focus", () => { draft.focused = true; });
+      draft.input.on("blur", () => { draft.focused = false; });
+      this.drafts[key] = draft;
+    }
+    draft.input.focus();
+    cx.notify();
   }
 
   /** New asks land as files under akagent's message folder; the timer covers a lost watch. */
@@ -196,6 +247,7 @@ export default class OperatorAttention extends View {
 
   chip(v) {
     const t = theme();
+    this.autoCloses = layoutOptions()?.attention_auto_close !== false;
     const badge = v.urgent ? String(v.urgent) : null;
     if (!checking() && badge !== this.badge) {
       this.badge = badge;
@@ -279,6 +331,11 @@ export default class OperatorAttention extends View {
       if (done.code !== 0) this.failures[slot] = errorText(done);
       await poll(ask.machine);
       delete this.picks[key];
+      // A refused answer keeps its text for another try.
+      if (done.code === 0 && this.drafts[key]) {
+        this.drafts[key].input.release();
+        delete this.drafts[key];
+      }
       this.busy = null;
       cx.notify();
     });
@@ -376,7 +433,13 @@ export default class OperatorAttention extends View {
     const t = theme();
     const key = askKey(ask);
     const id = `ask-${ask.machine ?? "here"}-${ask.id}`;
-    const pick = this.picks[key];
+    const kind = answerKind(ask);
+    const draft = this.drafts[key];
+    const picked = this.picks[key] ?? (kind === "many" ? [] : undefined);
+    const value = kind === "text" ? draft?.input.value() : picked;
+    const chosen = (k) => (kind === "many" ? picked.includes(k) : picked === k);
+    const { min, max } = kind === "many" ? bounds(ask) : {};
+    const fallback = defaultText(ask);
     const sending = this.busy === key;
     const gated = needsCard(ask) && !this.opened.has(key);
     const card = this.cards[key];
@@ -387,23 +450,33 @@ export default class OperatorAttention extends View {
       .child(div().font_semibold().text_size(13).text_color(t.foreground).child(ask.title))
       .child(div().text_color(t.dim).child(who + (ask.blocking ? " · blocking" : "") + (ask.changed ? ` · changed: ${ask.changed}` : "")))
       .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
-      .when(answerable(ask), (el) => el.child(v_flex().gap(3).children(ask.choices.map((c) =>
+      .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(fallback)))
+      .when(kind === "many", (el) => el.child(div().text_color(t.dim)
+        .child(`${min === max ? `Pick ${min}` : `Pick ${min} to ${max}`} · ${picked.length} picked`)))
+      .when(kind === "one" || kind === "many", (el) => el.child(v_flex().gap(3).children(ask.choices.map((c) =>
         h_flex().id(`${id}-${c.key}`).px(8).py(4).gap(6).rounded(5).cursor_pointer().border(1)
-          .border_color(pick === c.key ? t.accent : t.border)
-          .when(pick === c.key, (row) => row.bg(t.selected))
+          .border_color(chosen(c.key) ? t.accent : t.border)
+          .when(chosen(c.key), (row) => row.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { this.picks[key] = c.key; cx.notify(); })
-          .child(div().flex_none().text_color(t.dim).child(c.key))
+          .on_click((_e, cx) => { this.picks[key] = kind === "many" ? toggle(ask, picked, c.key) : c.key; cx.notify(); })
+          .child(div().flex_none().text_color(t.dim).child(kind === "many" ? (chosen(c.key) ? "☑" : "☐") : c.key))
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(c.label))
           .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended")))))))
+      .when(Boolean(draft), (el) => el.child(div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
+        .child(Textarea.new(draft.input))))
       .when(card !== undefined, (el) => el.child(div().p(6).rounded(5).bg(t.surface).text_color(t.foreground)
         .child(TextView.markdown(`${id}-card`, card).selectable(true))))
       .when(Boolean(failure), (el) => el.child(div().text_color(t.blocked).child(failure)))
       .child(h_flex().gap(6).flex_wrap()
-        .when(answerable(ask), (row) => row.child(this.button(`${id}-send`, sending ? "Sending…" : "Send",
-          (cx) => this.act(ask, answerCommand(ask, pick), cx),
-          { primary: true, disabled: !pick || gated || Boolean(this.busy), tooltip: gated ? "Open the card first" : undefined })))
-        .when(!answerable(ask), (row) => row.child(this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true })))
+        .when(kind === "text" && !draft, (row) => row.child(this.button(`${id}-write`, "Write answer", (cx) => this.write(ask, cx), { primary: true })))
+        .when(kind === "one" || kind === "many" || Boolean(draft), (row) => row.child(this.button(`${id}-send`, sending ? "Sending…" : "Send",
+          // Read the box at the click: it may have changed since this was drawn.
+          (cx) => {
+            const answer = kind === "text" ? draft.input.value() : value;
+            if (ready(ask, answer)) this.act(ask, answerCommand(ask, answer), cx);
+          },
+          { primary: true, disabled: !ready(ask, value) || gated || Boolean(this.busy), tooltip: gated ? "Open the card first" : undefined })))
+        .when(kind === null, (row) => row.child(this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true })))
         .when(cardPath(ask) !== null, (row) => row.child(this.button(`${id}-read`, card === undefined ? "Read card" : "Hide card", (cx) => this.openCard(ask, cx))))
         .when(Boolean(ask.terminal), (row) => row.child(this.goButton(`${id}-go`, ask.terminal)))
         .child(this.button(`${id}-dismiss`, this.confirming === key ? "Confirm dismiss" : "Dismiss", (cx) => {
