@@ -77,3 +77,35 @@ it off.
 
 A vim hidden from a plain shell (no helper list) is also in `hc ls`, named `peek-<file>-…`;
 `hc attach <name>` opens it.
+
+## operator-attention: what needs you
+
+`mods/operator-attention` is a trial. Setup installs it only when `DOTS_HERDR_ATTENTION=1`:
+
+```sh
+DOTS_HERDR_ATTENTION=1 ./setup.sh --only herdr
+```
+
+A later setup without the switch leaves an installed copy as it is and does not refresh it.
+
+A small pill at the right edge appears only when something needs you: a red count of blocking asks
+and blocked agents, a quiet count for lesser items, `?` when a machine cannot be read. Click it (or
+use the command palette, "Toggle the Needs you panel") for the panel: open `akagent operator` asks
+from this computer and each connected machine, blocked and finished agents, notices, unread thread
+messages and stalled tasks. A confirm or poll ask takes two clicks (pick, then Send); a blocking
+approval with a card needs the card opened first. Other ask types open `akagent operator` in a
+dialog. Answering needs an akagent whose `operator list --format json` rows have `choices`; without
+them the row offers "Open inbox". A new blocking ask plays the attention sound, posts a toast while
+the window is in front and the panel is closed, and sets the Dock badge on macOS.
+
+It is trusted code with command access. It runs `akagent operator list|threads|status|answer|
+dismiss|ack-fyi` and `akagent task stalled` here and, through herdr-core, on connected machines,
+watches akagent's local message folder, reads the card files asks name, and starts
+`akagent operator` in a terminal for "Open inbox". Listing asks also closes expired ones and files
+other messages into threads, as `akagent operator` does. It keeps no store of its own and never
+answers without a click.
+
+Turn it off: `herdr/install-mod.sh operator-attention remove` takes its nodes out of every layout,
+then deletes the mod; leave `DOTS_HERDR_ATTENTION` unset so setup does not bring it back. To stop
+all operator asks instead, create `operator.disabled` in the akagent state folder; the panel then
+says the inbox is off.

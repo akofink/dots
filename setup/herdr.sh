@@ -2,7 +2,8 @@
 
 # Apply the Herdr desktop app's managed settings and themes, and refresh the vim-peek mod. A no-op without
 # the app; never fails setup. Clones the shown shipped layout to a personal one when vim-peek
-# needs it. Opt out with DOTS_HERDR=0. See herdr/README.md.
+# needs it. DOTS_HERDR_ATTENTION=1 also installs the operator-attention mod and its layout nodes.
+# Opt out of all of it with DOTS_HERDR=0. See herdr/README.md.
 if [[ -n "${HERDR_SETUP_COMPLETE:-}" ]]; then
   return
 fi
@@ -26,6 +27,14 @@ herdr_setup() {
     echo "Herdr vim-peek mod not installed." >&2
   python3 "$herdr_dir/ensure-layout.py" "$app" ||
     echo "Herdr layout check failed." >&2
+  if [[ "${DOTS_HERDR_ATTENTION:-0}" == 1 ]]; then
+    if HERDR_APP_HOME="$app" "$herdr_dir/install-mod.sh" operator-attention; then
+      python3 "$herdr_dir/ensure-layout.py" "$app" --attention ||
+        echo "Herdr attention layout not added." >&2
+    else
+      echo "Herdr operator-attention mod not installed." >&2
+    fi
+  fi
   mkdir -p "$app/themes"
   for theme in "$herdr_dir"/themes/*.json; do
     cmp -s "$theme" "$app/themes/${theme##*/}" || cp "$theme" "$app/themes/" ||
