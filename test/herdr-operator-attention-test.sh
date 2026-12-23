@@ -89,6 +89,9 @@ assert.equal(attended.lesser, 2);
 assert.equal(a.askTerminal({ from: "workflow:v1:fff", machine: "pc" }, chat, [{ address: "workflow:v1:fff", where: "hc t9" }]), "pc/t9");
 assert.equal(a.askTerminal({ from: "workflow:v1:fff" }, chat, [{ address: "workflow:v1:fff", where: "" }]), null);
 
+assert.equal(a.cardBody("---\nid: x\noptions:\n  - y=Yes\n---\n\nBody.\n\n---\n\nMore."), "Body.\n\n---\n\nMore.");
+assert.equal(a.cardBody("# No front matter\n---\nrule"), "# No front matter\n---\nrule");
+
 // Refusals, the kill switch and an unreachable machine.
 const off = a.parseList({ code: 1, stdout: 'error:\n  category: disabled\n  message: "off"\n', stderr: "" }, now);
 assert.ok(off.disabled && !off.error);

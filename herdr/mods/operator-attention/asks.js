@@ -152,6 +152,8 @@ export const isNotice = (ask) => ask.type === "ack" && !ask.malformed;
 export const cardPath = (ask) => (/\.(md|markdown)$/i.test(ask.artifact) && ask.artifact.startsWith("/") ? ask.artifact : null);
 /** A blocking approval with a card is not sent before the card was opened. */
 export const needsCard = (ask) => ask.blocking && ask.kind === "approval" && cardPath(ask) !== null;
+/** A card's text without its YAML front matter, which the row already shows. */
+export const cardBody = (text) => text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/, "");
 export const askKey = (ask) => `${ask.machine ?? ""}/${ask.id}@${ask.revision}`;
 
 /**

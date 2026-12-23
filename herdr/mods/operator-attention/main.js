@@ -12,7 +12,7 @@ import {
 import {
   listCommand, threadsCommand, statusCommand, stalledCommand, listenersCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
-  buildView, chooseAlerts, ageText, listed, autoClose,
+  buildView, chooseAlerts, ageText, listed, autoClose, cardBody,
 } from "./asks.js";
 
 const PANEL = "attention";
@@ -359,7 +359,7 @@ export default class OperatorAttention extends View {
       }
       if (text === null) this.cards[key] = "The card file cannot be read.";
       else {
-        this.cards[key] = text;
+        this.cards[key] = cardBody(text);
         this.opened.add(key);
       }
       cx.notify();
