@@ -20,7 +20,8 @@ const CHIP = "attention-chip";
 const CHIP_PX = 56;
 const CLOSE_CHECK_MS = 500;
 const REMOTE_MS = 20_000;
-const LOCAL_MS = 30_000;
+// The folder watch never fires for a WSL folder watched from the Windows app, so this is all it has.
+const LOCAL_MS = 10_000;
 const STALLED_MS = 300_000;
 const BUSY_MS = 60_000;
 

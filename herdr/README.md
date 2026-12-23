@@ -139,7 +139,8 @@ the window is in front and the panel is closed, and sets the Dock badge on macOS
 
 It is trusted code with command access. It runs `akagent operator list|threads|status|answer|
 dismiss|ack-fyi|listeners` and `akagent task stalled|inspect` here and, through herdr-core, on connected machines,
-watches akagent's local message folder, reads the card files asks name, and starts
+watches akagent's local message folder and also polls every 10 seconds (the watch does not fire for a
+WSL folder), reads the card files asks name, and starts
 `akagent operator` in a terminal for "Open inbox". Listing asks also closes expired ones and files
 other messages into threads, as `akagent operator` does. It keeps no store of its own and never
 answers without a click.
