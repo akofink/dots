@@ -145,8 +145,8 @@ An agent that asks in chat and also sends an ask shows once, as the ask, with "G
 terminal comes from the agent's `dispatch.launch` label or from `akagent operator listeners`.
 
 **Auto-open** (on by default): a new decision ask opens the closed panel, once per ask, without
-taking the keyboard. Notices, finished agents, stalled tasks, unread messages and chat questions do
-not. Turn it off under Settings > Look, "Open Needs you for new decisions" (layout option
+taking the keyboard. Low-urgency asks, notices, finished agents, stalled tasks, unread messages and
+chat questions do not. Turn it off under Settings > Look, "Open Needs you for new decisions" (layout option
 `attention_auto_open`).
 
 **Auto-close** (on by default): when the open panel's last item is addressed, it closes after about
@@ -159,7 +159,8 @@ running `akagent task inspect <id>` on the owning machine) and "Go to agent" whe
 live. Nothing here changes a task.
 
 A new blocking ask plays the attention sound, posts a toast while
-the window is in front and the panel stays closed, and sets the Dock badge on macOS.
+the window is in front and the panel stays closed, and sets the Dock badge on macOS. A low-urgency
+one plays no sound and posts no toast, but still counts in the bell and the badge.
 
 It is trusted code with command access. It runs `akagent operator list|threads|status|answer|
 dismiss|ack-fyi|listeners` and `akagent task stalled|inspect` here and, through herdr-core, on connected machines,
