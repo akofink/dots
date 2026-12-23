@@ -30,7 +30,11 @@ const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: 
 
 function source(machine) {
   const key = machine ?? "";
-  if (!store.sources.has(key)) store.sources.set(key, { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [], polled: false, busy: 0, again: false });
+  const fresh = { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [], polled: false, busy: 0, again: false };
+  const kept = store.sources.get(key);
+  if (!kept) store.sources.set(key, fresh);
+  // The store outlives a reload, so a source made by an older version may lack newer fields.
+  else for (const field in fresh) if (kept[field] === undefined) kept[field] = fresh[field];
   return store.sources.get(key);
 }
 
@@ -72,6 +76,10 @@ async function poll(machine) {
       const stable = (json) => json.replace(/"createdAt":\d+/g, "");
       if (stable(before) !== stable(state())) publish();
     } while (s.again);
+  } catch (error) {
+    // Shown as a problem: a refresh that fails silently leaves rows that no longer exist.
+    Object.assign(s, { asks: [], unread: 0, listeners: [], error: `Could not refresh: ${error?.message ?? error}`, polled: true });
+    publish();
   } finally {
     s.busy = 0;
   }
@@ -328,17 +336,21 @@ export default class OperatorAttention extends View {
     const slot = `${ask.machine ?? ""}/${ask.id}`;
     delete this.failures[slot];
     cx.spawn(async (cx) => {
-      const done = await call(command, ask.machine);
-      if (done.code !== 0) this.failures[slot] = errorText(done);
-      await poll(ask.machine);
-      delete this.picks[key];
-      // A refused answer keeps its text for another try.
-      if (done.code === 0 && this.drafts[key]) {
-        this.drafts[key].input.release();
-        delete this.drafts[key];
+      try {
+        const done = await call(command, ask.machine);
+        if (done.code !== 0) this.failures[slot] = errorText(done);
+        await poll(ask.machine);
+        delete this.picks[key];
+        // A refused answer keeps its text for another try.
+        if (done.code === 0 && this.drafts[key]) {
+          this.drafts[key].input.release();
+          delete this.drafts[key];
+        }
+      } finally {
+        // Whatever went wrong, the buttons must come back.
+        this.busy = null;
+        cx.notify();
       }
-      this.busy = null;
-      cx.notify();
     });
     cx.notify();
   }
