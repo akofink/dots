@@ -1,11 +1,13 @@
 # Herdr desktop preferences
 
-`setup.sh` (module `herdr`) applies this on any machine that has the app. `syncdots` only pulls the
-files; it does not run this module, so after a change run `./setup.sh --only herdr`. The module
+`setup.sh` (module `herdr`) applies this on any machine that has the app. `syncdots` does not run
+this module: it only refreshes mods that are already installed (below), so after any other change
+run `./setup.sh --only herdr`. The module
 merges `settings-fragment.json` into the app's `settings.json`, copies `themes/*.json` into the
 app's `themes/`, and installs or refreshes the vim-peek mod. Without the app it does nothing and
 prints nothing; it needs no network, never prompts, and a failure there does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
-profile's `.config/herdr-app` on WSL, otherwise `~/.config/herdr-app`.
+profile's `.config/herdr-app` on WSL (remembered in the
+state folder's `herdr-app-home` once found), otherwise `~/.config/herdr-app`.
 
 `settings-fragment.json` is what a trial of the stock sidebar kept: helper rows folded (a blocked
 helper still unfolds) and letter space marks. The fragment is the managed default: its keys are
@@ -20,6 +22,21 @@ and `layouts.personal`, and run `herdr/install-vim-peek.sh remove`; without the 
 setup applies them again.
 
 A folded parent can show Done while its helpers are still working; the helper count beside it opens them.
+
+## What syncdots refreshes
+
+Every `syncdots` (not the notes-only sync of a publication) runs `refresh-mods.py`, which copies the
+committed files of each mod the app home already has (it has `mods/<name>/mod.json`) and, for
+operator-attention, declares new layout options in layouts that already hold its blocks, keeping
+existing ones. It never installs an absent mod, adds layout blocks, changes settings or restarts
+anything, and prints nothing when all is current or there is no app. An installed file is replaced
+when its content was committed at that path before; otherwise it is a local edit (or came from
+unmerged code), the mod is left alone and each sync says so in one line until `install-mod.sh <name>`
+replaces it. `DOTS_HERDR=0` or `DOTS_HERDR_ATTENTION=0` turns this off only when set in the
+environment `syncdots` runs in.
+
+A machine whose dots already has this step needs nothing. The sync that first pulls it may still run
+the old script; the next one refreshes.
 
 ## Themes
 

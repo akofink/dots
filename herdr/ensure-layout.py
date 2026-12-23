@@ -4,6 +4,7 @@
 Usage: ensure-layout.py <app home>                    the vim-peek link handler
        ensure-layout.py <app home> --attention        add the operator-attention indicator and panel
        ensure-layout.py <app home> --remove-attention  take them out of every layout
+       ensure-layout.py <app home> --attention-options  add missing options where our nodes are
 
 Only as needed: a shipped layout (one without `cloned_from`) cannot run link handlers, so it is
 cloned to `personal` and shown (the copy stops receiving Herdr's updates to the original). A shown
@@ -198,6 +199,23 @@ def is_ours(entry):
     return isinstance(content, dict) and content.get("mod") == MOD
 
 
+def add_options(app):
+    """Declare options a newer mod needs, only in layouts that already hold its nodes. No app needed."""
+    for path in sorted((app / "layouts").glob("*.json")):
+        data = load(path)
+        if data is None:
+            continue
+        options = data.get("options", {})
+        ours = any(is_ours(entry) for node, _ in nodes(data)
+                   for entry in [node, *(node.get("floating") or [])])
+        missing = {name: option for name, option in OPTIONS.items() if name not in options} if ours and isinstance(options, dict) else {}
+        if missing:
+            data["options"] = {**options, **missing}
+            save(path, data)
+            print(f"Herdr layout {path.name}: added {' and '.join(o['label'] for o in missing.values())}.")
+    return 0
+
+
 def remove_attention(app):
     for path in sorted((app / "layouts").glob("*.json")):
         data = load(path)
@@ -228,6 +246,8 @@ def main():
     app = Path(sys.argv[1])
     if sys.argv[2:] == ["--attention"]:
         return add_attention(app)
+    if sys.argv[2:] == ["--attention-options"]:
+        return add_options(app)
     if sys.argv[2:] == ["--remove-attention"]:
         return remove_attention(app)
     layouts = app / "layouts"

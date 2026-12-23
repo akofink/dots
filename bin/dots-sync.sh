@@ -587,6 +587,20 @@ sync_llm_skill_links() {
   phase_end ok
 }
 
+# Copies newer versions of already installed Herdr mods into the app; see herdr/README.md. Never
+# fails the sync: it says what it could not do and the next sync tries again.
+refresh_herdr_mods() {
+  local script="$dots_repo/herdr/refresh-mods.py"
+  [[ "$notes_only" != 1 && "$home_allowed" == 1 && -f "$script" ]] || return 0
+  phase_begin herdr
+  if python3 "$script" >&2; then
+    phase_end ok
+  else
+    printf 'Herdr mods not refreshed, will retry on the next sync\n' >&2
+    phase_end incomplete
+  fi
+}
+
 dots_head_before=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
 notes_head_before=$(git -C "$notes_repo" rev-parse HEAD 2>/dev/null || :)
 sync_status=0
@@ -628,6 +642,7 @@ if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; t
   fi
 fi
 sync_llm_skill_links || sync_status=$?
+refresh_herdr_mods
 
 dots_head_after=$(git -C "$dots_repo" rev-parse HEAD 2>/dev/null || :)
 notes_head_after=$(git -C "$notes_repo" rev-parse HEAD 2>/dev/null || :)
