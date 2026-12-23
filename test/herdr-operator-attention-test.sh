@@ -174,6 +174,17 @@ assert.deepEqual(a.chooseOpen(gone.next, [ask("one"), ask("three")]).fresh, ["/t
 const many500 = Array.from({ length: 600 }, (_, n) => ask(`m${n}`));
 assert.deepEqual(a.chooseOpen(a.chooseOpen(opening.next, many500).next, many500).fresh, []);
 
+// Low urgency opens nothing and makes no sound, but still counts in the bell. Raised later, it does both.
+const low = ask("quiet", { urgency: "low", blocking: true });
+assert.deepEqual(a.chooseOpen([], [low, ask("loud", { urgency: "normal" })]).fresh, ["/loud"]);
+assert.deepEqual(a.chooseAlerts([], [low]).fresh, []);
+const raised = { ...low, urgency: "high", revision: 1 };
+assert.deepEqual(a.chooseOpen(a.chooseOpen([], [low]).next, [raised]).fresh, ["/quiet"]);
+assert.deepEqual(a.chooseAlerts(a.chooseAlerts([], [low]).next, [raised]).fresh, [raised]);
+const counted = (blocking) => a.buildView([{ machine: null, asks: a.parseList(ok({ asks: [row("q", { urgency: "low", blocking })] }), now).asks }], [], []);
+assert.equal(counted(true).urgent, 1);
+assert.equal(counted(false).lesser, 1);
+
 JS
 node "$tmp/run/test.js"
 

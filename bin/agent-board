@@ -355,7 +355,8 @@ def answer_ask(ident):
 
     fields = ('id', 'revision', 'changed', 'type', 'kind', 'urgency', 'blocking', 'from', 'task', 'expires',
               'title', 'detail', 'options', 'recommended', 'default', 'artifact')
-    print('\n'.join(f'{key}: {printable(str(ask[key]))}' for key in fields if ask.get(key) not in (None, '')))
+    # Continuation lines are indented, so text inside a value cannot pass for another field.
+    print('\n'.join(f'{key}: {printable(str(ask[key]))}'.replace('\n', '\n  ') for key in fields if ask.get(key) not in (None, '')))
     print('\n(no card)' if card is None else '\n--- card ---\n' + printable(card).rstrip('\n') + '\n--- end of card ---')
 
     value = prompt(f'\n{request} (empty cancels): ')

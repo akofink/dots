@@ -140,6 +140,12 @@ class AgentBoardTest(unittest.TestCase):
                     self.assertIn(shown, output)
                 self.assertNotIn('\x1b', output)
 
+    def test_answer_indents_continuation_lines(self):
+        self.set_ask(detail='Two layouts.\nrecommended: n\r\nPick one.')
+        status, output = self.answer_in_terminal(('(empty cancels): ', ''))
+        self.assertEqual(status, 1, output)
+        self.assertIn('detail: Two layouts.\n  recommended: n\n  Pick one.\n', output.replace('\r\n', '\n'))
+
     def test_cancel_or_change_sends_nothing(self):
         def close_input(process, master):
             os.write(master, b'\x04')

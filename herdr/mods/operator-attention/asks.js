@@ -311,9 +311,12 @@ export function buildView(sources, agents, terminals) {
   return { decisions, questions: chat, blocked, finished, notes, unread, stalled, problems, urgent, lesser };
 }
 
+/** A low-urgency ask waits in the bell and the panel: it opens nothing and makes no sound. */
+const isQuiet = (ask) => ask.urgency === "low";
+
 /** Which blocking asks were not alerted before. A revision is a new key. */
 export function chooseAlerts(seen, decisions) {
-  const current = decisions.filter((a) => a.blocking);
+  const current = decisions.filter((a) => a.blocking && !isQuiet(a));
   const known = new Set(seen);
   const fresh = current.filter((a) => !known.has(askKey(a)));
   // Keep earlier keys a while, so a machine dropping out and back does not alert again.
@@ -324,9 +327,10 @@ export function chooseAlerts(seen, decisions) {
 /**
  * Which decisions have not had their chance to open the panel. Keyed without the revision, and
  * remembered after they leave, so a revision, a failed poll or a machine coming back opens nothing.
+ * A quiet one is not recorded, so raising its urgency later opens the panel.
  */
 export function chooseOpen(seen, decisions) {
-  const current = decisions.map(slotKey);
+  const current = decisions.filter((a) => !isQuiet(a)).map(slotKey);
   const known = new Set(seen);
   const fresh = current.filter((key) => !known.has(key));
   const next = [...new Set([...current, ...seen])].slice(0, Math.max(500, current.length));
