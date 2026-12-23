@@ -72,7 +72,7 @@ assert.equal(view.decisions.find((d) => d.id === "remote").terminal, null, "a la
 assert.deepEqual(view.finished.map((f) => f.terminal), ["t3"]);
 assert.equal(view.blocked[0].message, "which?");
 assert.equal(view.stalled[0].terminal, "t1");
-assert.deepEqual(view.questions, [{ terminal: "pc/t1", text: "ship it?" }]);
+assert.deepEqual(view.questions, [{ terminal: "pc/t1", name: "pc/t1", text: "ship it?" }]);
 assert.deepEqual(view.blocked.map((b) => [b.terminal, b.message]), [["t1", "which?"], ["t4", "allow?"]]);
 assert.equal(view.urgent, 4);
 assert.deepEqual(view.problems, [{ machine: "pc", text: "Unreachable" }]);
@@ -147,7 +147,9 @@ setup() {
 printf '{}\n' > "$app/settings.json"
 setup
 [[ ! -e "$app/mods/operator-attention" ]] || assertion_failed 'installed without the switch'
+[[ ! -e "$tmp/home/.claude" ]] || assertion_failed 'question hook installed without the switch'
 ! grep -q attention "$app/layouts/personal.json" || assertion_failed 'layout nodes without the switch'
 setup DOTS_HERDR_ATTENTION=1
 [[ -f "$app/mods/operator-attention/mod.json" ]] || assertion_failed 'not installed with the switch'
+[[ -L "$tmp/home/.claude/hooks/herdr-question.py" ]] || assertion_failed 'no question hook with the switch'
 [[ "$(jq -c '.children[0].floating[0].id' "$app/layouts/personal.json")" == '"attention-pill"' ]] || assertion_failed 'no nodes with the switch'

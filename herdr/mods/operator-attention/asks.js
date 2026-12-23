@@ -147,7 +147,10 @@ export function buildView(sources, agents, terminals) {
   const byAddress = new Map(terminals.map((t) => [t.address, t]));
   const questions = terminals
     .filter((t) => t.state === "live" && t.labels?.["needs.question"])
-    .map((t) => ({ terminal: t.address, text: t.labels["needs.question"] }));
+    .map((t) => {
+      const agent = agents.find((a) => a.address === t.address);
+      return { terminal: t.address, name: agent?.pane_name || agent?.title || t.name || t.title || t.address, text: t.labels["needs.question"] };
+    });
   const asked = new Set(questions.map((q) => q.terminal));
   const row = (agent) => ({
     terminal: agent.address,

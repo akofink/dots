@@ -88,6 +88,24 @@ DOTS_HERDR_ATTENTION=1 ./setup.sh --only herdr
 
 A later setup without the switch leaves an installed copy as it is and does not refresh it.
 
+### Questions asked in chat
+
+The same switch installs `question-label.py` as a Claude Code hook (`Stop`, `UserPromptSubmit`,
+`SessionStart`, `SessionEnd` in `~/.claude/settings.json`). When an agent in an `hc` terminal ends
+its turn with a question, the terminal gets the label `needs.question` and the panel lists it under
+Decisions with a jump button. The next prompt clears it, as does a later turn that ends without a
+question. Outside `hc`, in subagents and in `claude -p` or SDK runs it does nothing.
+
+The rule is only that the last non-blank line, outside a code block, ends with a question mark. So
+it misses a request with no question mark, a question followed by a list of options, a note or
+`(y/n)`, and it catches rhetorical or courtesy questions ("anything else?"). A turn started without
+a prompt (a background wake) leaves the label until that turn ends. Codex and Pi would each need
+their own adapter: Codex's `Stop` hook or `notify` carries the last message, and a Pi extension
+would read it at the end of an agent run; both can reuse `question()`.
+
+Turn it off: `herdr/question-label.py remove`, and leave the switch unset. To clear a stuck label:
+`hc label <terminal> needs.question=`.
+
 A small pill at the right edge appears only when something needs you: a red count of blocking asks
 and blocked agents, a quiet count for lesser items, `?` when a machine cannot be read. Click it (or
 use the command palette, "Toggle the Needs you panel") for the panel: open `akagent operator` asks

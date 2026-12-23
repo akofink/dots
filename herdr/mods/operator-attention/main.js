@@ -397,7 +397,9 @@ export default class OperatorAttention extends View {
       body.children(v.decisions.map((a) => this.askRow(a, cx)));
       body.children(v.questions.map((q) =>
         h_flex().mx(8).my(2).px(8).py(5).gap(8).items_center().rounded(7).border(1).border_color(t.border).text_size(12)
-          .child(div().flex_1().min_w(0).text_color(t.foreground).child(q.text))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().text_color(t.dim).child(`${q.name} asks in chat`))
+            .child(div().text_color(t.foreground).child(q.text)))
           .child(this.goButton(`question-${q.terminal}`, q.terminal))));
     }
     if (v.blocked.length) {
