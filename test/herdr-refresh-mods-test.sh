@@ -47,7 +47,7 @@ g add -A
 g commit -qm two
 echo '// uncommitted' >> "$src/herdr/mods/operator-attention/main.js"
 out=$(run)
-[[ "$(wc -l <<<"$out")" == 1 ]] && grep -q refreshed <<<"$out" || assertion_failed "output: $out"
+[[ "$(wc -l <<<"$out" | tr -d ' ')" == 1 ]] && grep -q refreshed <<<"$out" || assertion_failed "output: $out"
 [[ "$(installed asks.js)" == *'// two' && -f "$app/mods/operator-attention/new.js" ]] || assertion_failed 'not refreshed'
 [[ "$(installed main.js)" != *uncommitted* ]] || assertion_failed 'copied uncommitted work'
 [[ ! -e "$app/mods/vim-peek" ]] || assertion_failed 'installed vim-peek'
@@ -59,7 +59,7 @@ g commit -qam three
 echo '// mine' >> "$app/mods/operator-attention/asks.js"
 for _ in 1 2; do
   out=$(run)
-  [[ "$(wc -l <<<"$out")" == 1 ]] && grep -q 'local edits in asks.js' <<<"$out" || assertion_failed "edit: $out"
+  [[ "$(wc -l <<<"$out" | tr -d ' ')" == 1 ]] && grep -q 'local edits in asks.js' <<<"$out" || assertion_failed "edit: $out"
   [[ "$(installed asks.js)" == *'// mine' && "$(installed main.js)" != *'// three'* ]] || assertion_failed 'overwrote beside a local edit'
 done
 cp "$src/herdr/mods/operator-attention/asks.js" "$app/mods/operator-attention/asks.js"
@@ -74,7 +74,7 @@ if [[ "$(id -u)" != 0 ]]; then
   chmod a-w "$app/mods/operator-attention"
   out=$(run) || assertion_failed 'a failed write failed'
   chmod u+w "$app/mods/operator-attention"
-  [[ "$(wc -l <<<"$out")" == 1 ]] && grep -q 'will retry' <<<"$out" || assertion_failed "failure: $out"
+  [[ "$(wc -l <<<"$out" | tr -d ' ')" == 1 ]] && grep -q 'will retry' <<<"$out" || assertion_failed "failure: $out"
 fi
 run >/dev/null
 [[ "$(installed main.js)" == *'// three' ]] || assertion_failed 'no retry'
@@ -89,7 +89,7 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/fakebin/wslpath"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/fakebin/cmd.exe"
 chmod +x "$tmp/fakebin/"*
 out=$(env -u HERDR_APP_HOME -u XDG_STATE_HOME HOME="$tmp/nocache" PATH="$tmp/fakebin:$PATH" python3 "$src/herdr/refresh-mods.py" 2>&1) || assertion_failed 'unreachable home failed'
-[[ "$(wc -l <<<"$out")" == 1 ]] && grep -q 'will retry' <<<"$out" || assertion_failed "unreachable: $out"
+[[ "$(wc -l <<<"$out" | tr -d ' ')" == 1 ]] && grep -q 'will retry' <<<"$out" || assertion_failed "unreachable: $out"
 
 # Once found, the Windows app home is remembered, so a later interop failure does not matter.
 mkdir -p "$tmp/win/.config/herdr-app"
