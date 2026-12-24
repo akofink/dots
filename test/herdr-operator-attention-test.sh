@@ -39,6 +39,7 @@ assert.ok(a.needsCard(fresh) && !a.needsCard({ ...fresh, blocking: false }) && !
 assert.deepEqual(a.answerCommand(fresh, "y"), ["env", ["-u", "AKAGENT_TASK_ID", "-u", "AKAGENT_EXECUTION_ID", "-u", "AGENT_INBOX_MODE",
   "akagent", "operator", "answer", "new", "--choice", "y", "--expected-revision", "2", "--format", "json"]]);
 assert.deepEqual(a.answerCommand(old, "y")[1].slice(-4), ["--expected-revision", "0", "--format", "json"]);
+assert.deepEqual([a.stepIndex(0, 3), a.stepIndex(2, 3), a.stepIndex(0, 3, true), a.stepIndex(0, 1, true)], [1, 0, 2, 0]);
 // Why Send is off, in the order the person can act on it.
 const hintFor = (value, extra) => a.sendHint(fresh, value, { sending: false, gated: false, blocked: null, ...extra });
 assert.equal(hintFor("y", { sending: true, gated: true }), "Sending…");
@@ -328,6 +329,8 @@ export const el = () => {
     : name === "on_action" ? (_action, handler) => (target.action = handler, self)
     : name === "selectable" ? (on) => (target.selects = on, self)
     : name === "on_mouse_move" ? (handler) => (target.move = handler, self)
+    : name === "on_key_down" ? (handler) => (target.key = handler, self)
+    : name === "track_focus" ? (handle) => (target.handle = handle, self)
     : () => self });
   return self;
 };
@@ -340,6 +343,7 @@ JS
 cat > "$tmp/run/node_modules/gpui-base/index.js" <<'JS'
 import { el } from "../gpui-kit/el.js";
 export const v_flex = el, h_flex = el;
+export const ScrollHandle = { new: () => { const shown = []; return { shown, scroll_to_item: (item) => shown.push(item) }; } };
 // Text state as the app keeps it: every change, typed or set, emits "change".
 export const TextareaState = { new: () => {
   let value = "";
@@ -356,9 +360,10 @@ const none = () => ({});
 const host = (name, fallback) => (...args) => (globalThis.host?.[name] ?? fallback)(...args);
 export const props = () => globalThis.host?.props, theme = none, checking = () => !globalThis.host;
 export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
-export const agents = () => [], terminals = () => [], hc = none,
-  watchFolder = none, run = none, shared = none, setShared = host("setShared", none), layout = none, layoutOptions = none,
+export const agents = () => [], terminals = host("terminals", () => []), hc = none,
+  watchFolder = none, run = host("run", none), shared = none, setShared = host("setShared", none), layout = none, layoutOptions = none,
   window = none, notify = none, playSound = none, setBadge = none;
+export const focused = host("focused", () => null), nextCommand = host("nextCommand", () => new Promise(() => {}));
 export const readTextFile = host("readTextFile", async () => null), openOverlay = host("openOverlay", none),
   closeOverlay = host("closeOverlay", none);
 JS
@@ -512,6 +517,9 @@ import * as a from "./asks.js";
 import Mod from "./main.js";
 
 const sent = [], overlays = [], closed = [], tasks = [];
+// What has the keyboard, among the handles the mod made.
+let keys = null;
+let listening = false;
 const host = (globalThis.host = {
   exec: async (command, args) => {
     if (args.includes("answer")) sent.push([command, args]);
@@ -520,12 +528,22 @@ const host = (globalThis.host = {
   openOverlay: (spec) => (overlays.push(spec), "o1"),
   closeOverlay: (id) => closed.push(id),
   readTextFile: async (path) => `---\nid: x\n---\nThe whole card of ${path}`,
+  nextCommand: () => (listening = true, new Promise(() => {})),
 });
 // Each view has its own timers and tasks; the bell's run the sends.
 const views = new Map();
 const context = () => {
-  const own = { timers: [], notify: () => {}, spawn: (work) => tasks.push(work(own)) };
+  // The panel's wait for a palette command never ends, so it is not one of the tasks to settle.
+  const own = { timers: [], notify: () => {}, spawn: (work) => {
+    listening = false;
+    const task = work(own);
+    if (!listening) tasks.push(task);
+  } };
   own.timer = { every: (ms, work) => own.timers.push(work) };
+  own.focus_handle = () => {
+    const handle = { focus: () => { keys = handle; }, is_focused: () => keys === handle, release: () => {} };
+    return handle;
+  };
   return own;
 };
 const cx = context();
@@ -809,6 +827,94 @@ assert.equal(overlays.length, before + 1);
 assert.equal(store.ui.jobs.length, 1);
 store.ui.jobs.length = 0;
 store.ui.busy = null;
+
+// The keyboard: the palette command puts it on the first Open, Tab and Shift+Tab walk every Open,
+// Esc gives it back to the pane, and closing the large view returns it to the Open it came from.
+{
+  const ran = [], commands = [];
+  host.run = (name, args) => ran.push([name, args]);
+  host.focused = () => ({ pane: "p1" });
+  const idle = host.nextCommand;
+  host.nextCommand = () => (listening = true, new Promise((resolve) => commands.push(resolve)));
+  publishAsks([raw[0], raw[1], { id: "n", type: "ack", kind: "fyi", title: "A fact" }]);
+  host.props = { part: "panel" };
+  const keyed = new Mod(), own = context();
+  views.set(keyed, own);
+  keyed.init({}, own);
+  const tree = keyed.render(own);
+  assert.equal(keyed.order.length, 3);
+  const handles = keyed.order.map((r) => keyed.opens[r.key]);
+  const nodes = (node, test) => [...(node && typeof node === "object" && test(node) ? [node] : []), ...(node?.kids ?? []).flatMap((kid) => nodes(kid, test))];
+  const buttons = nodes(tree, (n) => "handle" in n);
+  assert.deepEqual(buttons.map((b) => [text(b).join(""), handles.indexOf(b.handle)]), [["Open", 0], ["Open", 1], ["Open", 2]]);
+  // The index used for scrolling is that card's place among the scrolled element's children.
+  const [body] = nodes(tree, (n) => n.kids.length > 2 && n.kids.some((k) => text(k).join("").startsWith("DECISIONS")));
+  assert.deepEqual(keyed.order.map((r) => text(body.kids[r.item]).includes("Open")), [true, true, true]);
+
+  commands.at(-1)("focus");
+  await new Promise((done) => setImmediate(done));
+  assert.equal(keys, null, "not before the palette has closed");
+  tick(keyed);
+  assert.equal(keys, handles[0]);
+  const [{ key }] = nodes(tree, (n) => "key" in n);
+  const stroke = (name, shift = false) => key({ key: name, modifiers: { shift } }, { notify: () => {}, stop_propagation: () => {} });
+  const at = () => handles.indexOf(keys);
+  assert.deepEqual([stroke("tab"), at(), stroke("tab"), at(), stroke("tab"), at(), stroke("tab", true), at()].filter((v) => v !== undefined), [1, 2, 0, 2]);
+  assert.equal(keyed.scroll.shown.at(-1), keyed.order[2].item);
+
+  // Enter and Space are the button's click: no mouse press, so the keyboard comes back to it.
+  const before = overlays.length;
+  buttons[2].click({}, cx);
+  assert.equal(overlays.length, before + 1);
+  const large = start({ ...overlays.at(-1).props, overlay: "o1" });
+  keys = null;
+  tick(keyed);
+  assert.equal(keys, null, "not while the large view is open");
+  await large.close();
+  tick(keyed);
+  assert.equal(keys, handles[2]);
+
+  // A click leaves the keyboard with the pane it was in.
+  ran.length = 0;
+  press(keyed.askRow(source.asks[0], cx), "Open");
+  await start({ ...overlays.at(-1).props, overlay: "o1" }).close();
+  keys = null;
+  tick(keyed);
+  assert.deepEqual([keys, ran], [null, [["pane.focus", { pane: "p1" }]]]);
+
+  // Esc on an Open returns to the pane; other keys and unfocused Esc are left alone.
+  ran.length = 0;
+  stroke("escape");
+  assert.equal(ran.length, 0);
+  handles[0].focus();
+  stroke("a");
+  stroke("escape");
+  assert.deepEqual(ran, [["pane.focus", { pane: "p1" }]]);
+  // A card that goes while its Open has the keyboard gives it back to the pane.
+  ran.length = 0;
+  handles[0].focus();
+  publishAsks([raw[1]]);
+  tick(keyed);
+  assert.deepEqual(ran, [["pane.focus", { pane: "p1" }]]);
+  keys = null;
+
+  // "Go to agent" from the large view keeps the keyboard with the agent.
+  host.terminals = () => [{ address: "t9", state: "live", labels: { "dispatch.launch": "abc" } }];
+  publishAsks([{ ...raw[0], from: "workflow:v1:abc" }]);
+  tick(keyed);
+  keyed.render(own);
+  store.ui.back = { slot: "/q", byMouse: false, box: null, closed: false };
+  const going = start({ part: "card", slot: "/q", overlay: "o1" });
+  click(going.render(cx), "Go to agent");
+  await going.close();
+  tick(keyed);
+  assert.equal(keys, null);
+  assert.deepEqual(ran.at(-1), ["agent.focus", { terminal: "t9" }]);
+  delete host.terminals;
+  delete host.run;
+  delete host.focused;
+  host.nextCommand = idle;
+}
 JS
 PATH="$tmp/answer:$PATH" ANSWER_ARGS="$tmp/answer/args" node "$tmp/run/card.js"
 

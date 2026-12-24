@@ -225,6 +225,8 @@ export const cardBody = (text) => text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s
 /** An ask whatever its revision. */
 export const slotKey = (ask) => `${ask.machine ?? ""}/${ask.id}`;
 export const askKey = (ask) => `${slotKey(ask)}@${ask.revision}`;
+/** The next place for Tab (or Shift+Tab) among `length` controls, wrapping around. */
+export const stepIndex = (at, length, back) => (at + (back ? length - 1 : 1)) % length;
 
 /**
  * The terminal of the agent that asked. `dispatch-agent` labels it with its inbox hash; an attended

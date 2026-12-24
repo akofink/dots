@@ -5,15 +5,16 @@
 // opens the panel without taking the keyboard. `syncdots` refreshes an installed copy of this mod.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   agents, terminals, machines, exec, hc, readTextFile, watchFolder, run, props, theme, shared, setShared,
   layout, layoutOptions, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
+  focused, nextCommand,
 } from "herdr";
 import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
-  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, isNotice, literal, sendHint,
+  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
 
@@ -223,9 +224,20 @@ export default class OperatorAttention extends View {
     this.expanded = null;
     this.badge = undefined;
     this.known = new Set();
+    // One focus handle for each card's Open, and the cards in the order they are drawn.
+    this.opens = {};
+    this.order = [];
+    this.scroll = this.part === "panel" ? ScrollHandle.new() : null;
+    this.wantsKeys = false;
     if (checking()) return;
     if (this.part === "panel") {
       store.panel = this;
+      // The palette entry in mod.json: the one way to get the keyboard here from a terminal.
+      cx.spawn(async () => {
+        for (;;) {
+          if ((await nextCommand()) === "focus") this.wantsKeys = true;
+        }
+      });
       cx.timer.every(15_000, (cx) => window()?.visible !== false && cx.notify());
     }
     // Read once, here: a timer or task must not depend on which copy `props()` answers for later.
@@ -236,7 +248,10 @@ export default class OperatorAttention extends View {
       const tick = (cx) => {
         // The dialog closes once akagent accepted what was sent from it.
         if (this.sent && ui.accepted.delete(this.sent)) return closeOverlay(this.overlay);
-        if (this.syncBoxes(cx)) cx.notify();
+        const boxes = this.syncBoxes(cx);
+        const opens = this.part === "panel" && this.syncOpens(cx);
+        if (boxes || opens) cx.notify();
+        if (this.part === "panel") this.moveKeys();
       };
       cx.timer.every(SYNC_MS, tick);
       tick(cx);
@@ -332,6 +347,100 @@ export default class OperatorAttention extends View {
     // The dialog reads its card without being asked.
     if (only && cardPath(only) !== null && this.cards[askKey(only)] === undefined) this.loadCard(only, cx);
     return changed;
+  }
+
+  /** Handles cannot be made while drawing either. True when the panel must be drawn again. */
+  syncOpens(cx) {
+    const v = view();
+    const wanted = new Set([...v.decisions, ...v.notes].map(slotKey));
+    let changed = false;
+    let lost = false;
+    for (const key of wanted) {
+      if (this.opens[key]) continue;
+      this.opens[key] = cx.focus_handle();
+      changed = true;
+    }
+    for (const [key, handle] of Object.entries(this.opens)) {
+      if (wanted.has(key)) continue;
+      // A card that goes while its Open has the keyboard must not take it along.
+      lost ||= handle.is_focused();
+      handle.release();
+      delete this.opens[key];
+    }
+    if (lost) this.leaveKeys();
+    return changed;
+  }
+
+  /**
+   * Moves the keyboard on a timer, after the app has done its own focus work for a palette or a
+   * dialog that just closed.
+   */
+  moveKeys() {
+    if (this.wantsKeys) {
+      this.wantsKeys = false;
+      const first = this.order.find((row) => this.opens[row.key]);
+      if (first) this.focusOpen(first);
+    }
+    const back = ui.back;
+    if (!back?.closed) return;
+    ui.back = null;
+    const row = this.order.find((r) => r.key === back.slot);
+    if (!back.byMouse && row && this.opens[row.key]) return this.focusOpen(row);
+    // A click leaves the keyboard where it was before, and so does a card that is gone.
+    const box = back.box && Object.values({ ...this.notes, ...this.drafts }).find((b) => b.id === back.box);
+    if (box) box.input.focus();
+    else this.leaveKeys();
+  }
+
+  focusOpen(row) {
+    // A press that never became a click says nothing about a later Enter.
+    this.openPress = null;
+    this.opens[row.key].focus();
+    this.scroll.scroll_to_item(row.item);
+  }
+
+  /** Hands the keyboard back to the focused pane. */
+  leaveKeys() {
+    const at = focused();
+    if (at?.pane) run("pane.focus", { pane: at.pane });
+    else if (at?.terminal) run("pane.focus", { terminal: at.terminal });
+  }
+
+  /** Tab, Shift+Tab and Esc while an Open has the keyboard. Enter and Space are its click. */
+  openKeys(event, cx) {
+    const at = this.order.findIndex((row) => this.opens[row.key]?.is_focused());
+    if (at < 0) return;
+    if (event.key === "tab") {
+      const next = this.order[stepIndex(at, this.order.length, event.modifiers.shift)];
+      if (this.opens[next.key]) this.focusOpen(next);
+    } else if (event.key === "escape") this.leaveKeys();
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  /** A card's Open: a tab stop with a focus mark. */
+  openButton(id, ask) {
+    const key = slotKey(ask);
+    const handle = this.opens[key];
+    return this.button(id, "Open", () => {
+      // The press is kept on the view: a redraw between it and the click makes a new button.
+      const press = this.openPress?.key === key ? this.openPress : null;
+      this.openPress = null;
+      ui.back = { slot: key, byMouse: Boolean(press), box: press?.box ?? null, closed: false };
+      this.openLarge(ask);
+    }, {
+      handle,
+      onPress: () => {
+        // Its own field: the press goes on to the row, which keeps `press` for drags.
+        this.openPress = { key, box: Object.values({ ...this.notes, ...this.drafts }).find((b) => b.focused)?.id ?? null };
+      },
+    });
+  }
+
+  /** The large view closed, by Esc, its button, a click outside or a sent answer. */
+  async close() {
+    if (this.part === "card" && ui.back?.slot === this.slot) ui.back.closed = true;
   }
 
   write(ask, cx) {
@@ -449,7 +558,7 @@ export default class OperatorAttention extends View {
       .child(this.button("close-inbox", "Close", () => closeOverlay(props().overlay)));
   }
 
-  button(id, label, onClick, { primary = false, disabled = false, tooltip } = {}) {
+  button(id, label, onClick, { primary = false, disabled = false, tooltip, handle, onPress } = {}) {
     const t = theme();
     return div()
       .id(id)
@@ -465,6 +574,8 @@ export default class OperatorAttention extends View {
       .when(disabled, (el) => el.border_dashed().opacity(0.5).cursor_not_allowed())
       .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .when(Boolean(handle), (el) => el.track_focus(handle).tab_stop(true).focus((s) => s.border_color(t.accent).bg(t.selected)))
+      .when(Boolean(onPress), (el) => el.on_mouse_down("left", onPress))
       .on_click((_e, cx) => {
         cx.stop_propagation();
         if (!disabled) onClick(cx);
@@ -724,7 +835,11 @@ export default class OperatorAttention extends View {
         (cx) => { ui.texts[kind === "text" ? draftId(ask) : noteId(ask)].revision = ask.revision; publish(); cx.notify(); }),
       kind === null && this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true }),
       ask.terminal && this.button(`${id}-go`, "Go to agent", () => {
-        if (prefix === "card") closeOverlay(this.overlay);
+        if (prefix === "card") {
+          // The keyboard goes to the agent, not back to an Open.
+          ui.back = null;
+          closeOverlay(this.overlay);
+        }
         run("agent.focus", { terminal: ask.terminal });
       }),
       this.button(`${id}-dismiss`, this.confirming === key ? "Confirm dismiss" : "Dismiss", (cx) => {
@@ -757,7 +872,7 @@ export default class OperatorAttention extends View {
       .children(fields)
       .child(h_flex().gap(6).flex_wrap()
         .children(buttons)
-        .child(this.button(`${id}-open`, "Open", () => this.openLarge(ask))));
+        .child(this.openButton(`${id}-open`, ask)));
   }
 
   /** `part: "card"`: one ask, large. The card (or the detail) scrolls above the answer. */
@@ -839,11 +954,18 @@ export default class OperatorAttention extends View {
     const empty = !decisions && !v.blocked.length && !v.finished.length && !notes && !v.stalled.length;
     const waiting = store.sources.size === 0 || [...store.sources.values()].some((s) => !s.polled);
     const body = v_flex().pb(12);
+    // Each Open's card and its place among the body's children, for Tab and for scrolling to it.
+    let item = v.problems.length;
+    this.order = [];
+    const place = (ask) => this.order.push({ key: slotKey(ask), item: item++ });
     body.children(v.problems.map((p) =>
       div().mx(8).mt(8).p(8).rounded(7).border(1).border_color(t.border).text_size(12).text_color(p.off ? t.muted : t.blocked)
         .child(`${p.machine ?? "This computer"}: ${p.off || p.stale ? p.text : `not reachable: ${p.text}`}`)));
     if (decisions) {
       body.child(this.heading("Decisions", decisions));
+      item++;
+      v.decisions.forEach(place);
+      item += v.questions.length;
       body.children(v.decisions.map((a) => this.askRow(a, cx)));
       body.children(v.questions.map((q) =>
         h_flex().mx(8).my(2).px(8).py(5).gap(8).items_center().rounded(7).border(1).border_color(t.border).text_size(12)
@@ -854,14 +976,18 @@ export default class OperatorAttention extends View {
     }
     if (v.blocked.length) {
       body.child(this.heading("Blocked", v.blocked.length));
+      item += 1 + v.blocked.length;
       body.children(v.blocked.map((a) => this.agentRow("blocked", a)));
     }
     if (v.finished.length) {
       body.child(this.heading("Finished", v.finished.length));
+      item += 1 + v.finished.length;
       body.children(v.finished.map((a) => this.agentRow("finished", a)));
     }
     if (notes) {
       body.child(this.heading("Notes", notes));
+      item++;
+      v.notes.forEach(place);
       body.children(v.notes.map((ask) => {
         const key = askKey(ask);
         const failure = ui.failures[slotKey(ask)];
@@ -872,7 +998,7 @@ export default class OperatorAttention extends View {
           .when(Boolean(failure), (el) => el.child(div().text_color(t.blocked).child(failure)))
           .child(h_flex().gap(6)
             .child(this.button(`read-${key}`, "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(sending()) }))
-            .child(this.button(`open-${key}`, "Open", () => this.openLarge(ask))));
+            .child(this.openButton(`open-${key}`, ask)));
       }));
       body.children([...store.sources.values()].filter((s) => s.unread).map((s) =>
         h_flex().mx(8).my(2).px(8).py(5).gap(8).items_center().text_size(12)
@@ -888,9 +1014,11 @@ export default class OperatorAttention extends View {
       body.child(div().p(12).text_size(12).text_color(t.dim).child(waiting ? "Checking…" : v.problems.length ? "Nothing else is waiting." : "Nothing needs you."));
     }
     return v_flex().size_full().bg(t.surface)
+      .on_key_down((e, cx) => this.openKeys(e, cx))
       .child(h_flex().flex_none().h(34).px(10).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child("Needs you"))
         .child(this.button("hide-panel", "✕", () => run("layout.hide", { id: PANEL }), { tooltip: "Hide the panel" })))
-      .child(div().id("attention-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(body));
+      // The body itself scrolls, so a card is its direct child and the handle can reveal it.
+      .child(div().flex_1().min_h(0).child(body.id("attention-scroll").size_full().overflow_y_scrollbar().track_scroll(this.scroll)));
   }
 }

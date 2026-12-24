@@ -160,6 +160,11 @@ their header once it spans more than one cell. A click outside or Esc closes
 it, and what you picked and typed is kept. Sending from it closes it. An ask that closed while it was open
 cannot be answered there.
 
+A terminal keeps Tab, so the keyboard gets into the open panel from the command palette: "Keyboard to
+the Needs you panel's Open" puts it on the first card's "Open". Tab and Shift+Tab move among those
+buttons, Enter or Space opens the large view, and closing it returns to the same button. Esc on a
+button hands the keyboard back to the pane. Nothing else in the panel is a tab stop.
+
 An agent that asks in chat and also sends an ask shows once, as the ask, with "Go to agent". The
 terminal comes from the agent's `dispatch.launch` label or from `akagent operator listeners`.
 

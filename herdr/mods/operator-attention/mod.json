@@ -2,6 +2,7 @@
   "place": "none",
   "title": "Needs you",
   "palette": [
-    { "title": "Toggle the Needs you panel", "command": "layout.toggle", "args": { "id": "attention" }, "words": "operator asks cards blocked" }
+    { "title": "Toggle the Needs you panel", "command": "layout.toggle", "args": { "id": "attention" }, "words": "operator asks cards blocked" },
+    { "title": "Keyboard to the Needs you panel's Open", "command": "operator-attention.focus", "words": "operator asks cards tab focus" }
   ]
 }
