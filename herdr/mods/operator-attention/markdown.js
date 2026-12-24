@@ -65,6 +65,7 @@ function spansOf(source, lines, fences) {
   };
   find(/(?<![\\`])(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, false);
   for (const m of chars.join("").matchAll(/\\[^\n]/g)) mask(m.index, m.index + 2);
+  find(/(<)((?:https?|mailto):[^<>\s]*)>/g, false);
   find(/(!?\[)((?:[^[\]]|\[[^\]]*\])*)\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])/g);
   find(/(\*\*\*|___)(?=\S)([\s\S]*?\S)\1/g);
   find(/(\*\*|~~)(?=\S)([\s\S]*?\S)\1/g);
@@ -137,7 +138,9 @@ export function markdownSlice(source, start, end) {
   if (rows && endTable) e = lines[Math.max(last, endTable.head + 1)].end;
   else if (endFence) {
     e = lines[last].end;
-    closing = `\n${lines[endFence.open].text.replace(/(`{3,}|~{3,}).*$/, "$1")}`;
+    const [, indent, mark] = FENCE.exec(lines[endFence.open].text);
+    // A fence opened beside a list marker closes under it, not with a second marker.
+    closing = `\n${indent.replace(/[^>\s]/g, " ")}${mark}`;
   } else {
     for (const [open, from, to, close] of spans) {
       if (e <= open || e >= close) continue;
