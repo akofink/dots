@@ -1801,6 +1801,28 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         stderr = self.conflict_stderr("quoted", ["agents/skills/x/\u00e9.md"])
         self.assertIn("conflicts in shared agent guidance", stderr)
 
+    def test_guidance_conflict_with_a_non_utf8_name_aborts_and_stops(self):
+        # Only origin has the name, so publish reaches the rebase: a task edit of a file origin renamed.
+        old, new = "agents/skills/x/a.md", os.fsdecode(b"agents/skills/x/\xff.md")
+        body = "".join(f"line {number}\n" for number in range(10))
+        (self.notes / old).parent.mkdir(parents=True)
+        (self.notes / old).write_text(body)
+        self.git(self.notes, "add", old)
+        self.git(self.notes, "commit", "--quiet", "-m", "base")
+        self.git(self.notes, "push", "--quiet", "origin", "main")
+        path = Path(self.tool("open", "bytes").stdout.strip())
+        (path / old).write_text(body + "task side\n")
+        self.git(path, "commit", "--quiet", "-am", "task side")
+        self.git(self.notes, "mv", old, new)
+        (self.notes / new).write_text(body + "main side\n")
+        self.git(self.notes, "commit", "--quiet", "-am", "main side")
+        self.git(self.notes, "push", "--quiet", "origin", "main")
+
+        result = self.tool("publish", "bytes", ok=False)
+
+        self.assertIn("conflicts in shared agent guidance", result.stderr)
+        self.assertEqual(self.git(path, "symbolic-ref", "--short", "HEAD"), "docs/bytes")
+
     def test_publish_refuses_uncommitted_worktree(self):
         path = self.open_and_commit("t1")
         (path / "t1.md").write_text("unsaved\n")

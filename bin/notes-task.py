@@ -142,11 +142,11 @@ LOCK_REPORT_INTERVAL = 30.0
 HELD_LOCKS = {}  # descriptor -> (lock path, time acquired)
 
 
-def git(*args, cwd=None, check=True, raw=False, env=None):
+def git(*args, cwd=None, check=True, raw=False, env=None, errors=None):
     cwd = NOTES if cwd is None else cwd
     try:
         result = subprocess.run(["git", "-C", str(cwd), *args], text=True, capture_output=True, env=env,
-                                timeout=GIT_TIMEOUT)
+                                errors=errors, timeout=GIT_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise SystemExit(f"notes-task: git {' '.join(args)} exceeded {GIT_TIMEOUT:g}s; keeping the checkout")
     if check and result.returncode != 0:
@@ -951,10 +951,13 @@ def integrate_linear(branch, path, attempts=3):
         # Behind origin: rebase onto it. Otherwise (up to date, ahead, or diverged) onto local
         # main so unsynced local commits stay ancestors; syncdots then reconciles with origin.
         base = "origin/main" if is_ancestor("main", "origin/main") else "main"
-        rebased = subprocess.run(["git", "-C", str(path), "rebase", base], text=True, capture_output=True)
+        # git names conflicted files byte for byte; a decode error here would leave the rebase in progress.
+        rebased = subprocess.run(["git", "-C", str(path), "rebase", base], text=True, capture_output=True,
+                                 errors="surrogateescape")
         if rebased.returncode != 0:
             # -z: without it git quotes unusual names, which would slip past shared_guidance.
-            listed = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False, raw=True)
+            listed = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False, raw=True,
+                         errors="surrogateescape")
             conflicts = [name for name in listed.split("\0") if name]
             aborted = subprocess.run(["git", "-C", str(path), "rebase", "--abort"], text=True, capture_output=True)
             leftover = rebase_in_progress(path)
