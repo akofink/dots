@@ -151,9 +151,10 @@ keep or clear it. A blocking approval with a card needs the card opened first, a
 since it was drawn is refused. An akagent whose `operator list --format json` rows lack `choices`
 gets "Open inbox" for choice asks.
 
-"Open" (or a click on the title) shows one ask in a large dialog: its card, or its detail when it
-has none, above the same choices, note box and buttons. A click outside or Esc closes it, and what
-you picked and typed is kept. Sending from it closes it. An ask that closed while it was open
+A click anywhere on an ask, or "Open", shows it in a large dialog: its card, or its detail when it
+has none, above the same choices, note box and buttons. A click on a choice, a text box or a button
+does only that, and a drag opens nothing. The card is read only there. A click outside or Esc closes
+it, and what you picked and typed is kept. Sending from it closes it. An ask that closed while it was open
 cannot be answered there.
 
 An agent that asks in chat and also sends an ask shows once, as the ask, with "Go to agent". The

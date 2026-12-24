@@ -240,6 +240,8 @@ export const el = () => {
     : name === "children" ? (kids) => (target.kids.push(...kids), self)
     : name === "when" ? (on, build) => (on && build(self), self)
     : name === "on_click" ? (handler) => (target.click = handler, self)
+    : name === "on_mouse_down" ? (_button, handler) => (target.down = handler, self)
+    : name === "on_mouse_move" ? (handler) => (target.move = handler, self)
     : () => self });
   return self;
 };
@@ -471,6 +473,25 @@ const text = (node) => typeof node === "string" ? [node] : (node?.kids ?? []).fl
 const find = (node, label) => text(node).join("") === label && node.click ? node
   : (node?.kids ?? []).map((kid) => find(kid, label)).find(Boolean);
 const click = (node, label) => { const hit = find(node, label); assert.ok(hit, `no ${label}`); hit.click({}, cx); };
+cx.stop_propagation = () => {};
+// A press on the deepest thing showing `label`, delivered from it outwards as the app does.
+const path = (node, label) => {
+  for (const kid of node?.kids ?? []) {
+    const found = path(kid, label);
+    if (found) return [...found, node];
+  }
+  return (typeof node === "string" ? node : text(node).join("")) === label ? [node] : null;
+};
+const press = (node, label, { to } = {}) => {
+  const chain = path(node, label);
+  assert.ok(chain, `no ${label}`);
+  let stopped = false;
+  const own = { notify: () => {}, stop_propagation: () => { stopped = true; } };
+  const at = { x: 10, y: 10 };
+  for (const hit of chain) hit.down?.({ position: at }, own);
+  if (to) for (const hit of chain) hit.move?.({ position: to, pressed_button: "left" }, own);
+  for (const hit of chain) if (!stopped) hit.click?.({ click_count: 1 }, own);
+};
 const row = (mod, id) => mod.askRow(source.asks.find((x) => x.id === id), cx);
 const boxOf = (mod, slot) => mod.notes[slot].input;
 // Typing is a change of the box's own text.
@@ -492,6 +513,26 @@ assert.equal(boxOf(panel, "/q").value(), words);
 assert.ok(panel.holding(), "typed text keeps the panel open");
 assert.equal(boxOf(start({ part: "panel" }), "/q").value(), words);
 
+// A click on an ask opens it large; one on something that acts, or one that ends a drag, does not.
+const opens = (label, how, id = "q") => {
+  const before = overlays.length;
+  press(row(panel, id), label, how);
+  return overlays.length - before;
+};
+for (const label of ["Ship it?", "The full detail", "Note (optional)"]) assert.equal(opens(label), 1, label);
+assert.equal(opens("The full detail", { to: { x: 12, y: 11 } }), 1, "a shaky click is a click");
+assert.equal(opens("The full detail", { to: { x: 90, y: 10 } }), 0, "a text selection");
+for (const label of ["yYes", `box:${words}`, "Send", "Dismiss"]) assert.equal(opens(label), 0, label);
+assert.equal(opens("Send", {}, "c"), 0, "a disabled button");
+assert.equal(opens("Open"), 1, "Open opens once");
+assert.ok(!find(row(panel, "c"), "Read card"));
+panel.confirming = null;
+assert.equal(store.ui.jobs.length, 1, "Send acted");
+store.ui.picks = {};
+store.ui.jobs.length = 0;
+store.ui.busy = null;
+overlays.length = 0;
+
 // Open makes a large dialog of the same ask, which shows the same note and the detail.
 click(row(panel, "q"), "Open");
 assert.deepEqual([overlays[0].kind, overlays[0].mod, overlays[0].props], ["dialog", "operator-attention", { part: "card", slot: "/q" }]);
@@ -504,6 +545,32 @@ for (const part of ["Ship it?", "The full detail", `box:${words}`]) assert.ok(te
 const carded = start({ part: "card", slot: "/c" });
 await settle();
 assert.ok(text(carded.render(cx)).includes("The whole card of /c/card.md"));
+
+// The note survives the dialog opening and closing, typed on either side of it.
+type(modal, "/q", `${words} from the dialog`);
+click(modal.render(cx), "Close");
+panel.syncBoxes(cx);
+assert.equal(boxOf(panel, "/q").value(), `${words} from the dialog`);
+type(panel, "/q", words);
+assert.equal(boxOf(start({ part: "card", slot: "/q" }), "/q").value(), words);
+assert.equal(boxOf(panel, "/q").value(), words);
+closed.length = 0;
+
+// A blocking approval with a card is sent only once the large view has read the card.
+const gate = { id: "g", type: "confirm", kind: "approval", blocking: true, title: "Approve", choices, artifact: "/g/card.md" };
+publishAsks([...raw, gate]);
+panel.syncBoxes(cx);
+click(row(panel, "g"), "yYes");
+click(row(panel, "g"), "Send");
+assert.equal(store.ui.jobs.length, 0, "not sent before the card was opened");
+start({ part: "card", slot: "/g" });
+await settle();
+click(row(panel, "g"), "Send");
+assert.equal(store.ui.jobs.length, 1);
+store.ui.jobs.length = 0;
+store.ui.busy = null;
+publishAsks(raw);
+panel.syncBoxes(cx);
 
 // What is typed in the dialog shows in the panel.
 type(modal, "/q", `${words}!`);
@@ -577,6 +644,29 @@ click(row(panel, "t"), "Keep answer");
 click(row(panel, "t"), "Send");
 await settle();
 assert.equal(sent.length, 3);
+
+publishAsks([{ ...t, revision: 2 }]);
+panel.syncBoxes(cx);
+// A text answer started in the dialog is in the panel after it closes, and the other way round.
+const said = start({ part: "card", slot: "/t" });
+said.drafts["/t"].input.set_value("from the dialog");
+click(said.render(cx), "Close");
+panel.syncBoxes(cx);
+assert.equal(panel.drafts["/t"].input.value(), "from the dialog");
+panel.drafts["/t"].input.set_value("half");
+assert.equal(start({ part: "card", slot: "/t" }).drafts["/t"].input.value(), "half");
+
+// A notice opens large from a click too, and "Mark read" keeps its own click.
+publishAsks([{ id: "n", type: "ack", kind: "fyi", title: "A fact" }]);
+const noteRow = () => panel.panel(a.buildView([source], [], []), cx);
+const before = overlays.length;
+press(noteRow(), "A fact");
+assert.equal(overlays.length, before + 1);
+press(noteRow(), "Mark read");
+assert.equal(overlays.length, before + 1);
+assert.equal(store.ui.jobs.length, 1);
+store.ui.jobs.length = 0;
+store.ui.busy = null;
 JS
 PATH="$tmp/answer:$PATH" ANSWER_ARGS="$tmp/answer/args" node "$tmp/run/card.js"
 

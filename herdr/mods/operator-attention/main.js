@@ -21,6 +21,8 @@ const CHIP = "attention-chip";
 const CHIP_PX = 56;
 const CLOSE_CHECK_MS = 500;
 const SYNC_MS = 300;
+// How far a press may move and still be a click.
+const DRAG_PX = 4;
 const REMOTE_MS = 20_000;
 // The folder watch never fires for a WSL folder watched from the Windows app, so this is all it has.
 const LOCAL_MS = 10_000;
@@ -453,7 +455,11 @@ export default class OperatorAttention extends View {
       .border_color(primary ? t.accent : t.border)
       .text_color(disabled ? t.dim : t.foreground)
       .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
-      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)))
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (!disabled) onClick(cx);
+      })
       .child(label);
   }
 
@@ -514,13 +520,6 @@ export default class OperatorAttention extends View {
     }
   }
 
-  openCard(ask, cx) {
-    const key = askKey(ask);
-    if (this.cards[key] === undefined) return this.loadCard(ask, cx);
-    delete this.cards[key];
-    cx.notify();
-  }
-
   loadCard(ask, cx) {
     const key = askKey(ask);
     this.cards[key] = "Loading…";
@@ -536,6 +535,8 @@ export default class OperatorAttention extends View {
         this.cards[key] = cardBody(text);
         ui.opened.add(key);
       }
+      // The panel holds Send for a card until it was read here, so it has to draw again too.
+      publish();
       cx.notify();
     });
     cx.notify();
@@ -544,6 +545,25 @@ export default class OperatorAttention extends View {
   /** The ask in a large dialog, like a vim peek: a click outside or Esc closes it. */
   openLarge(ask) {
     openOverlay({ kind: "dialog", width: 0.85, height: 0.85, mod: "operator-attention", props: { part: "card", slot: slotKey(ask) } });
+  }
+
+  /**
+   * Makes a whole ask open large on a click. What acts on a click keeps it to itself, and a press that
+   * moved is a text selection or a drag, not a click. The keyboard way in is "Open".
+   */
+  clickable(el, ask) {
+    const key = slotKey(ask);
+    const moved = (e) => Math.hypot(e.position.x - this.press.at.x, e.position.y - this.press.at.y) > DRAG_PX;
+    return el.id(`row-${key}`).cursor_pointer()
+      .on_mouse_down("left", (e) => { this.press = { key, at: e.position, dragged: false }; })
+      .on_mouse_move((e) => {
+        if (e.pressed_button === "left" && this.press?.key === key && moved(e)) this.press.dragged = true;
+      })
+      .on_click(() => {
+        const press = this.press;
+        this.press = null;
+        if (press?.key === key && !press.dragged) this.openLarge(ask);
+      });
   }
 
   openDialog(address, title) {
@@ -629,8 +649,8 @@ export default class OperatorAttention extends View {
     const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written)
       : early ? { kind: "stale", text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." } : null;
     if (draft) draft.drawn = ask.revision;
-    const box = (state) => div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
-      .child(Textarea.new(state.input));
+    const box = (name, state) => div().id(`${id}-${name}`).w_full().p(4).rounded(5).border(1).border_color(t.input)
+      .text_color(t.foreground).on_click((_e, cx) => cx.stop_propagation()).child(Textarea.new(state.input));
     const fields = [
       kind === "many" && div().text_color(t.dim).child(`${min === max ? `Pick ${min}` : `Pick ${min} to ${max}`} · ${picked.length} picked`),
       (kind === "one" || kind === "many") && v_flex().gap(3).children(ask.choices.map((c) =>
@@ -638,13 +658,18 @@ export default class OperatorAttention extends View {
           .border_color(chosen(c.key) ? t.accent : t.border)
           .when(chosen(c.key), (row) => row.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { ui.picks[key] = kind === "many" ? toggle(ask, picked, c.key) : c.key; publish(); cx.notify(); })
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            ui.picks[key] = kind === "many" ? toggle(ask, picked, c.key) : c.key;
+            publish();
+            cx.notify();
+          })
           .child(div().flex_none().text_color(t.dim).child(kind === "many" ? (chosen(c.key) ? "☑" : "☐") : c.key))
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(c.label))
           .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended"))))),
-      draft && box(draft),
+      draft && box("draft", draft),
       note && div().text_color(t.dim).child("Note (optional)"),
-      note && box(note),
+      note && box("note", note),
       blocked && div().text_color(t.blocked).child(blocked.text),
       failure && div().text_color(t.blocked).child(failure),
     ].filter(Boolean);
@@ -691,22 +716,17 @@ export default class OperatorAttention extends View {
     const t = theme();
     const id = `ask-${ask.machine ?? "here"}-${ask.id}`;
     const fallback = defaultText(ask);
-    const card = this.cards[askKey(ask)];
     const { fields, buttons } = this.answerParts(ask, cx, "ask");
-    return v_flex().mx(8).my(4).p(8).gap(5).rounded(7).border(1).border_color(ask.blocking ? t.blocked : t.border).text_size(12)
+    return this.clickable(v_flex(), ask).mx(8).my(4).p(8).gap(5).rounded(7).border(1).border_color(ask.blocking ? t.blocked : t.border).text_size(12)
       .when(isAction(ask), (el) => el.child(div().text_size(11).font_semibold().text_color(t.accent).child("Action for you")))
-      .child(div().id(`${id}-title`).cursor_pointer().font_semibold().text_size(13).text_color(t.foreground)
-        .on_click(() => this.openLarge(ask)).child(ask.title))
+      .child(div().font_semibold().text_size(13).text_color(t.foreground).child(ask.title))
       .child(div().text_color(t.dim).child(this.about(ask)))
       .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
       .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(fallback)))
       .children(fields)
-      .when(card !== undefined, (el) => el.child(div().p(6).rounded(5).bg(t.surface).text_color(t.foreground)
-        .child(TextView.markdown(`${id}-card`, card).selectable(true))))
       .child(h_flex().gap(6).flex_wrap()
         .children(buttons)
-        .child(this.button(`${id}-open`, "Open", () => this.openLarge(ask)))
-        .when(cardPath(ask) !== null, (row) => row.child(this.button(`${id}-read`, card === undefined ? "Read card" : "Hide card", (cx) => this.openCard(ask, cx)))));
+        .child(this.button(`${id}-open`, "Open", () => this.openLarge(ask))));
   }
 
   /** `part: "card"`: one ask, large. The card (or the detail) scrolls above the answer. */
@@ -814,7 +834,7 @@ export default class OperatorAttention extends View {
       body.children(v.notes.map((ask) => {
         const key = askKey(ask);
         const failure = ui.failures[slotKey(ask)];
-        return v_flex().mx(8).my(2).px(8).py(5).gap(3).rounded(7).border(1).border_color(t.border).text_size(12)
+        return this.clickable(v_flex(), ask).mx(8).my(2).px(8).py(5).gap(3).rounded(7).border(1).border_color(t.border).text_size(12)
           .child(div().text_color(t.foreground).child(ask.title))
           .child(div().text_color(t.dim).child([ask.fromName, ask.machine ?? "this computer"].join(" · ")))
           .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
