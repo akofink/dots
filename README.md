@@ -423,8 +423,8 @@ Shared agent instructions are canonical in the notes repo and differ by machine 
 `agents/global-personal.md`, `agents/global-work.md`, or `agents/global-agent.md` with matching entries
 from `agents/directions.md` into `~/.config/dots/agents/global-<class>.md`. Each CLI links to that rendered
 file. Orchestrator and repository-scoped entries remain in the source list because machine setup cannot
-identify an individual session's role or repository. Each entry's `heard` quote and any
-`<!-- source-only -->` preamble block also stay in the source only, and the renderer warns when the
+identify an individual session's role or repository. Each entry renders on one line; its date and
+`heard` quote and any `<!-- source-only -->` preamble block stay in the source only, and the renderer warns when the
 result is over 2,000 words. Edits take effect at the next setup or syncdots run;
 existing sessions may need a restart.
 

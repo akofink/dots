@@ -16,6 +16,9 @@ SCOPE = re.compile(r"(?m)^- scope: ([^\r\n]+)\r?$")
 VALID_SCOPE = re.compile(r"(?:everywhere|personal|work|agent|orchestrator|repo:[^\s]+)")
 # Quoted operator words stay in the source file; the rendered entry carries the active text.
 HEARD = re.compile(r"(?ms)^- heard:.*?(?=^- (?:scope|date|until|text):|\Z)")
+# A text may run over several lines; it ends at the next field or the end of the entry.
+TEXT = re.compile(r"(?ms)^- text: (.*?)(?=^- (?:scope|date|until):|\Z)")
+UNTIL = re.compile(r"(?m)^- until: ([^\r\n]+)\r?$")
 SOURCE_ONLY = re.compile(r"(?ms)^<!-- source-only -->[ \t]*\r?\n.*?^<!-- /source-only -->[ \t]*\r?\n(?:[ \t]*\r?\n)?")
 # Every session loads the rendered file, so growth is paid on every launch.
 WORD_BUDGET = 2000
@@ -42,7 +45,13 @@ def render(notes: Path, machine_class: str, destination: Path) -> None:
         if len(scopes) != 1 or not VALID_SCOPE.fullmatch(scopes[0]):
             raise ValueError(f"invalid scope for {identifier}")
         if scopes[0] in ("everywhere", machine_class):
-            selected.append(HEARD.sub("", entry).encode("utf-8"))
+            body = HEARD.sub("", entry)
+            texts = TEXT.findall(body)
+            if len(texts) != 1 or not texts[0].strip():
+                raise ValueError(f"expected one text for {identifier}")
+            until = UNTIL.findall(body)
+            note = f" (until {until[0]})" if until else ""
+            selected.append(f"- `{identifier}` ({scopes[0]}){note}: {texts[0].strip()}\n".encode("utf-8"))
 
     preamble_end = entries[0].start() if entries else len(directions)
     preamble = SOURCE_ONLY.sub("", directions[:preamble_end])
@@ -50,8 +59,8 @@ def render(notes: Path, machine_class: str, destination: Path) -> None:
         raise ValueError("unbalanced source-only marker in directions preamble")
     content = global_guidance + b"\n\n" + preamble.encode("utf-8")
     content += b"\nOrchestrator and repository-scoped entries remain in the source directions file."
-    content += b" So does each entry's `heard` quote.\n\n"
-    content += b"\n".join(selected)
+    content += b" So do each entry's date and `heard` quote.\n\n"
+    content += b"".join(selected)
     words = len(content.decode("utf-8").split())
     if words > WORD_BUDGET:
         print(

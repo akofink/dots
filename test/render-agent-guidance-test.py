@@ -56,10 +56,14 @@ class GuidanceRenderingTest(unittest.TestCase):
                 self.assertIn(self.preamble, rendered)
                 self.assertIn("Orchestrator and repository-scoped entries remain in the source directions file.", rendered)
                 for scope, entry in self.entries.items():
+                    text = entry.split("- text: ")[1].strip()
+                    identifier = entry.split()[1]
                     if scope in ("everywhere", machine_class):
-                        self.assertIn(entry, rendered)
+                        self.assertIn(f"- `{identifier}` ({scope}): {text}\n", rendered)
                     else:
-                        self.assertNotIn(entry, rendered)
+                        self.assertNotIn(text, rendered)
+                        self.assertNotIn(identifier, rendered)
+                self.assertNotIn("- scope:", rendered)
 
     def test_long_direction_is_not_truncated(self):
         text = "Keep all requested context with the work. " * 2000
@@ -68,7 +72,7 @@ class GuidanceRenderingTest(unittest.TestCase):
             directions.write(entry)
         result = self.run_renderer("agent")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(entry.lstrip("\n"), self.output("agent").read_text(encoding="utf-8"))
+        self.assertIn(f"- `d-lng123` (everywhere): {text.strip()}\n", self.output("agent").read_text(encoding="utf-8"))
 
     def test_heard_quote_stays_in_the_source(self):
         entry = (
@@ -81,12 +85,26 @@ class GuidanceRenderingTest(unittest.TestCase):
         result = self.run_renderer("personal")
         self.assertEqual(result.returncode, 0, result.stderr)
         rendered = self.output("personal").read_text(encoding="utf-8")
-        self.assertIn(
-            "## d-hrd123\n\n- scope: everywhere\n- date: 2026-01-02\n- until: some-task\n- text: Push after review.\n", rendered
-        )
+        self.assertIn("- `d-hrd123` (everywhere) (until some-task): Push after review.\n", rendered)
         self.assertNotIn("push it", rendered)
         self.assertNotIn("and tell me", rendered)
         self.assertEqual(self.directions.read_bytes(), source)
+
+    def test_a_text_over_several_lines_stays_whole(self):
+        with self.directions.open("a", encoding="utf-8") as directions:
+            directions.write("\n## d-two123\n\n- scope: everywhere\n- text: Push after review,\n  never before.\n")
+        result = self.run_renderer("personal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("- `d-two123` (everywhere): Push after review,\n  never before.\n", self.output("personal").read_text(encoding="utf-8"))
+
+    def test_an_entry_without_text_preserves_previous_output(self):
+        self.assertEqual(self.run_renderer("personal").returncode, 0)
+        previous = self.output("personal").read_bytes()
+        with self.directions.open("a", encoding="utf-8") as directions:
+            directions.write("\n## d-non123\n\n- scope: everywhere\n")
+        result = self.run_renderer("personal")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output("personal").read_bytes(), previous)
 
     def test_source_only_preamble_is_not_rendered(self):
         self.directions.write_text(
