@@ -103,6 +103,26 @@ it off.
 A vim hidden from a plain shell (no helper list) is also in `hc ls`, named `peek-<file>-…`;
 `hc attach <name>` opens it.
 
+## nav-history: back and forward
+
+Setup installs `mods/nav-history` and places its two arrows at the left of the tab bar. They move
+through the panes you visited, as a browser does through pages:
+
+- A terminal with a pane counts once it has stayed in focus for half a second; a helper shown in a
+  peek dialog does not, since the dialog covers the arrows. Going somewhere new after going
+  back drops the forward entries. Closed terminals leave the list, and it keeps at most 50.
+- An arrow is greyed out with nowhere to go. Right-click one for that direction's list, newest
+  visit first.
+- A mouse's back and forward side buttons, and the macOS swipe between pages, do the same anywhere
+  in the window; the press does not reach the terminal under the pointer. macOS sends the swipe
+  only when Trackpad settings give "Swipe between pages" a three-finger option.
+- The command palette has both directions. No key is bound; to bind one, use
+  `nav-history.back` and `nav-history.forward`.
+
+History is in memory, so a restart of the app clears it. A jump only moves focus: nothing is sent
+to a terminal. To remove it, run `herdr/install-mod.sh nav-history remove`; the next setup puts it
+back.
+
 ## operator-attention: what needs you
 
 Setup installs `mods/operator-attention`, its layout nodes and the chat question hook below

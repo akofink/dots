@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy one of these mods into the Herdr app's home, or take it out again. Copies rather than
-# links: on WSL the app is a Windows program. Removing operator-attention takes its layout nodes
-# out first, so a layout never names a missing mod. See herdr/README.md.
+# links: on WSL the app is a Windows program. Removing operator-attention or nav-history takes its
+# layout nodes out first, so a layout never names a missing mod. See herdr/README.md.
 # Usage: herdr/install-mod.sh <name> [install|remove]
 set -euo pipefail
 
@@ -37,6 +37,8 @@ case ${2:-install} in
   remove)
     if [[ "$name" == operator-attention ]]; then
       python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-attention
+    elif [[ "$name" == nav-history ]]; then
+      python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-nav
     fi
     rm -rf -- "$target"
     echo "Removed $target"

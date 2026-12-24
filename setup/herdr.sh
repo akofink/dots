@@ -2,7 +2,7 @@
 
 # Apply the Herdr desktop app's managed settings and themes, and refresh the vim-peek mod. A no-op without
 # the app; never fails setup. Clones the shown shipped layout to a personal one when vim-peek
-# needs it. Also installs the operator-attention mod, its layout nodes and the Claude Code hook that
+# needs it. Also installs the nav-history mod (back and forward buttons), and the operator-attention mod, its layout nodes and the Claude Code hook that
 # labels a terminal whose agent ended with a question; DOTS_HERDR_ATTENTION=0 leaves those alone.
 # Opt out of all of it with DOTS_HERDR=0. See herdr/README.md.
 if [[ -n "${HERDR_SETUP_COMPLETE:-}" ]]; then
@@ -37,6 +37,12 @@ herdr_setup() {
     else
       echo "Herdr operator-attention mod not installed." >&2
     fi
+  fi
+  if HERDR_APP_HOME="$app" "$herdr_dir/install-mod.sh" nav-history; then
+    python3 "$herdr_dir/ensure-layout.py" "$app" --nav ||
+      echo "Herdr back and forward buttons not added." >&2
+  else
+    echo "Herdr nav-history mod not installed." >&2
   fi
   mkdir -p "$app/themes"
   for theme in "$herdr_dir"/themes/*.json; do

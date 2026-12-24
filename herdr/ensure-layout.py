@@ -5,6 +5,8 @@ Usage: ensure-layout.py <app home>                    the vim-peek link handler
        ensure-layout.py <app home> --attention        add the operator-attention indicator and panel
        ensure-layout.py <app home> --remove-attention  take them out of every layout
        ensure-layout.py <app home> --attention-options  add missing options where our nodes are
+       ensure-layout.py <app home> --nav               add the back and forward buttons
+       ensure-layout.py <app home> --remove-nav        take them out of every layout
 
 Only as needed: a shipped layout (one without `cloned_from`) cannot run link handlers, so it is
 cloned to `personal` and shown (the copy stops receiving Herdr's updates to the original). A shown
@@ -12,6 +14,9 @@ personal layout only gets `vim-peek` added to `link_handlers` when missing. An e
 `personal.json` is never overwritten; when it exists but is not shown, one line says so. Without a
 running app (no `herdr-app`, or it does not answer) nothing is changed and one line gives the
 command. Prints one line when it acts or cannot.
+
+The back and forward buttons are a `nav-history` block at the left of the tab bar's row (row
+`nav-bar` when the bar sits in a column).
 
 The attention nodes go only into the shown personal layout: an `attention-chip` block beside node
 `tabs` (right of it on macOS, else left, clear of the window buttons; the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
@@ -31,6 +36,9 @@ PANEL = {"id": "attention", "type": "block", "size": {"px": 360}, "min": 260, "m
          "content": {"mod": MOD, "props": {"part": "panel"}}}
 CHIP = {"id": "attention-chip", "type": "block", "size": {"px": 56}, "content": {"mod": MOD, "props": {"part": "chip"}}}
 BAR = "attention-bar"
+NAV_MOD = "nav-history"
+NAV = {"id": "nav-history", "type": "block", "size": {"px": 64}, "content": {"mod": NAV_MOD}}
+NAV_BAR = "nav-bar"
 OPTIONS = {
     "attention_auto_close": {"kind": "switch", "label": "Close Needs you when done",
                              "description": "The panel closes itself after its last item is addressed.", "default": True},
@@ -118,10 +126,16 @@ def add_chip(tabs, parent):
     if parent["type"] == "row":
         parent["children"].insert(index + after, dict(CHIP))
         return
-    bar = {"id": BAR, "type": "row", "window_drag": True, "resizable": False}
+    wrap(tabs, parent, BAR, [tabs, dict(CHIP)] if after else [dict(CHIP), tabs])
+
+
+def wrap(tabs, parent, bar_id, children):
+    """Give the tab bar's place in a column to a row holding it and a neighbor."""
+    index = parent["children"].index(tabs)
+    bar = {"id": bar_id, "type": "row", "window_drag": True, "resizable": False}
     bar.update({key: tabs.pop(key) for key in SIZING if key in tabs})
     tabs["size"] = {"weight": 1}
-    bar["children"] = [tabs, dict(CHIP)] if after else [dict(CHIP), tabs]
+    bar["children"] = children
     parent["children"][index] = bar
 
 
@@ -142,7 +156,7 @@ def unwrap_bar(data):
     for node, _ in list(nodes(data)):
         children = node.get("children") or []
         for index, bar in enumerate(children):
-            if bar.get("id") != BAR or len(bar.get("children") or []) != 1:
+            if bar.get("id") not in (BAR, NAV_BAR) or len(bar.get("children") or []) != 1:
                 continue
             only = bar["children"][0]
             for key in SIZING:
@@ -152,11 +166,56 @@ def unwrap_bar(data):
             children[index] = only
 
 
-def add_attention(app):
+def shown_personal(app):
     shown = shown_layout()
     path = app / "layouts" / f"{shown}.json" if shown else None
     data = load(path) if path else None
-    if data is None or "cloned_from" not in data:
+    return (path, data) if data is not None and "cloned_from" in data else (None, None)
+
+
+def add_nav(app):
+    path, data = shown_personal(app)
+    if data is None:
+        print("Herdr nav-history needs the app running with a personal layout shown; no layout changed.")
+        return 0
+    if NAV["id"] in every_id(data):
+        return 0
+    tabs, parent = {node.get("id"): (node, parent) for node, parent in nodes(data)}.get("tabs", (None, None))
+    if parent is None or parent.get("type") not in ("column", "row"):
+        print(f"Herdr layout {path.name} has no \"tabs\" node in a row or column; add the back and forward buttons by hand.")
+        return 0
+    if parent["type"] == "row":
+        # First in our own bar, left of anything else there; in another row, right before the tabs.
+        index = 0 if parent.get("id") in (BAR, NAV_BAR) else parent["children"].index(tabs)
+        parent["children"].insert(index, dict(NAV))
+    else:
+        wrap(tabs, parent, NAV_BAR, [dict(NAV), tabs])
+    save(path, data)
+    print(f"Herdr layout {path.name}: added the back and forward buttons.")
+    return 0
+
+
+def remove_nav(app):
+    for path in sorted((app / "layouts").glob("*.json")):
+        data = load(path)
+        if data is None:
+            continue
+        changed = False
+        for node, _ in nodes(data):
+            entries = node.get("children")
+            if isinstance(entries, list) and any(is_ours(e, NAV_MOD) for e in entries):
+                node["children"] = [e for e in entries if not is_ours(e, NAV_MOD)]
+                changed = True
+        if changed:
+            unwrap_bar(data)
+            save(path, data)
+            print(f"Herdr layout {path.name}: removed the back and forward buttons.")
+    return 0
+
+
+def add_attention(app):
+    path, data = shown_personal(app)
+    if data is None:
         print("Herdr operator-attention needs the app running with a personal layout shown; no layout changed.")
         return 0
     ids = every_id(data)
@@ -194,9 +253,9 @@ def add_attention(app):
     return 0
 
 
-def is_ours(entry):
+def is_ours(entry, mod=MOD):
     content = entry.get("content") if isinstance(entry, dict) else None
-    return isinstance(content, dict) and content.get("mod") == MOD
+    return isinstance(content, dict) and content.get("mod") == mod
 
 
 def add_options(app):
@@ -250,6 +309,10 @@ def main():
         return add_options(app)
     if sys.argv[2:] == ["--remove-attention"]:
         return remove_attention(app)
+    if sys.argv[2:] == ["--nav"]:
+        return add_nav(app)
+    if sys.argv[2:] == ["--remove-nav"]:
+        return remove_nav(app)
     layouts = app / "layouts"
     shown = shown_layout()
     if not shown:

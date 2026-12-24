@@ -1015,4 +1015,6 @@ setup HERDR_APP_HOME="$tmp/no-app"
 setup
 [[ -f "$app/mods/operator-attention/mod.json" ]] || assertion_failed 'not installed by default'
 [[ -L "$tmp/home/.claude/hooks/herdr-question.py" ]] || assertion_failed 'no question hook by default'
-[[ "$(bar)" == "$placed" ]] || assertion_failed 'no nodes by default'
+# Setup also places the back and forward buttons, first in the row the earlier opted-out run made.
+with_nav='["nav-bar","row",46,[["nav-history",{"px":64}],["tabs",{"weight":1}],["attention-chip",{"px":56}]]]'
+[[ "$(bar)" == "$with_nav" ]] || assertion_failed "no nodes by default: $(bar)"

@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Back and forward",
+  "palette": [
+    { "title": "Go back to the previous terminal", "command": "nav-history.back", "words": "history navigate agent" },
+    { "title": "Go forward to the next terminal", "command": "nav-history.forward", "words": "history navigate agent" }
+  ]
+}
