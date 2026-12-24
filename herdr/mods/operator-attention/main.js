@@ -759,7 +759,8 @@ export default class OperatorAttention extends View {
       const unsent = [["note", textOf(`note:${this.slot}`)], ["answer", textOf(`draft:${this.slot}`)]];
       return page.child(v_flex().p(12).gap(8).text_size(13).text_color(t.muted)
         .child(div().child(why))
-        .children(unsent.filter(([, words]) => words).map(([kind, words]) => div().text_color(t.dim).child(`Your unsent ${kind}: ${words}`))));
+        .children(unsent.filter(([, words]) => words).map(([kind, words]) =>
+          div().text_color(t.dim).child(this.words(`card-unsent-${kind}`, `Your unsent ${kind}: ${words}`)))));
     }
     const card = cardPath(ask) === null ? undefined : this.cards[askKey(ask)] ?? "Loading…";
     const fallback = defaultText(ask);

@@ -79,10 +79,11 @@ export function sendHint(ask, value, { sending, gated, blocked }) {
 }
 
 /** `text` as Markdown that shows it unchanged: punctuation escaped, line breaks and indents kept. */
-export const literal = (text) => String(text).trim()
+export const literal = (text) => String(text).replace(/^(\s*\n)+/, "").trimEnd()
   .replace(/[!-/:-@[-`{-~]/g, "\\$&")
-  .replace(/^[ \t]+/gm, (indent) => "\u00a0".repeat(indent.length))
-  .replace(/\r?\n/g, "\\\n");
+  // As references, leading blanks are kept and are still real blanks when copied.
+  .replace(/^[ \t]+/gm, (indent) => indent.replace(/./g, (blank) => `&#${blank.charCodeAt(0)};`))
+  .replace(/\r\n?|\n/g, "\\\n");
 
 const FLAG = { one: "--choice", many: "--choices", text: "--text" };
 

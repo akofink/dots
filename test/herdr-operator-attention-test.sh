@@ -47,7 +47,8 @@ assert.equal(hintFor(undefined), "Pick an answer first");
 assert.equal(a.sendHint({ ...fresh, type: "text" }, " ", {}), "Type an answer first");
 assert.equal(hintFor("y", { blocked: { text: "Too long" } }), "Too long");
 assert.equal(hintFor("y"), undefined);
-assert.equal(a.literal("  # a *b* [c](d) <e> \\ f\n  g\n"), "\\# a \\*b\\* \\[c\\]\\(d\\) \\<e\\> \\\\ f\\\n\u00a0\u00a0g");
+assert.equal(a.literal("  # a *b* [c](d) <e> \\ f\n  g\n"), "&#32;&#32;\\# a \\*b\\* \\[c\\]\\(d\\) \\<e\\> \\\\ f\\\n&#32;&#32;g");
+assert.equal(a.literal("\n\ta\rb  \n"), "&#9;a\\\nb");
 assert.deepEqual(a.dismissCommand(fresh)[1].slice(-6), ["dismiss", "new", "--expected-revision", "2", "--format", "json"]);
 assert.deepEqual(a.readCommand(note)[1].slice(-5), ["ack-fyi", "--expected-revision", "note=0", "--format", "json"]);
 
@@ -274,7 +275,7 @@ export const TextareaState = { new: () => {
     on: (event, handler) => { on[event] = handler; }, focus: () => on.focus?.(), release: () => { value = undefined; } };
 } };
 // Shown as the app renders escaped Markdown: the words, without the escapes.
-export const TextView = { markdown: (_id, body) => { const node = el(); node.child(body.replace(/\\([^\n])/g, "$1").replace(/\\\n/g, "\n")); return node; } };
+export const TextView = { markdown: (_id, body) => { const node = el(); node.markdown = body; node.child(body.replace(/\\([^\n])/g, "$1").replace(/\\\n/g, "\n")); return node; } };
 export const Textarea = { new: (state) => { const node = el(); node.child(`box:${state.value()}`); return node; } };
 JS
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
@@ -585,7 +586,16 @@ closed.length = 0;
 const selectable = (node, words, inside = false) => typeof node === "string" ? inside && node === words
   : (node?.kids ?? []).some((kid) => selectable(kid, words, inside || node.selects === true));
 page = modal.render(cx);
-for (const words of ["Ship it?", "The full detail"]) assert.ok(selectable(page, words), words);
+const about = view.about(source.asks[0]);
+for (const words of ["Ship it?", "The full detail", about]) assert.ok(selectable(page, words), words);
+// An agent's words reach Markdown only escaped, so none of them turn into markup or a link.
+const markup = "See [here](https://example.com) <b>now</b>";
+publishAsks([{ ...raw[0], detail: markup, default: "y" }, raw[1]]);
+const bodies = (node) => [...(node?.markdown ? [node.markdown] : []), ...(node?.kids ?? []).flatMap(bodies)];
+page = modal.render(cx);
+assert.ok(bodies(page).includes(a.literal(markup)) && !bodies(page).includes(markup));
+assert.ok(selectable(page, "Default: Yes"));
+publishAsks(raw);
 assert.ok(selectable(carded.render(cx), "The whole card of /c/card.md"));
 
 // A blocking approval with a card is sent only once the large view has read the card.
@@ -622,6 +632,7 @@ modal.syncBoxes(cx);
 publishAsks([{ ...raw[0], revision: 2 }, raw[1]]);
 modal.syncBoxes(cx);
 click(modal.render(cx), "nNo");
+assert.match(find(modal.render(cx), "Send").hint, /earlier version/);
 click(modal.render(cx), "Keep note");
 
 // An ask that closes while its dialog is open is not answered, even by a button drawn before.
@@ -632,7 +643,7 @@ await settle();
 assert.equal(sent.length, 0);
 assert.ok(text(modal.render(cx)).some((line) => line.startsWith("This ask is no longer waiting")));
 assert.ok(!find(modal.render(cx), "Send"));
-assert.ok(text(modal.render(cx)).includes(`Your unsent note: ${words}`));
+assert.ok(selectable(modal.render(cx), `Your unsent note: ${words}`));
 
 // A machine that cannot be read is not reported as a closed ask.
 Object.assign(source, { asks: [], error: "Unreachable" });
