@@ -337,6 +337,27 @@ for event in SessionStart UserPromptSubmit PostToolUse; do
   test -z "$(HOME="$home/no-skills" sh -c "$command" < /dev/null 2>&1)"
 done
 
+# A resumed session keeps its notice baseline: SessionStart records it only at startup and /clear,
+# and the matcher-less entry an earlier sync added is replaced, not kept beside it.
+settings="$home/.claude/settings.json"
+notices='[.hooks.SessionStart[] | select(.hooks[].command | contains("/guidance-change-notice")) | .matcher]'
+jq '(.hooks.SessionStart[] | select(.hooks[].command | contains("/guidance-change-notice"))) |= del(.matcher)' \
+  "$settings" > "$tmpdir/settings-old" && cp "$tmpdir/settings-old" "$settings"
+run_setup
+test "$(jq -c "$notices" "$settings")" = '["startup|clear"]'
+
+# The time line is one line of US Eastern; it and the pending-inbox notice stay off in cloud sessions.
+command=$(jq -er '[.hooks.UserPromptSubmit[].hooks[].command | select(contains("Current time"))] | if length == 1 then .[0] else error("expected one hook") end' "$settings")
+env -u CLAUDE_CODE_REMOTE sh -c "$command" | grep -Eqx 'Current time: [A-Z][a-z]{2} [A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4} [0-9]{1,2}:[0-9]{2} [AP]M E[SD]T \(US Eastern\)'
+test -z "$(CLAUDE_CODE_REMOTE=true sh -c "$command")"
+command=$(jq -er '[.hooks.PostToolUse[].hooks[].command | select(contains("/inbox-pending-notice"))] | if length == 1 then .[0] else error("expected one hook") end' "$settings")
+mkdir -p "$tmpdir/pending-home/.claude/skills/agent-orchestrator/scripts"
+printf '#!/bin/sh\necho ran\n' > "$tmpdir/pending-home/.claude/skills/agent-orchestrator/scripts/inbox-pending-notice"
+chmod +x "$tmpdir/pending-home/.claude/skills/agent-orchestrator/scripts/inbox-pending-notice"
+test "$(env -u CLAUDE_CODE_REMOTE HOME="$tmpdir/pending-home" sh -c "$command")" = ran
+test -z "$(CLAUDE_CODE_REMOTE=true HOME="$tmpdir/pending-home" sh -c "$command")"
+test -z "$(HOME="$home/no-skills" sh -c "$command" 2>&1)"
+
 # Codex gets the same notice from hooks appended to its hooks.json: existing hooks keep their position
 # (Codex keys hook trust by position), no trust is written, and work hosts are left alone.
 codex_hooks="$home/.codex/hooks.json"

@@ -22,6 +22,7 @@
   "hooks": {
     "SessionStart": [
       {
+        "matcher": "startup|clear",
         "hooks": [
           {
             "type": "command",
@@ -40,9 +41,27 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_CODE_REMOTE:-}\" = true ] || LC_ALL=C TZ=America/New_York date '+Current time: %a %b %-d, %Y %-I:%M %p %Z (US Eastern)'",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_CODE_REMOTE:-}\" = true ] && exit 0; s=\"$HOME/.claude/skills/agent-orchestrator/scripts/inbox-pending-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\"",
+            "timeout": 5
+          }
+        ]
+      },
       {
         "matcher": "mcp__agent-inbox__inbox_(list|read)",
         "hooks": [

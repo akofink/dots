@@ -805,9 +805,25 @@ sync_claude_work_settings() {
 # Personal-machine Claude preferences and allow rules (additive: arrays are unioned, scalars set).
 # Work hosts are governed by managed policy, so they get only the work fragment.
 sync_claude_personal_settings() {
+  local fragment="$DOTS_REPO/templates/dot_claude/personal-settings.json"
+  local settings="$HOME/.claude/settings.json" tmp
   [[ "${MACHINE_CLASS:-personal}" == "work" ]] && return 0
-  python3 "$DOTS_REPO/bin/claude-work-settings.py" apply \
-    "$DOTS_REPO/templates/dot_claude/personal-settings.json" "$HOME/.claude/settings.json"
+  # The merge only appends, so a SessionStart entry that has since gained a matcher would stay
+  # beside its new form. Drop entries that equal a fragment entry without its matcher.
+  if [[ -f "$settings" ]]; then
+    tmp=$(mktemp "${settings}.XXXXXX") || fatal "Failed to create Claude settings temp file"
+    if jq --slurpfile fragment "$fragment" '
+        [$fragment[0].hooks.SessionStart[] | select(has("matcher")) | del(.matcher)] as $old
+        | if (.hooks | type) == "object" and (.hooks.SessionStart | type) == "array"
+          then .hooks.SessionStart |= map(select(. as $entry | any($old[]; . == $entry) | not))
+          else . end' "$settings" > "$tmp"; then
+      chmod 600 "$tmp"
+      mv -f "$tmp" "$settings"
+    else
+      rm -f "$tmp"
+    fi
+  fi
+  python3 "$DOTS_REPO/bin/claude-work-settings.py" apply "$fragment" "$settings"
 }
 
 # Personal-machine Codex hooks: the guidance-change notice. Appended, because Codex keys hook trust by
