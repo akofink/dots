@@ -202,6 +202,33 @@ assert.deepEqual(app.runs.splice(0), [["overlay.close", { id: "terminal-peek" }]
 focus("t1");
 stay();
 
+// Both lists are nearest first, as in a browser.
+for (const a of ["t1", "t2", "t3", "t4"]) { focus(a); stay(); }
+const rowsOf = (direction) => {
+  app.props = { part: "menu", direction, overlay: "o1" };
+  const menu = new Nav();
+  menu.init(undefined, cx);
+  const drawn = menu.render(cx);
+  app.props = null;
+  const ids = [];
+  const walk = (node) => {
+    for (const [n, a] of node?.calls ?? []) {
+      if (n === "id" && a[0].startsWith("nav-entry-")) ids.push(node);
+      if (n === "child" || n === "children") [a[0]].flat().forEach(walk);
+    }
+  };
+  walk(drawn);
+  return ids.map((row) => { app.runs.length = 0; handlers(row, "on_click")[0][0](); return app.runs.at(-1)[1].terminal; });
+};
+const back = rowsOf("back");
+assert.deepEqual(back.slice(0, 3), ["t3", "t2", "t1"], "back list nearest first");
+// The clicks above moved the history; visit the four again, go back to t1, then list forward.
+for (const a of ["t1", "t2", "t3", "t4"]) { focus(a); stay(); }
+for (let i = 0; i < 3; i++) { press("back"); focus(app.runs.at(-1)[1].terminal); stay(); }
+assert.equal(app.focused.terminal, "t1");
+assert.deepEqual(rowsOf("forward").slice(0, 3), ["t2", "t3", "t4"], "forward list nearest first");
+app.runs.length = 0;
+
 // From a dialog that holds the keyboard (a peek, vim-peek), a side button closes the top one.
 focus("t2");
 stay();

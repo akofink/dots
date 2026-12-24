@@ -178,8 +178,7 @@ export default class NavHistory extends View {
     const t = theme();
     const { direction, overlay } = props();
     const list = towards(direction);
-    // Newest visit first: backward that is nearest first, forward it is the farthest.
-    if (direction === "forward") list.reverse();
+    // Nearest first both ways, as in a browser.
     const live = { agents: agents(), panes: panes(), terminals: terminals(), spaces: spaces() };
     // A window stays until closed, so it closes itself on a press outside it. The outer box does
     // not scroll: a scrolled box's bounds run past what shows, and a press there would count inside.

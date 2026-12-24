@@ -111,8 +111,8 @@ through the panes you visited, as a browser does through pages:
 - A terminal with a pane counts once it has stayed in focus for half a second; a helper shown in a
   peek dialog does not, since the dialog covers the arrows. Going somewhere new after going
   back drops the forward entries. Closed terminals leave the list, and it keeps at most 50.
-- An arrow is greyed out with nowhere to go. Right-click one for that direction's list, newest
-  visit first.
+- An arrow is greyed out with nowhere to go. Right-click one for that direction's list, nearest
+  first, as in a browser.
 - A mouse's back and forward side buttons, and the macOS swipe between pages, do the same anywhere
   in the window; the press does not reach the terminal under the pointer. macOS sends the swipe
   only when Trackpad settings give "Swipe between pages" a three-finger option.
