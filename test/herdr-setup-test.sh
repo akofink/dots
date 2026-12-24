@@ -133,7 +133,7 @@ mkdir -p "$tmp/home/.config/herdr-app"
 printf '{"zoom":2}\n' > "$tmp/home/.config/herdr-app/settings.json"
 # PATH without wslpath so a WSL host's real Windows app is never reached.
 mkdir -p "$tmp/nowsl"
-for tool in bash python3 cmp cp mkdir dirname tr id; do ln -sf "$(command -v "$tool")" "$tmp/nowsl/$tool"; done
+for tool in bash python3 cmp cp mv mkdir dirname tr id; do ln -sf "$(command -v "$tool")" "$tmp/nowsl/$tool"; done
 env -i PATH="$tmp/nowsl" HOME="$tmp/home" DOTS_REPO="$repo" \
   bash -c 'source "$DOTS_REPO/setup/herdr.sh"' >/dev/null 2>&1
 [[ "$(jq -c .zoom "$tmp/home/.config/herdr-app/settings.json")" == 2 ]] || assertion_failed 'lost zoom on default home'

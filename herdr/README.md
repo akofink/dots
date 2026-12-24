@@ -119,6 +119,8 @@ through the panes you visited, as a browser does through pages:
 - The command palette has both directions. No key is bound; to bind one, use
   `nav-history.back` and `nav-history.forward`.
 
+The arrows and their list never take the keyboard; close the list by pressing outside it.
+
 History is in memory, so a restart of the app clears it. A jump only moves focus: nothing is sent
 to a terminal. To remove it, run `herdr/install-mod.sh nav-history remove`; the next setup puts it
 back.

@@ -60,7 +60,7 @@ export const theme = () => ({});
 export const settings = () => ({ zoom: 1 });
 export const checking = () => false;
 export const run = (name, args) => app.runs.push([name, args]);
-export const openOverlay = (spec) => app.overlays.push(spec);
+export const openOverlay = (spec) => `o${app.overlays.push(spec)}`;
 export const closeOverlay = (id) => app.closed.push(id);
 export const nextCommand = () => new Promise((resolve) => app.commands.push(resolve));
 JS
@@ -171,19 +171,33 @@ assert.ok(!enabled("forward"));
 
 // Right-click lists; the popup jumps to the row picked.
 const [, right] = handlers(find(tree, "nav-back"), "on_mouse_down").find(([b]) => b === "right");
-right({}, { stop_propagation() {} });
+right({ position: { x: 5, y: 9 } }, { stop_propagation() {} });
 assert.deepEqual(app.overlays[0].props, { part: "menu", direction: "back" });
+assert.deepEqual([app.overlays[0].kind, app.overlays[0].at], ["window", { x: 5, y: 9 }],
+  "a popup or dialog would take the keyboard");
+
+// Every press on the buttons (greyed ones too) and the list is stopped, so none moves the keyboard.
+const stops = (node, button) => handlers(node, "on_mouse_down").some(([b, handler]) => {
+  if (b !== button) return false;
+  let stopped = false;
+  handler({ button, position: { x: 0, y: 0 } }, { notify() {}, stop_propagation() { stopped = true; } });
+  return stopped;
+});
+for (const button of ["left", "right", "middle"]) assert.ok(stops(tree, button), `bar ${button}`);
 const openMenu = () => {
   app.props = { part: "menu", direction: "back", overlay: "o1" };
   const menu = new Nav();
   menu.init(undefined, cx);
   const rows = menu.render(cx);
   app.props = null;
+  for (const button of ["left", "right", "middle", "back", "forward"]) assert.ok(stops(rows, button), `menu ${button}`);
   return rows;
 };
 app.runs.length = 0;
-handlers(find(openMenu(), "nav-entry-0"), "on_click")[0][0]();
-assert.deepEqual(app.closed, ["o1"]);
+const listed = openMenu();
+app.closed.length = 0;
+handlers(find(listed, "nav-entry-0"), "on_click")[0][0]();
+assert.deepEqual(app.closed, ["o1"], "picking a row closes the list");
 assert.deepEqual(app.runs.splice(0), [["overlay.close", { id: "terminal-peek" }], ["pane.focus", { terminal: "t1" }]]);
 focus("t1");
 stay();
@@ -253,6 +267,8 @@ press("back");
 assert.notEqual(app.runs.at(-1)[1].terminal, "box/t1", "a closed one is gone for good");
 JS
 node "$tmp/run/test.js" || assertion_failed 'mod behavior'
+! grep -nE 'focus_handle|track_focus|tab_stop|focusable|InputState|TextareaState|kind: "(popup|dialog)"|\bButton\b' \
+  "$repo"/herdr/mods/nav-history/{main.js,history.js,mod.json} || assertion_failed 'something that could take the keyboard'
 
 # Install, then the layout nodes, with the app faked; both are taken out again.
 printf '#!/usr/bin/env bash\necho %s\n' "'{\"layout\":\"personal\"}'" > "$tmp/fake/herdr-app"

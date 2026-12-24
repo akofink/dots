@@ -3,6 +3,10 @@
 // two palette commands. History is in memory. A jump only moves focus: nothing is sent to any
 // terminal. `syncdots` refreshes an installed copy of this mod.
 //
+// The mod never takes the keyboard: it has no focus handle, its list is a `window` overlay (a
+// popup or dialog holds the keyboard), and it stops every press on itself, since the app gives the
+// keyboard to whatever holds a press that nobody stopped.
+//
 // Only terminals with a pane take part. One without (a helper) is shown in a peek dialog, which
 // covers these buttons, so a jump into it could not be undone from them.
 
@@ -21,6 +25,10 @@ const WIDTH = 64;
 const ROW = 40;
 const MENU_WIDTH = 300;
 const MENU_HEIGHT = 420;
+const PRESSES = ["left", "right", "middle"];
+const stopPress = (_e, cx) => cx.stop_propagation();
+const quiet = (element, buttons = PRESSES) =>
+  buttons.reduce((el, button) => el.on_mouse_down(button, stopPress), element);
 
 // One history per window, shared by the buttons and the menu, and kept across a reload.
 const store = (globalThis[Symbol.for("dots.nav-history")] ??= { history: empty(), current: null });
@@ -37,7 +45,22 @@ function tidy() {
 
 const towards = (direction) => targets(store.history, store.current, direction, tidy());
 
+function closeMenu() {
+  if (store.menu) closeOverlay(store.menu);
+  store.menu = null;
+}
+
+function openMenu(direction, { x, y }) {
+  closeMenu();
+  const rows = towards(direction).length;
+  if (!rows) return;
+  // No frame: a press on the frame's edge would give the frame the keyboard.
+  store.menu = openOverlay({ mod: NODE, kind: "window", frame: "none", at: { x, y }, props: { part: "menu", direction },
+    width: MENU_WIDTH, height: Math.min(MENU_HEIGHT, rows * ROW + 10) });
+}
+
 function jump({ address, index }) {
+  closeMenu();
   // A menu's indices are from when it was drawn; the history may have grown or been cut since.
   const { entries } = store.history;
   const at = entries[index] === address ? index : entries.lastIndexOf(address);
@@ -116,19 +139,13 @@ export default class NavHistory extends View {
       .rounded(7)
       .accessibility_label(label)
       .tooltip(enabled ? `${label} (right-click for history)` : `${label}: no history`)
-      // The bar drags the window; a press on a button must not.
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .when(enabled, (el) => el
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { step(direction); cx.notify(); })
-        .on_mouse_down("right", (_e, cx) => {
+        .on_mouse_down("right", (event, cx) => {
           cx.stop_propagation();
-          const rows = towards(direction).length;
-          if (rows) {
-            openOverlay({ mod: NODE, kind: "popup", props: { part: "menu", direction },
-              width: MENU_WIDTH, height: Math.min(MENU_HEIGHT, rows * ROW + 10) });
-          }
+          openMenu(direction, event.position);
         }))
       .child(svg(icon).size(17).text_color(enabled ? t.foreground : t.dim))
       .when(!enabled, (el) => el.opacity(0.4));
@@ -146,7 +163,9 @@ export default class NavHistory extends View {
       cx.notify();
     };
     // The tab bar's own buttons sit in a 35px row along its bottom edge.
-    return h_flex().size_full().items_end().pl(left)
+    // Quiet over the whole block, greyed arrows included: no press here moves the keyboard (or
+    // drags the window).
+    return quiet(h_flex().size_full().items_end().pl(left))
       .on_mouse_down("back", side)
       .on_mouse_down("forward", side)
       .on_mouse_down_out(side)
@@ -162,15 +181,20 @@ export default class NavHistory extends View {
     // Newest visit first: backward that is nearest first, forward it is the farthest.
     if (direction === "forward") list.reverse();
     const live = { agents: agents(), panes: panes(), terminals: terminals(), spaces: spaces() };
-    return v_flex().id("nav-menu").size_full().p(5).bg(t.popover).text_size(12.8).overflow_y_scrollbar()
-      .children(list.map((entry) => {
-        const { name, detail } = describe(entry.address, live);
-        return v_flex().id(`nav-entry-${entry.index}`).h(ROW).flex_none().px(8).justify_center().rounded(7)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover))
-          .on_click(() => { closeOverlay(overlay); jump(entry); })
-          .child(div().w_full().truncate().text_color(t.foreground).child(name))
-          .child(div().w_full().truncate().text_size(11).text_color(t.dim).child(detail));
-      }));
+    // A window stays until closed, so it closes itself on a press outside it. The outer box does
+    // not scroll: a scrolled box's bounds run past what shows, and a press there would count inside.
+    const box = v_flex().size_full().bg(t.popover).border(1).border_color(t.border).rounded(8).overflow_hidden();
+    return quiet(box, [...PRESSES, "back", "forward"])
+      .on_mouse_down_out(() => closeOverlay(overlay))
+      .child(v_flex().id("nav-menu").flex_1().min_h(0).p(5).text_size(12.8).overflow_y_scrollbar()
+        .children(list.map((entry) => {
+          const { name, detail } = describe(entry.address, live);
+          return v_flex().id(`nav-entry-${entry.index}`).h(ROW).flex_none().px(8).justify_center().rounded(7)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click(() => jump(entry))
+            .child(div().w_full().truncate().text_color(t.foreground).child(name))
+            .child(div().w_full().truncate().text_size(11).text_color(t.dim).child(detail));
+        })));
   }
 }

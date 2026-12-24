@@ -24,14 +24,19 @@ target=$app_home/mods/$name
 
 case ${2:-install} in
   install)
-    mkdir -p "$target"
+    # A new mod arrives whole, in one rename: the app docks a folder it first sees without its
+    # mod.json into the shown layout.
+    dest=$target
+    [[ -e "$target" ]] || dest=$app_home/.installing-$name
+    mkdir -p "$app_home/mods" "$dest"
     changed=0
     # mod.json last: it is what makes the app offer the mod.
     for path in "$source_dir"/*.js "$source_dir"/*.svg "$source_dir"/mod.json; do
       [[ -e "$path" ]] || continue
       file=${path##*/}
-      cmp -s "$path" "$target/$file" || { cp "$path" "$target/$file"; changed=1; }
+      cmp -s "$path" "$dest/$file" || { cp "$path" "$dest/$file"; changed=1; }
     done
+    [[ "$dest" == "$target" ]] || { mv -- "$dest" "$target"; changed=1; }
     if ((changed)); then echo "Installed $name in $target"; else echo "$name already current in $target"; fi
     ;;
   remove)
