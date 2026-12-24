@@ -1,6 +1,6 @@
 // The "Needs you" indicator and panel. `part: "chip"` (a block in the top bar, always in the layout)
-// polls, alerts and shows a count; `part: "panel"` lists what waits and answers cards. `part: "bar"` is the
-// title of the inbox dialog. It runs `akagent` here and on connected machines, and reads card
+// polls, alerts and shows a count; `part: "panel"` lists what waits and answers cards; `part: "card"` is
+// one ask in a large dialog. `part: "bar"` is the title of the inbox dialog. It runs `akagent` here and on connected machines, and reads card
 // files. Answering is by click only: there is deliberately no mod command for it. A new decision
 // opens the panel without taking the keyboard. `syncdots` refreshes an installed copy of this mod.
 
@@ -13,13 +13,14 @@ import {
 import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
-  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey,
+  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, isNotice,
 } from "./asks.js";
 
 const PANEL = "attention";
 const CHIP = "attention-chip";
 const CHIP_PX = 56;
 const CLOSE_CHECK_MS = 500;
+const SYNC_MS = 300;
 const REMOTE_MS = 20_000;
 // The folder watch never fires for a WSL folder watched from the Windows app, so this is all it has.
 const LOCAL_MS = 10_000;
@@ -34,6 +35,39 @@ const BUSY_MS = 60_000;
 
 // One data set for every copy of this mod. Only a revision number goes to shared state.
 const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: new Map(), rev: 0 });
+// What the person picked and typed, shared by the panel and the card dialog. Text boxes belong to one
+// view each and copy from here, so a half-typed note outlives a refresh, a closed dialog and a reload.
+const ui = (store.ui ??= { picks: {}, texts: {}, opened: new Set(), failures: {}, busy: null });
+
+const noteId = (ask) => `note:${slotKey(ask)}`;
+const draftId = (ask) => `draft:${askKey(ask)}`;
+const textOf = (id) => ui.texts[id]?.value ?? "";
+// A closed dialog cancels its task midway, so a send is not believed to be running for ever.
+const sending = () => (ui.busy && Date.now() - ui.busy.at < BUSY_MS ? ui.busy.key : null);
+
+/** Takes up what was typed into this box since it last agreed with the shared text. */
+function commit(box) {
+  const value = box.input.value();
+  if (value === box.synced) return;
+  box.synced = value;
+  ui.texts[box.id] = { value, revision: box.drawn };
+}
+
+/** `commit`, then shows what was typed in another view. */
+function sync(box) {
+  commit(box);
+  const value = textOf(box.id);
+  if (value === box.synced) return false;
+  box.synced = value;
+  box.input.set_value(value);
+  return true;
+}
+
+/** An ask that still waits, whatever its revision. */
+const waitingAsk = (slot) => {
+  const v = view();
+  return [...v.decisions, ...v.notes].find((ask) => slotKey(ask) === slot);
+};
 
 function source(machine) {
   const key = machine ?? "";
@@ -170,16 +204,12 @@ function panelShown() {
 export default class OperatorAttention extends View {
   init(_props, cx) {
     this.part = props()?.part ?? "panel";
-    this.picks = {};
     this.drafts = {};
     this.notes = {};
     this.closing = null;
     this.autoCloses = true;
     this.cards = {};
-    this.opened = new Set();
     this.confirming = null;
-    this.busy = null;
-    this.failures = {};
     this.stalledOpen = false;
     this.expanded = null;
     this.badge = undefined;
@@ -188,6 +218,12 @@ export default class OperatorAttention extends View {
     if (this.part === "panel") {
       store.panel = this;
       cx.timer.every(15_000, (cx) => window()?.visible !== false && cx.notify());
+    }
+    // Text boxes cannot be made while drawing, so they are made here and on a short timer.
+    if (this.part === "panel" || this.part === "card") {
+      const tick = (cx) => { if (this.syncBoxes(cx)) cx.notify(); };
+      cx.timer.every(SYNC_MS, tick);
+      tick(cx);
     }
     // "pill" is what an older layout calls the chip.
     if (this.part !== "chip" && this.part !== "pill") return;
@@ -224,40 +260,66 @@ export default class OperatorAttention extends View {
     if (next.close) run("layout.hide", { id: PANEL });
   }
 
-  /** An answer is being sent, or typed: a box has the keyboard, or a listed ask's box has text. */
+  /** An answer is being sent, or typed: a box has the keyboard, or a listed ask has typed text. */
   holding() {
-    if (this.busy) return true;
-    const decisions = view().decisions;
-    const keys = new Set(decisions.map(askKey));
-    const slots = new Set(decisions.map(slotKey));
-    const typed = (boxes, listedKeys) =>
-      Object.entries(boxes).some(([key, d]) => d.focused || (listedKeys.has(key) && d.input.value().trim() !== ""));
-    return typed(this.drafts, keys) || typed(this.notes, slots);
+    if (sending()) return true;
+    if ([...Object.values(this.drafts), ...Object.values(this.notes)].some((box) => box.focused)) return true;
+    return view().decisions.some((ask) => [noteId(ask), draftId(ask)].some((id) => textOf(id).trim() !== ""));
   }
 
-  /** Text boxes are made by a click, never in `render`. */
-  textBox(placeholder, rows, onEdit) {
-    const box = { input: TextareaState.new({ placeholder, rows }), focused: false };
-    box.input.on("change", (_e, cx) => { onEdit?.(box); cx.notify(); });
+  /** Never called from `render`, where a text box cannot be made. */
+  textBox(id, placeholder, rows, revision) {
+    const box = { id, input: TextareaState.new({ placeholder, rows }), focused: false, synced: "",
+      drawn: ui.texts[id]?.revision ?? revision };
+    box.input.on("change", (_e, cx) => { commit(box); cx.notify(); });
     box.input.on("focus", () => { box.focused = true; });
     box.input.on("blur", () => { box.focused = false; });
     return box;
   }
 
-  write(ask, cx) {
-    const draft = (this.drafts[askKey(ask)] ??= this.textBox("Your answer", 4));
-    draft.input.focus();
-    cx.notify();
+  /**
+   * Gives every listed choice ask its note box, and a text ask its box once it has text (the dialog
+   * gives one at once), and brings the boxes up to date. True when the view must be drawn again.
+   */
+  syncBoxes(cx) {
+    const card = this.part === "card";
+    const only = card ? waitingAsk(props().slot) : null;
+    const asks = card ? (only ? [only] : []) : view().decisions;
+    let changed = false;
+    const wanted = { drafts: new Set(), notes: new Set() };
+    const give = (boxes, key, id, ask, placeholder, rows) => {
+      if (boxes[key]) return;
+      boxes[key] = this.textBox(id, placeholder, rows, ask.revision);
+      changed = true;
+    };
+    for (const ask of asks) {
+      const kind = answerKind(ask);
+      if (kind === "one" || kind === "many") {
+        wanted.notes.add(slotKey(ask));
+        give(this.notes, slotKey(ask), noteId(ask), ask, "Optional note, sent with your answer", 2);
+      } else if (kind === "text") {
+        wanted.drafts.add(askKey(ask));
+        if (card || textOf(draftId(ask))) give(this.drafts, askKey(ask), draftId(ask), ask, "Your answer", 4);
+      }
+    }
+    for (const [name, boxes] of [["drafts", this.drafts], ["notes", this.notes]]) {
+      for (const [key, box] of Object.entries(boxes)) {
+        if (sync(box)) changed = true;
+        if (wanted[name].has(key) || box.focused) continue;
+        box.input.release();
+        delete boxes[key];
+        changed = true;
+      }
+    }
+    // The dialog reads its card without being asked.
+    if (only && cardPath(only) !== null && this.cards[askKey(only)] === undefined) this.loadCard(only, cx);
+    return changed;
   }
 
-  /** Kept by ask, not revision, so a revision does not lose what was typed. */
-  addNote(ask, cx) {
-    const note = (this.notes[slotKey(ask)] ??= Object.assign(
-      // An edit makes the note one for the revision then on screen.
-      this.textBox("Optional note, sent with your answer", 2, (box) => { box.revision = box.drawn; }),
-      { revision: ask.revision, drawn: ask.revision },
-    ));
-    note.input.focus();
+  write(ask, cx) {
+    const draft = (this.drafts[askKey(ask)] ??= this.textBox(draftId(ask), "Your answer", 4, ask.revision));
+    sync(draft);
+    draft.input.focus();
     cx.notify();
   }
 
@@ -316,6 +378,7 @@ export default class OperatorAttention extends View {
   render(cx) {
     shared("operator-attention.rev");
     if (this.part === "bar") return this.bar();
+    if (this.part === "card") return this.large(cx);
     const v = view();
     return this.part === "panel" ? this.panel(v, cx) : this.chip(v);
   }
@@ -392,61 +455,81 @@ export default class OperatorAttention extends View {
       .child(div().text_color(t.dim).child(String(count)));
   }
 
-  /** A click that acts on an ask, then re-reads that machine. */
-  act(ask, command, cx) {
+  /**
+   * A click that acts on an ask, then re-reads that machine. An ask that closed or changed since it
+   * was drawn gets nothing. `onDone` runs after akagent accepted.
+   */
+  act(ask, command, cx, onDone) {
     const key = askKey(ask);
-    if (this.busy) return;
-    this.busy = key;
-    this.confirming = null;
     // Kept by ask, not revision: the refusal of a revised ask must show on its new row.
     const slot = slotKey(ask);
-    delete this.failures[slot];
+    if (sending()) return;
+    const current = waitingAsk(slot);
+    if (!current || askKey(current) !== key) {
+      ui.failures[slot] = "This ask closed or changed; nothing was sent.";
+      cx.notify();
+      return;
+    }
+    const mine = (ui.busy = { key, at: Date.now() });
+    this.confirming = null;
+    delete ui.failures[slot];
+    publish();
     cx.spawn(async (cx) => {
+      let code;
       try {
         const done = await call(command, ask.machine);
-        if (done.code !== 0) this.failures[slot] = errorText(done);
-        // An answer that went through shows that a start works, so do not wait to re-read.
-        await poll(ask.machine, { changed: true, force: done.code === 0 });
-        delete this.picks[key];
+        code = done.code;
+        if (code !== 0) ui.failures[slot] = errorText(done);
         // A refused answer keeps its text for another try.
-        if (done.code === 0) {
-          for (const [boxes, id] of [[this.drafts, key], [this.notes, slot]]) {
-            boxes[id]?.input.release();
-            delete boxes[id];
-          }
+        else {
+          delete ui.texts[draftId(ask)];
+          delete ui.texts[noteId(ask)];
         }
+        // An answer that went through shows that a start works, so do not wait to re-read.
+        await poll(ask.machine, { changed: true, force: code === 0 });
+        delete ui.picks[key];
       } finally {
         // Whatever went wrong, the buttons must come back.
-        this.busy = null;
+        if (ui.busy === mine) ui.busy = null;
+        this.syncBoxes(cx);
+        publish();
         cx.notify();
       }
+      if (code === 0) onDone?.();
     });
     cx.notify();
   }
 
   openCard(ask, cx) {
     const key = askKey(ask);
-    if (this.cards[key] !== undefined) {
-      delete this.cards[key];
-      cx.notify();
-      return;
-    }
+    if (this.cards[key] === undefined) return this.loadCard(ask, cx);
+    delete this.cards[key];
+    cx.notify();
+  }
+
+  loadCard(ask, cx) {
+    const key = askKey(ask);
     this.cards[key] = "Loading…";
     cx.spawn(async (cx) => {
       let text = null;
       try {
         text = await readTextFile(cardPath(ask), { on: ask.machine });
       } catch (error) {
-        this.failures[`${ask.machine ?? ""}/${ask.id}`] = String(error?.message ?? error);
+        ui.failures[slotKey(ask)] = String(error?.message ?? error);
       }
       if (text === null) this.cards[key] = "The card file cannot be read.";
       else {
         this.cards[key] = cardBody(text);
-        this.opened.add(key);
+        ui.opened.add(key);
       }
       cx.notify();
     });
     cx.notify();
+  }
+
+  /** The ask in a large dialog, like a vim peek: a click outside or Esc closes it. */
+  openLarge(ask) {
+    openOverlay({ kind: "dialog", width: 0.85, height: 0.85, mod: "operator-attention", props: { part: "card", slot: slotKey(ask) } });
   }
 
   openDialog(address, title) {
@@ -511,74 +594,138 @@ export default class OperatorAttention extends View {
     return this.button(id, "Go to agent", () => (pane ? run("pane.focus", { pane }) : run("agent.focus", { terminal })));
   }
 
-  askRow(ask, cx) {
+  /** What answering an ask takes: its choices, text boxes and buttons. `prefix` keeps ids apart. */
+  answerParts(ask, cx, prefix) {
     const t = theme();
     const key = askKey(ask);
-    const id = `ask-${ask.machine ?? "here"}-${ask.id}`;
+    const id = `${prefix}-${ask.machine ?? "here"}-${ask.id}`;
     const kind = answerKind(ask);
     const draft = this.drafts[key];
-    const picked = this.picks[key] ?? (kind === "many" ? [] : undefined);
-    const value = kind === "text" ? draft?.input.value() : picked;
+    const picked = ui.picks[key] ?? (kind === "many" ? [] : undefined);
+    const value = kind === "text" ? textOf(draftId(ask)) : picked;
     const chosen = (k) => (kind === "many" ? picked.includes(k) : picked === k);
     const { min, max } = kind === "many" ? bounds(ask) : {};
-    const fallback = defaultText(ask);
-    const sending = this.busy === key;
-    const gated = needsCard(ask) && !this.opened.has(key);
-    const card = this.cards[key];
-    const failure = this.failures[slotKey(ask)];
+    const busy = sending();
+    const gated = needsCard(ask) && !ui.opened.has(key);
+    const failure = ui.failures[slotKey(ask)];
     const note = this.notes[slotKey(ask)];
     if (note) note.drawn = ask.revision;
-    const blocked = note ? noteBlock(ask, note.input.value(), note.revision) : null;
-    const age = ask.createdAt === null ? "" : ageText(Date.now() - ask.createdAt);
-    const who = [ask.fromName, ask.machine ?? "this computer", age].filter(Boolean).join(" · ");
-    return v_flex().mx(8).my(4).p(8).gap(5).rounded(7).border(1).border_color(ask.blocking ? t.blocked : t.border).text_size(12)
-      .when(isAction(ask), (el) => el.child(div().text_size(11).font_semibold().text_color(t.accent).child("Action for you")))
-      .child(div().font_semibold().text_size(13).text_color(t.foreground).child(ask.title))
-      .child(div().text_color(t.dim).child(who + (ask.blocking ? " · blocking" : "") + (ask.changed ? ` · changed: ${ask.changed}` : "")))
-      .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
-      .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(fallback)))
-      .when(kind === "many", (el) => el.child(div().text_color(t.dim)
-        .child(`${min === max ? `Pick ${min}` : `Pick ${min} to ${max}`} · ${picked.length} picked`)))
-      .when(kind === "one" || kind === "many", (el) => el.child(v_flex().gap(3).children(ask.choices.map((c) =>
+    const written = ui.texts[noteId(ask)]?.revision ?? ask.revision;
+    const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written) : null;
+    const box = (state) => div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
+      .child(Textarea.new(state.input));
+    const fields = [
+      kind === "many" && div().text_color(t.dim).child(`${min === max ? `Pick ${min}` : `Pick ${min} to ${max}`} · ${picked.length} picked`),
+      (kind === "one" || kind === "many") && v_flex().gap(3).children(ask.choices.map((c) =>
         h_flex().id(`${id}-${c.key}`).px(8).py(4).gap(6).rounded(5).cursor_pointer().border(1)
           .border_color(chosen(c.key) ? t.accent : t.border)
           .when(chosen(c.key), (row) => row.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { this.picks[key] = kind === "many" ? toggle(ask, picked, c.key) : c.key; cx.notify(); })
+          .on_click((_e, cx) => { ui.picks[key] = kind === "many" ? toggle(ask, picked, c.key) : c.key; publish(); cx.notify(); })
           .child(div().flex_none().text_color(t.dim).child(kind === "many" ? (chosen(c.key) ? "☑" : "☐") : c.key))
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(c.label))
-          .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended")))))))
-      .when(Boolean(draft), (el) => el.child(div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
-        .child(Textarea.new(draft.input))))
-      .when(Boolean(note), (el) => el.child(div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
-        .child(Textarea.new(note.input))))
-      .when(Boolean(blocked), (el) => el.child(div().text_color(t.blocked).child(blocked.text)))
+          .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended"))))),
+      draft && box(draft),
+      note && div().text_color(t.dim).child("Note (optional)"),
+      note && box(note),
+      blocked && div().text_color(t.blocked).child(blocked.text),
+      failure && div().text_color(t.blocked).child(failure),
+    ].filter(Boolean);
+    // In the dialog, an accepted answer closes it.
+    const done = prefix === "card" ? () => closeOverlay(props().overlay) : undefined;
+    const buttons = [
+      kind === "text" && !draft && this.button(`${id}-write`, "Write answer", (cx) => this.write(ask, cx), { primary: true }),
+      (kind === "one" || kind === "many" || draft) && this.button(`${id}-send`, busy === key ? "Sending…" : "Send",
+        // Read the boxes at the click: they may have changed since this was drawn.
+        (cx) => {
+          if (draft) commit(draft);
+          if (note) commit(note);
+          const answer = kind === "text" ? textOf(draftId(ask)) : value;
+          const words = kind === "text" ? "" : textOf(noteId(ask));
+          if (!ready(ask, answer)) return;
+          if (noteBlock(ask, words, ui.texts[noteId(ask)]?.revision ?? ask.revision)) cx.notify();
+          else this.act(ask, answerCommand(ask, answer, words), cx, done);
+        },
+        { primary: true, disabled: !ready(ask, value) || gated || Boolean(blocked) || Boolean(busy), tooltip: gated ? "Open the card first" : undefined }),
+      blocked?.kind === "stale" && this.button(`${id}-keep`, "Keep note", (cx) => { ui.texts[noteId(ask)].revision = ask.revision; publish(); cx.notify(); }),
+      kind === null && this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true }),
+      ask.terminal && this.button(`${id}-go`, "Go to agent", () => { done?.(); run("agent.focus", { terminal: ask.terminal }); }),
+      this.button(`${id}-dismiss`, this.confirming === key ? "Confirm dismiss" : "Dismiss", (cx) => {
+        if (this.confirming !== key) {
+          this.confirming = key;
+          cx.notify();
+        } else this.act(ask, dismissCommand(ask), cx, done);
+      }, { disabled: Boolean(busy) }),
+    ].filter(Boolean);
+    return { fields, buttons };
+  }
+
+  about(ask) {
+    const age = ask.createdAt === null ? "" : ageText(Date.now() - ask.createdAt);
+    const who = [ask.fromName, ask.machine ?? "this computer", age].filter(Boolean).join(" · ");
+    return who + (ask.blocking ? " · blocking" : "") + (ask.changed ? ` · changed: ${ask.changed}` : "");
+  }
+
+  askRow(ask, cx) {
+    const t = theme();
+    const id = `ask-${ask.machine ?? "here"}-${ask.id}`;
+    const fallback = defaultText(ask);
+    const card = this.cards[askKey(ask)];
+    const { fields, buttons } = this.answerParts(ask, cx, "ask");
+    return v_flex().mx(8).my(4).p(8).gap(5).rounded(7).border(1).border_color(ask.blocking ? t.blocked : t.border).text_size(12)
+      .when(isAction(ask), (el) => el.child(div().text_size(11).font_semibold().text_color(t.accent).child("Action for you")))
+      .child(div().id(`${id}-title`).cursor_pointer().font_semibold().text_size(13).text_color(t.foreground)
+        .on_click(() => this.openLarge(ask)).child(ask.title))
+      .child(div().text_color(t.dim).child(this.about(ask)))
+      .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
+      .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(fallback)))
+      .children(fields)
       .when(card !== undefined, (el) => el.child(div().p(6).rounded(5).bg(t.surface).text_color(t.foreground)
         .child(TextView.markdown(`${id}-card`, card).selectable(true))))
-      .when(Boolean(failure), (el) => el.child(div().text_color(t.blocked).child(failure)))
       .child(h_flex().gap(6).flex_wrap()
-        .when(kind === "text" && !draft, (row) => row.child(this.button(`${id}-write`, "Write answer", (cx) => this.write(ask, cx), { primary: true })))
-        .when(kind === "one" || kind === "many" || Boolean(draft), (row) => row.child(this.button(`${id}-send`, sending ? "Sending…" : "Send",
-          // Read the box at the click: it may have changed since this was drawn.
-          (cx) => {
-            const answer = kind === "text" ? draft.input.value() : value;
-            const words = note?.input.value();
-            if (!ready(ask, answer)) return;
-            if (note && noteBlock(ask, words, note.revision)) cx.notify();
-            else this.act(ask, answerCommand(ask, answer, words), cx);
-          },
-          { primary: true, disabled: !ready(ask, value) || gated || Boolean(blocked) || Boolean(this.busy), tooltip: gated ? "Open the card first" : undefined })))
-        .when((kind === "one" || kind === "many") && !note, (row) => row.child(this.button(`${id}-note`, "Add note", (cx) => this.addNote(ask, cx))))
-        .when(blocked?.kind === "stale", (row) => row.child(this.button(`${id}-keep`, "Keep note", (cx) => { note.revision = ask.revision; cx.notify(); })))
-        .when(kind === null, (row) => row.child(this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true })))
-        .when(cardPath(ask) !== null, (row) => row.child(this.button(`${id}-read`, card === undefined ? "Read card" : "Hide card", (cx) => this.openCard(ask, cx))))
-        .when(Boolean(ask.terminal), (row) => row.child(this.goButton(`${id}-go`, ask.terminal)))
-        .child(this.button(`${id}-dismiss`, this.confirming === key ? "Confirm dismiss" : "Dismiss", (cx) => {
-          if (this.confirming !== key) {
-            this.confirming = key;
-            cx.notify();
-          } else this.act(ask, dismissCommand(ask), cx);
-        }, { disabled: Boolean(this.busy) })));
+        .children(buttons)
+        .child(this.button(`${id}-open`, "Open", () => this.openLarge(ask)))
+        .when(cardPath(ask) !== null, (row) => row.child(this.button(`${id}-read`, card === undefined ? "Read card" : "Hide card", (cx) => this.openCard(ask, cx)))));
+  }
+
+  /** `part: "card"`: one ask, large. The card (or the detail) scrolls above the answer. */
+  large(cx) {
+    const t = theme();
+    const ask = waitingAsk(props().slot);
+    if (ask) this.last = ask;
+    const shown = ask ?? this.last;
+    const close = () => closeOverlay(props().overlay);
+    const page = v_flex().size_full().bg(t.surface)
+      .child(h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
+        .child(div().flex_1().min_w(0).font_semibold().text_size(14).text_color(t.foreground).child(shown?.title ?? "Ask"))
+        .child(div().flex_none().text_color(t.dim).child("click outside or Esc to close"))
+        .child(this.button("card-close", "Close", close)));
+    if (!ask) {
+      const polled = store.sources.size > 0 && [...store.sources.values()].every((s) => s.polled);
+      const note = textOf(`note:${props().slot}`);
+      return page.child(v_flex().p(12).gap(8).text_size(13).text_color(t.muted)
+        .child(div().child(polled ? "This ask is no longer waiting. Nothing was sent from here." : "Checking…"))
+        .when(Boolean(note), (el) => el.child(div().text_color(t.dim).child(`Your unsent note: ${note}`))));
+    }
+    const card = cardPath(ask) === null ? undefined : this.cards[askKey(ask)] ?? "Loading…";
+    const fallback = defaultText(ask);
+    const notice = isNotice(ask);
+    const failure = ui.failures[slotKey(ask)];
+    const { fields, buttons } = notice ? {
+      fields: failure ? [div().text_color(t.blocked).child(failure)] : [],
+      buttons: [this.button("card-read", "Mark read", (cx) => this.act(ask, readCommand(ask), cx, close), { disabled: Boolean(sending()) })],
+    } : this.answerParts(ask, cx, "card");
+    return page
+      .child(div().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(12).gap(8).text_size(13)
+        .when(isAction(ask), (el) => el.child(div().font_semibold().text_color(t.accent).child("Action for you")))
+        .child(div().text_color(t.dim).child(this.about(ask)))
+        .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
+        .when(card !== undefined, (el) => el.child(div().text_color(t.foreground)
+          .child(TextView.markdown("card-body", card).selectable(true))))))
+      .child(v_flex().id("card-answer").flex_none().max_h(420).overflow_y_scroll().p(12).gap(5).border_t(1).border_color(t.border).text_size(13)
+        .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(fallback)))
+        .children(fields)
+        .child(h_flex().gap(6).flex_wrap().children(buttons)));
   }
 
   agentRow(kind, a) {
@@ -640,13 +787,15 @@ export default class OperatorAttention extends View {
       body.child(this.heading("Notes", notes));
       body.children(v.notes.map((ask) => {
         const key = askKey(ask);
-        const failure = this.failures[`${ask.machine ?? ""}/${ask.id}`];
+        const failure = ui.failures[slotKey(ask)];
         return v_flex().mx(8).my(2).px(8).py(5).gap(3).rounded(7).border(1).border_color(t.border).text_size(12)
           .child(div().text_color(t.foreground).child(ask.title))
           .child(div().text_color(t.dim).child([ask.fromName, ask.machine ?? "this computer"].join(" · ")))
           .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
           .when(Boolean(failure), (el) => el.child(div().text_color(t.blocked).child(failure)))
-          .child(h_flex().gap(6).child(this.button(`read-${key}`, "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(this.busy) })));
+          .child(h_flex().gap(6)
+            .child(this.button(`read-${key}`, "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(sending()) }))
+            .child(this.button(`open-${key}`, "Open", () => this.openLarge(ask))));
       }));
       body.children([...store.sources.values()].filter((s) => s.unread).map((s) =>
         h_flex().mx(8).my(2).px(8).py(5).gap(8).items_center().text_size(12)

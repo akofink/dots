@@ -239,6 +239,7 @@ export const el = () => {
     : name === "child" ? (kid) => (target.kids.push(kid), self)
     : name === "children" ? (kids) => (target.kids.push(...kids), self)
     : name === "when" ? (on, build) => (on && build(self), self)
+    : name === "on_click" ? (handler) => (target.click = handler, self)
     : () => self });
   return self;
 };
@@ -250,15 +251,27 @@ export const div = el, svg = el;
 JS
 cat > "$tmp/run/node_modules/gpui-base/index.js" <<'JS'
 import { el } from "../gpui-kit/el.js";
-export const v_flex = el, h_flex = el, TextView = { markdown: el }, Textarea = { new: el }, TextareaState = {};
+export const v_flex = el, h_flex = el;
+// Text state as the app keeps it: every change, typed or set, emits "change".
+export const TextareaState = { new: () => {
+  let value = "";
+  const on = {};
+  return { value: () => value, set_value: (next) => { value = next; on.change?.({}, { notify: () => {} }); },
+    on: (event, handler) => { on[event] = handler; }, focus: () => on.focus?.(), release: () => { value = undefined; } };
+} };
+export const TextView = { markdown: (_id, body) => { const node = el(); node.child(body); return node; } };
+export const Textarea = { new: (state) => { const node = el(); node.child(`box:${state.value()}`); return node; } };
 JS
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
 const none = () => ({});
+const host = (name, fallback) => (...args) => (globalThis.host?.[name] ?? fallback)(...args);
 export const props = () => globalThis.host?.props, theme = none, checking = () => !globalThis.host;
 export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
-export const agents = () => [], terminals = () => [], hc = none, readTextFile = none,
+export const agents = () => [], terminals = () => [], hc = none,
   watchFolder = none, run = none, shared = none, setShared = none, layout = none, layoutOptions = none,
-  window = none, notify = none, playSound = none, setBadge = none, openOverlay = none, closeOverlay = none;
+  window = none, notify = none, playSound = none, setBadge = none;
+export const readTextFile = host("readTextFile", async () => null), openOverlay = host("openOverlay", none),
+  closeOverlay = host("closeOverlay", none);
 JS
 cat > "$tmp/run/row.js" <<'JS'
 import assert from "node:assert/strict";
@@ -393,6 +406,133 @@ await settle();
 assert.ok(!sources.has("gone"));
 JS
 node "$tmp/run/poll.js"
+
+# The note box and the card dialog against a stand-in host; the answer is run by a stand-in akagent.
+cat > "$tmp/fake/answer" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\0' "$@" > "$ANSWER_ARGS"
+FAKE
+mkdir "$tmp/answer"
+mv "$tmp/fake/answer" "$tmp/answer/akagent"
+chmod +x "$tmp/answer/akagent"
+cat > "$tmp/run/card.js" <<'JS'
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import * as a from "./asks.js";
+import Mod from "./main.js";
+
+const sent = [], overlays = [], closed = [], tasks = [];
+const host = (globalThis.host = {
+  exec: async (command, args) => {
+    if (args.includes("answer")) sent.push([command, args]);
+    return { code: 0, stdout: "", stderr: "" };
+  },
+  openOverlay: (spec) => (overlays.push(spec), "o1"),
+  closeOverlay: (id) => closed.push(id),
+  readTextFile: async (path) => `---\nid: x\n---\nThe whole card of ${path}`,
+});
+const cx = { spawn: (work) => tasks.push(work(cx)), notify: () => {}, timer: { every: () => {} } };
+const settle = async () => { await new Promise((done) => setImmediate(done)); await Promise.all(tasks); };
+
+const choices = [{ key: "y", label: "Yes" }, { key: "n", label: "No" }];
+const asks = (rows) => a.parseList({ code: 0, stdout: JSON.stringify({ asks: rows }) }, 0).asks;
+const raw = [
+  { id: "q", type: "confirm", kind: "decision", title: "Ship it?", choices, detail: "The full detail", revision: 1 },
+  { id: "c", type: "poll", kind: "decision", title: "With card", choices, artifact: "/c/card.md" },
+];
+let view = new Mod();
+const source = { machine: null, asks: asks(raw), polled: true };
+const publishAsks = (rows) => { source.asks = asks(rows); };
+const store = globalThis[Symbol.for("dots.operator-attention")];
+store.sources.set("", source);
+const start = (props) => { host.props = props; const mod = new Mod(); mod.init({}, cx); return mod; };
+
+const text = (node) => typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(text);
+const find = (node, label) => text(node).join("") === label && node.click ? node
+  : (node?.kids ?? []).map((kid) => find(kid, label)).find(Boolean);
+const click = (node, label) => { const hit = find(node, label); assert.ok(hit, `no ${label}`); hit.click({}, cx); };
+const row = (mod, id) => mod.askRow(source.asks.find((x) => x.id === id), cx);
+const boxOf = (mod, slot) => mod.notes[slot].input;
+// Typing is a change of the box's own text.
+const type = (mod, slot, words) => boxOf(mod, slot).set_value(words);
+
+// Every choice row has its note box without a click.
+const panel = start({ part: "panel" });
+for (const id of ["q", "c"]) assert.ok(text(row(panel, id)).includes("box:"), `${id} has no note box`);
+assert.ok(!find(row(panel, "q"), "Add note"));
+
+// A half-typed note survives a refresh, a revision and a new copy of the view.
+const words = `He said "no", it's $(rm -rf x) \`id\`; a && b | c > d \\ é 日本 😀 %s\nsecond line\t*`;
+type(panel, "/q", words);
+publishAsks([raw[1]]);
+panel.syncBoxes(cx);
+publishAsks(raw);
+panel.syncBoxes(cx);
+assert.equal(boxOf(panel, "/q").value(), words);
+assert.ok(panel.holding(), "typed text keeps the panel open");
+assert.equal(boxOf(start({ part: "panel" }), "/q").value(), words);
+
+// Open makes a large dialog of the same ask, which shows the same note and the detail.
+click(row(panel, "q"), "Open");
+assert.deepEqual([overlays[0].kind, overlays[0].mod, overlays[0].props], ["dialog", "operator-attention", { part: "card", slot: "/q" }]);
+assert.ok(overlays[0].width >= 0.8 && overlays[0].height >= 0.8);
+const modal = start(overlays[0].props);
+host.props = { ...overlays[0].props, overlay: "o1" };
+let page = modal.render(cx);
+for (const part of ["Ship it?", "The full detail", `box:${words}`]) assert.ok(text(page).includes(part), part);
+
+// An ask with a card shows its snapshot, which also opens the gate.
+const carded = start({ part: "card", slot: "/c" });
+await settle();
+assert.ok(text(carded.render(cx)).includes("The whole card of /c/card.md"));
+
+// What is typed in the dialog shows in the panel.
+type(modal, "/q", `${words}!`);
+panel.syncBoxes(cx);
+assert.equal(boxOf(panel, "/q").value(), `${words}!`);
+type(panel, "/q", words);
+modal.syncBoxes(cx);
+
+// A revision holds the note until the person keeps it.
+publishAsks([{ ...raw[0], revision: 2 }, raw[1]]);
+host.props = { part: "card", slot: "/q", overlay: "o1" };
+modal.syncBoxes(cx);
+click(modal.render(cx), "nNo");
+click(modal.render(cx), "Keep note");
+
+// An ask that closes while its dialog is open is not answered, even by a button drawn before.
+page = modal.render(cx);
+publishAsks([raw[1]]);
+click(page, "Send");
+await settle();
+assert.equal(sent.length, 0);
+assert.ok(text(modal.render(cx)).some((line) => line.startsWith("This ask is no longer waiting")));
+assert.ok(!find(modal.render(cx), "Send"));
+assert.ok(text(modal.render(cx)).includes(`Your unsent note: ${words}`));
+
+// Sent from the dialog, the note arrives exactly as typed, and the dialog closes.
+publishAsks([{ ...raw[0], revision: 2 }, raw[1]]);
+modal.syncBoxes(cx);
+click(modal.render(cx), "Send");
+await settle();
+assert.equal(sent.length, 1);
+const done = spawnSync(...sent[0], { env: process.env });
+assert.equal(done.status, 0, String(done.stderr));
+const got = readFileSync(process.env.ANSWER_ARGS, "utf8").split("\0").slice(0, -1);
+assert.deepEqual(got, ["operator", "answer", "q", "--choice", "n", "--note", words, "--expected-revision", "2", "--format", "json"]);
+assert.deepEqual(closed, ["o1"]);
+assert.equal(store.ui.texts["note:/q"], undefined);
+
+// Sending without a note is one click after the choice.
+publishAsks(raw);
+panel.syncBoxes(cx);
+click(row(panel, "q"), "yYes");
+click(row(panel, "q"), "Send");
+await settle();
+assert.ok(!sent[1][1].includes("--note"));
+JS
+PATH="$tmp/answer:$PATH" ANSWER_ARGS="$tmp/answer/args" node "$tmp/run/card.js"
 
 # The mod is complete: every relative import is a file the installer copies.
 app=$tmp/app

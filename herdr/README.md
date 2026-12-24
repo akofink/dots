@@ -144,11 +144,17 @@ notices, unread thread messages and stalled tasks.
 Every ask type is answered in its row: confirm and poll (pick, then Send), multi (tick within the
 ask's limits), text and provide ("Write answer", type, Send) and a malformed ask (text). The row
 marks a recommendation and shows the default and expiry. An ask whose options are exactly `done`,
-`later` and `skip` is a step only you can take, and its row is labelled "Action for you". "Add note" on a choice ask opens an optional
-note that goes with your answer (`--note`, at most 1024 bytes); it never sends by itself, and one
-typed for an earlier revision is held until you edit, keep or clear it. A blocking approval with a card needs the
-card opened first, and an ask revised since it was drawn is refused. An akagent whose
-`operator list --format json` rows lack `choices` gets "Open inbox" for choice asks.
+`later` and `skip` is a step only you can take, and its row is labelled "Action for you". Every
+choice ask shows a note box under its choices; the note goes with your answer (`--note`, at most
+1024 bytes) and never sends by itself, and one typed for an earlier revision is held until you edit,
+keep or clear it. A blocking approval with a card needs the card opened first, and an ask revised
+since it was drawn is refused. An akagent whose `operator list --format json` rows lack `choices`
+gets "Open inbox" for choice asks.
+
+"Open" (or a click on the title) shows one ask in a large dialog: its card, or its detail when it
+has none, above the same choices, note box and buttons. A click outside or Esc closes it, and what
+you picked and typed is kept. Sending from it closes it. An ask that closed while it was open
+cannot be answered there.
 
 An agent that asks in chat and also sends an ask shows once, as the ask, with "Go to agent". The
 terminal comes from the agent's `dispatch.launch` label or from `akagent operator listeners`.
