@@ -82,6 +82,8 @@ async function poll(machine, { changed = false, force = false } = {}) {
       s.again = false;
       turn = s.busy = Date.now();
       s.since ||= turn;
+      // A try that was never cut ends without a word, so the next one redraws the late warning.
+      if (turn - (s.good || s.since) > STALE_MS) publish();
       const wantStalled = turn - s.stalledRead >= STALLED_MS - EARLY_MS;
       const got = pollResults(await call(pollCommand(wantStalled), machine), wantStalled);
       // Taken for cancelled and replaced: the newer try reports.
@@ -98,12 +100,13 @@ async function poll(machine, { changed = false, force = false } = {}) {
       // An unreachable machine keeps no asks: it is shown as unreachable, never as zero or stale.
       Object.assign(s, { asks: list.asks, disabled: list.disabled, error: list.error, unread, listeners, polled: true });
       if (list.error) {
-        Object.assign(s, { stalled: [], stalledRead: 0 });
         backOff(s);
       } else {
         Object.assign(s, { delay: 0, retryAt: 0, good: Date.now() });
-        if (wantStalled) Object.assign(s, { stalled: parseJson(got.stalled, "stalled", []), stalledRead: turn });
+        if (wantStalled) s.stalled = parseJson(got.stalled, "stalled", []);
       }
+      // Asked for at most every five minutes, answered or not: a slow one must not fail every reading.
+      if (wantStalled) s.stalledRead = turn;
       // `createdAt` worked back from a coarse age moves on every poll; that is not news.
       const stable = (json) => json.replace(/"createdAt":\d+/g, "");
       if (stable(before) !== stable(state()) || (wasLate && !list.error)) publish();
@@ -121,7 +124,15 @@ async function poll(machine, { changed = false, force = false } = {}) {
 /** This computer, then each connected machine. An unavailable one is marked, not dropped. */
 function liveMachines() {
   const names = [null];
-  for (const m of machines()) {
+  const known = machines();
+  // A machine removed from Herdr is not read again, so it must not be reported as late.
+  for (const key of store.sources.keys()) {
+    if (key && !known.some((m) => m.name === key)) {
+      store.sources.delete(key);
+      publish();
+    }
+  }
+  for (const m of known) {
     if (m.name === null) continue;
     if (m.layout === "ready") names.push(m.name);
     else if (m.layout === "unavailable") {

@@ -339,11 +339,19 @@ for (let failures = 1; failures <= 6; failures++) {
 assert.deepEqual(gaps, [10_000, 20_000, 40_000, 80_000, 120_000, 120_000]);
 assert.match(problems()[0], /^timed out · no good reading for \d+m$/);
 
-// Recovery resets the wait, reads the stalled rows that were missed, and clears the problem.
+// Stalled rows are not retried with a failed reading, so a slow one cannot fail every reading.
+const asked = calls.filter((c) => c.stalled).map((c) => c.at);
+assert.ok(asked.length === 2 && asked[1] - asked[0] >= 299_000, `stalled asked at ${asked}`);
+
+// Recovery resets the wait and clears the problem.
 await tick(120_000);
+assert.ok(!calls.at(-1).stalled);
+await answer(good(false));
+assert.deepEqual([source().delay, source().error, problems().length], [0, null, 0]);
+await tick(300_000);
 assert.ok(calls.at(-1).stalled);
 await answer(good(true));
-assert.deepEqual([source().delay, source().error, source().stalled.length, problems().length], [0, null, 1, 0]);
+assert.equal(source().stalled.length, 1);
 let before = calls.length;
 await tick();
 assert.equal(calls.length, before + 1);
@@ -365,8 +373,24 @@ assert.equal(calls.length, before + 1);
 lost.resolve(bad);
 await settle();
 assert.ok(source().busy > 0, "the replaced try leaves the lock alone");
-await answer(good(true));
+await answer(good(calls.at(-1).stalled));
 assert.deepEqual([source().busy, source().error], [0, null]);
+
+// A change noticed during a try is read once more after it.
+await tick();
+source().again = true;
+before = calls.length;
+await answer(good(calls.at(-1).stalled));
+assert.equal(calls.length, before + 1);
+await answer(good(calls.at(-1).stalled));
+assert.equal(source().busy, 0);
+
+// A machine removed from Herdr is forgotten, not warned about.
+const sources = globalThis[Symbol.for("dots.operator-attention")].sources;
+sources.set("gone", { machine: "gone" });
+timers.find((t) => t.ms === 20_000).work(cx);
+await settle();
+assert.ok(!sources.has("gone"));
 JS
 node "$tmp/run/poll.js"
 
