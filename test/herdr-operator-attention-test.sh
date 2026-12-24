@@ -299,6 +299,10 @@ assert.equal(copy("install", "Keep"), "```sh\nmake install\n```\n\nKeep");
 assert.equal(markdownSlice("a  b", 1, 3), "");
 const nested = "- Run:\n  ```\n  one\n  two\n  ```";
 assert.equal(markdownSlice(nested, nested.indexOf("ne"), nested.indexOf("two") + 3), "ne\ntwo");
+const listed = "x\n\n- ```sh\n  aaa\n  bbb\n  ```";
+assert.equal(markdownSlice(listed, 0, listed.indexOf("aaa") + 3), "x\n\n- ```sh\n  aaa\n  ```");
+const link = "See <https://example.com/a> now";
+assert.equal(markdownSlice(link, link.indexOf("example"), link.length), "<example.com/a> now");
 JS
 node "$tmp/run/markdown.test.js"
 
