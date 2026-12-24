@@ -432,8 +432,21 @@ const host = (globalThis.host = {
   closeOverlay: (id) => closed.push(id),
   readTextFile: async (path) => `---\nid: x\n---\nThe whole card of ${path}`,
 });
-const cx = { spawn: (work) => tasks.push(work(cx)), notify: () => {}, timer: { every: () => {} } };
-const settle = async () => { await new Promise((done) => setImmediate(done)); await Promise.all(tasks); };
+// Each view has its own timers and tasks; the bell's run the sends.
+const views = new Map();
+const context = () => {
+  const own = { timers: [], notify: () => {}, spawn: (work) => tasks.push(work(own)) };
+  own.timer = { every: (ms, work) => own.timers.push(work) };
+  return own;
+};
+const cx = context();
+const tick = (mod) => views.get(mod).timers.forEach((work) => work(views.get(mod)));
+const settle = async () => {
+  if (bell) tick(bell);
+  await new Promise((done) => setImmediate(done));
+  await Promise.all(tasks);
+};
+let bell;
 
 const choices = [{ key: "y", label: "Yes" }, { key: "n", label: "No" }];
 const asks = (rows) => a.parseList({ code: 0, stdout: JSON.stringify({ asks: rows }) }, 0).asks;
@@ -446,7 +459,13 @@ const source = { machine: null, asks: asks(raw), polled: true };
 const publishAsks = (rows) => { source.asks = asks(rows); };
 const store = globalThis[Symbol.for("dots.operator-attention")];
 store.sources.set("", source);
-const start = (props) => { host.props = props; const mod = new Mod(); mod.init({}, cx); return mod; };
+const start = (props) => {
+  host.props = props;
+  const mod = new Mod(), own = context();
+  views.set(mod, own);
+  mod.init({}, own);
+  return mod;
+};
 
 const text = (node) => typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(text);
 const find = (node, label) => text(node).join("") === label && node.click ? node
@@ -477,8 +496,7 @@ assert.equal(boxOf(start({ part: "panel" }), "/q").value(), words);
 click(row(panel, "q"), "Open");
 assert.deepEqual([overlays[0].kind, overlays[0].mod, overlays[0].props], ["dialog", "operator-attention", { part: "card", slot: "/q" }]);
 assert.ok(overlays[0].width >= 0.8 && overlays[0].height >= 0.8);
-const modal = start(overlays[0].props);
-host.props = { ...overlays[0].props, overlay: "o1" };
+const modal = start({ ...overlays[0].props, overlay: "o1" });
 let page = modal.render(cx);
 for (const part of ["Ship it?", "The full detail", `box:${words}`]) assert.ok(text(page).includes(part), part);
 
@@ -496,7 +514,6 @@ modal.syncBoxes(cx);
 
 // A revision holds the note until the person keeps it.
 publishAsks([{ ...raw[0], revision: 2 }, raw[1]]);
-host.props = { part: "card", slot: "/q", overlay: "o1" };
 modal.syncBoxes(cx);
 click(modal.render(cx), "nNo");
 click(modal.render(cx), "Keep note");
@@ -511,12 +528,25 @@ assert.ok(text(modal.render(cx)).some((line) => line.startsWith("This ask is no 
 assert.ok(!find(modal.render(cx), "Send"));
 assert.ok(text(modal.render(cx)).includes(`Your unsent note: ${words}`));
 
+// A machine that cannot be read is not reported as a closed ask.
+Object.assign(source, { asks: [], error: "Unreachable" });
+assert.ok(text(modal.render(cx)).some((line) => line.includes("cannot be read right now")));
+delete source.error;
+
+// The bell, which nothing closes, runs what a view sends.
+bell = new Mod();
+bell.part = "chip";
+views.set(bell, context());
+views.get(bell).timer.every(0, (own) => bell.runJobs(own));
+
 // Sent from the dialog, the note arrives exactly as typed, and the dialog closes.
 publishAsks([{ ...raw[0], revision: 2 }, raw[1]]);
 modal.syncBoxes(cx);
 click(modal.render(cx), "Send");
+assert.equal(sent.length, 0, "the dialog runs nothing itself, so closing it now loses nothing");
 await settle();
 assert.equal(sent.length, 1);
+tick(modal);
 const done = spawnSync(...sent[0], { env: process.env });
 assert.equal(done.status, 0, String(done.stderr));
 const got = readFileSync(process.env.ANSWER_ARGS, "utf8").split("\0").slice(0, -1);
@@ -531,6 +561,22 @@ click(row(panel, "q"), "yYes");
 click(row(panel, "q"), "Send");
 await settle();
 assert.ok(!sent[1][1].includes("--note"));
+
+// A text answer survives a revision, and is held until the person keeps it.
+const t = { id: "t", type: "text", kind: "decision", title: "Say", revision: 1 };
+publishAsks([t]);
+click(row(panel, "t"), "Write answer");
+panel.drafts["/t"].input.set_value("half");
+publishAsks([{ ...t, revision: 2 }]);
+panel.syncBoxes(cx);
+assert.equal(panel.drafts["/t"].input.value(), "half");
+click(row(panel, "t"), "Send");
+await settle();
+assert.equal(sent.length, 2);
+click(row(panel, "t"), "Keep answer");
+click(row(panel, "t"), "Send");
+await settle();
+assert.equal(sent.length, 3);
 JS
 PATH="$tmp/answer:$PATH" ANSWER_ARGS="$tmp/answer/args" node "$tmp/run/card.js"
 

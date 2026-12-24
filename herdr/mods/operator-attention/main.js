@@ -37,12 +37,12 @@ const BUSY_MS = 60_000;
 const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: new Map(), rev: 0 });
 // What the person picked and typed, shared by the panel and the card dialog. Text boxes belong to one
 // view each and copy from here, so a half-typed note outlives a refresh, a closed dialog and a reload.
-const ui = (store.ui ??= { picks: {}, texts: {}, opened: new Set(), failures: {}, busy: null });
+const ui = (store.ui ??= { picks: {}, texts: {}, opened: new Set(), failures: {}, busy: null, jobs: [], accepted: new Set() });
 
 const noteId = (ask) => `note:${slotKey(ask)}`;
-const draftId = (ask) => `draft:${askKey(ask)}`;
+const draftId = (ask) => `draft:${slotKey(ask)}`;
 const textOf = (id) => ui.texts[id]?.value ?? "";
-// A closed dialog cancels its task midway, so a send is not believed to be running for ever.
+// A reload cancels a task midway, so a send is not believed to be running for ever.
 const sending = () => (ui.busy && Date.now() - ui.busy.at < BUSY_MS ? ui.busy.key : null);
 
 /** Takes up what was typed into this box since it last agreed with the shared text. */
@@ -219,9 +219,16 @@ export default class OperatorAttention extends View {
       store.panel = this;
       cx.timer.every(15_000, (cx) => window()?.visible !== false && cx.notify());
     }
+    // Read once, here: a timer or task must not depend on which copy `props()` answers for later.
+    this.slot = props()?.slot;
+    this.overlay = props()?.overlay;
     // Text boxes cannot be made while drawing, so they are made here and on a short timer.
     if (this.part === "panel" || this.part === "card") {
-      const tick = (cx) => { if (this.syncBoxes(cx)) cx.notify(); };
+      const tick = (cx) => {
+        // The dialog closes once akagent accepted what was sent from it.
+        if (this.sent && ui.accepted.delete(this.sent)) return closeOverlay(this.overlay);
+        if (this.syncBoxes(cx)) cx.notify();
+      };
       cx.timer.every(SYNC_MS, tick);
       tick(cx);
     }
@@ -238,6 +245,7 @@ export default class OperatorAttention extends View {
     cx.timer.every(LOCAL_MS, (cx) => cx.spawn(async () => read(local())));
     cx.timer.every(REMOTE_MS, (cx) => cx.spawn(async () => read(remote())));
     cx.timer.every(CLOSE_CHECK_MS, () => this.closeWhenDone());
+    cx.timer.every(SYNC_MS, (cx) => this.runJobs(cx));
     // The watch starts after the first read, so this computer never has two starts at once.
     cx.spawn(async (cx) => {
       await read(local());
@@ -283,7 +291,7 @@ export default class OperatorAttention extends View {
    */
   syncBoxes(cx) {
     const card = this.part === "card";
-    const only = card ? waitingAsk(props().slot) : null;
+    const only = card ? waitingAsk(this.slot) : null;
     const asks = card ? (only ? [only] : []) : view().decisions;
     let changed = false;
     const wanted = { drafts: new Set(), notes: new Set() };
@@ -298,14 +306,15 @@ export default class OperatorAttention extends View {
         wanted.notes.add(slotKey(ask));
         give(this.notes, slotKey(ask), noteId(ask), ask, "Optional note, sent with your answer", 2);
       } else if (kind === "text") {
-        wanted.drafts.add(askKey(ask));
-        if (card || textOf(draftId(ask))) give(this.drafts, askKey(ask), draftId(ask), ask, "Your answer", 4);
+        wanted.drafts.add(slotKey(ask));
+        if (card || textOf(draftId(ask))) give(this.drafts, slotKey(ask), draftId(ask), ask, "Your answer", 4);
       }
     }
     for (const [name, boxes] of [["drafts", this.drafts], ["notes", this.notes]]) {
       for (const [key, box] of Object.entries(boxes)) {
         if (sync(box)) changed = true;
-        if (wanted[name].has(key) || box.focused) continue;
+        // Focused or not: a box that is no longer drawn may never hear that it lost the keyboard.
+        if (wanted[name].has(key)) continue;
         box.input.release();
         delete boxes[key];
         changed = true;
@@ -317,7 +326,7 @@ export default class OperatorAttention extends View {
   }
 
   write(ask, cx) {
-    const draft = (this.drafts[askKey(ask)] ??= this.textBox(draftId(ask), "Your answer", 4, ask.revision));
+    const draft = (this.drafts[slotKey(ask)] ??= this.textBox(draftId(ask), "Your answer", 4, ask.revision));
     sync(draft);
     draft.input.focus();
     cx.notify();
@@ -456,10 +465,10 @@ export default class OperatorAttention extends View {
   }
 
   /**
-   * A click that acts on an ask, then re-reads that machine. An ask that closed or changed since it
-   * was drawn gets nothing. `onDone` runs after akagent accepted.
+   * A click that acts on an ask. An ask that closed or changed since it was drawn gets nothing.
+   * The bell runs the command: closing a dialog cancels its tasks, and the bell is never closed.
    */
-  act(ask, command, cx, onDone) {
+  act(ask, command, cx) {
     const key = askKey(ask);
     // Kept by ask, not revision: the refusal of a revised ask must show on its new row.
     const slot = slotKey(ask);
@@ -473,31 +482,36 @@ export default class OperatorAttention extends View {
     const mine = (ui.busy = { key, at: Date.now() });
     this.confirming = null;
     delete ui.failures[slot];
+    ui.accepted.delete(key);
+    if (this.part === "card") this.sent = key;
+    ui.jobs.push({ ask, command, mine });
     publish();
-    cx.spawn(async (cx) => {
-      let code;
-      try {
-        const done = await call(command, ask.machine);
-        code = done.code;
-        if (code !== 0) ui.failures[slot] = errorText(done);
-        // A refused answer keeps its text for another try.
-        else {
-          delete ui.texts[draftId(ask)];
-          delete ui.texts[noteId(ask)];
-        }
-        // An answer that went through shows that a start works, so do not wait to re-read.
-        await poll(ask.machine, { changed: true, force: code === 0 });
-        delete ui.picks[key];
-      } finally {
-        // Whatever went wrong, the buttons must come back.
-        if (ui.busy === mine) ui.busy = null;
-        this.syncBoxes(cx);
-        publish();
-        cx.notify();
-      }
-      if (code === 0) onDone?.();
-    });
     cx.notify();
+  }
+
+  runJobs(cx) {
+    for (const { ask, command, mine } of ui.jobs.splice(0)) {
+      const slot = slotKey(ask);
+      cx.spawn(async () => {
+        try {
+          const done = await call(command, ask.machine);
+          if (done.code !== 0) ui.failures[slot] = errorText(done);
+          // A refused answer keeps its text for another try.
+          else {
+            delete ui.texts[draftId(ask)];
+            delete ui.texts[noteId(ask)];
+            ui.accepted.add(mine.key);
+          }
+          delete ui.picks[mine.key];
+          // An answer that went through shows that a start works, so do not wait to re-read.
+          await poll(ask.machine, { changed: true, force: done.code === 0 });
+        } finally {
+          // Whatever went wrong, the buttons must come back.
+          if (ui.busy === mine) ui.busy = null;
+          publish();
+        }
+      });
+    }
   }
 
   openCard(ask, cx) {
@@ -600,7 +614,7 @@ export default class OperatorAttention extends View {
     const key = askKey(ask);
     const id = `${prefix}-${ask.machine ?? "here"}-${ask.id}`;
     const kind = answerKind(ask);
-    const draft = this.drafts[key];
+    const draft = this.drafts[slotKey(ask)];
     const picked = ui.picks[key] ?? (kind === "many" ? [] : undefined);
     const value = kind === "text" ? textOf(draftId(ask)) : picked;
     const chosen = (k) => (kind === "many" ? picked.includes(k) : picked === k);
@@ -611,7 +625,10 @@ export default class OperatorAttention extends View {
     const note = this.notes[slotKey(ask)];
     if (note) note.drawn = ask.revision;
     const written = ui.texts[noteId(ask)]?.revision ?? ask.revision;
-    const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written) : null;
+    const early = kind === "text" && textOf(draftId(ask)).trim() !== "" && ui.texts[draftId(ask)].revision !== ask.revision;
+    const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written)
+      : early ? { kind: "stale", text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." } : null;
+    if (draft) draft.drawn = ask.revision;
     const box = (state) => div().w_full().p(4).rounded(5).border(1).border_color(t.input).text_color(t.foreground)
       .child(Textarea.new(state.input));
     const fields = [
@@ -631,8 +648,6 @@ export default class OperatorAttention extends View {
       blocked && div().text_color(t.blocked).child(blocked.text),
       failure && div().text_color(t.blocked).child(failure),
     ].filter(Boolean);
-    // In the dialog, an accepted answer closes it.
-    const done = prefix === "card" ? () => closeOverlay(props().overlay) : undefined;
     const buttons = [
       kind === "text" && !draft && this.button(`${id}-write`, "Write answer", (cx) => this.write(ask, cx), { primary: true }),
       (kind === "one" || kind === "many" || draft) && this.button(`${id}-send`, busy === key ? "Sending…" : "Send",
@@ -643,18 +658,24 @@ export default class OperatorAttention extends View {
           const answer = kind === "text" ? textOf(draftId(ask)) : value;
           const words = kind === "text" ? "" : textOf(noteId(ask));
           if (!ready(ask, answer)) return;
-          if (noteBlock(ask, words, ui.texts[noteId(ask)]?.revision ?? ask.revision)) cx.notify();
-          else this.act(ask, answerCommand(ask, answer, words), cx, done);
+          const held = kind === "text" ? (ui.texts[draftId(ask)]?.revision ?? ask.revision) !== ask.revision
+            : noteBlock(ask, words, ui.texts[noteId(ask)]?.revision ?? ask.revision);
+          if (held) cx.notify();
+          else this.act(ask, answerCommand(ask, answer, words), cx);
         },
         { primary: true, disabled: !ready(ask, value) || gated || Boolean(blocked) || Boolean(busy), tooltip: gated ? "Open the card first" : undefined }),
-      blocked?.kind === "stale" && this.button(`${id}-keep`, "Keep note", (cx) => { ui.texts[noteId(ask)].revision = ask.revision; publish(); cx.notify(); }),
+      blocked?.kind === "stale" && this.button(`${id}-keep`, kind === "text" ? "Keep answer" : "Keep note",
+        (cx) => { ui.texts[kind === "text" ? draftId(ask) : noteId(ask)].revision = ask.revision; publish(); cx.notify(); }),
       kind === null && this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true }),
-      ask.terminal && this.button(`${id}-go`, "Go to agent", () => { done?.(); run("agent.focus", { terminal: ask.terminal }); }),
+      ask.terminal && this.button(`${id}-go`, "Go to agent", () => {
+        if (prefix === "card") closeOverlay(this.overlay);
+        run("agent.focus", { terminal: ask.terminal });
+      }),
       this.button(`${id}-dismiss`, this.confirming === key ? "Confirm dismiss" : "Dismiss", (cx) => {
         if (this.confirming !== key) {
           this.confirming = key;
           cx.notify();
-        } else this.act(ask, dismissCommand(ask), cx, done);
+        } else this.act(ask, dismissCommand(ask), cx);
       }, { disabled: Boolean(busy) }),
     ].filter(Boolean);
     return { fields, buttons };
@@ -691,21 +712,26 @@ export default class OperatorAttention extends View {
   /** `part: "card"`: one ask, large. The card (or the detail) scrolls above the answer. */
   large(cx) {
     const t = theme();
-    const ask = waitingAsk(props().slot);
+    const ask = waitingAsk(this.slot);
     if (ask) this.last = ask;
     const shown = ask ?? this.last;
-    const close = () => closeOverlay(props().overlay);
+    const close = () => closeOverlay(this.overlay);
     const page = v_flex().size_full().bg(t.surface)
       .child(h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().flex_1().min_w(0).font_semibold().text_size(14).text_color(t.foreground).child(shown?.title ?? "Ask"))
         .child(div().flex_none().text_color(t.dim).child("click outside or Esc to close"))
         .child(this.button("card-close", "Close", close)));
     if (!ask) {
-      const polled = store.sources.size > 0 && [...store.sources.values()].every((s) => s.polled);
-      const note = textOf(`note:${props().slot}`);
+      // Missing is not the same as closed: a machine that cannot be read lists nothing.
+      const source = store.sources.get(this.slot.slice(0, this.slot.indexOf("/")));
+      const why = sending()?.startsWith(`${this.slot}@`) ? "Sending…"
+        : !source?.polled ? "Checking…"
+        : source.error ? "This machine cannot be read right now, so whether the ask still waits is unknown."
+        : "This ask is no longer waiting. Nothing more can be sent from here.";
+      const unsent = [["note", textOf(`note:${this.slot}`)], ["answer", textOf(`draft:${this.slot}`)]];
       return page.child(v_flex().p(12).gap(8).text_size(13).text_color(t.muted)
-        .child(div().child(polled ? "This ask is no longer waiting. Nothing was sent from here." : "Checking…"))
-        .when(Boolean(note), (el) => el.child(div().text_color(t.dim).child(`Your unsent note: ${note}`))));
+        .child(div().child(why))
+        .children(unsent.filter(([, words]) => words).map(([kind, words]) => div().text_color(t.dim).child(`Your unsent ${kind}: ${words}`))));
     }
     const card = cardPath(ask) === null ? undefined : this.cards[askKey(ask)] ?? "Loading…";
     const fallback = defaultText(ask);
@@ -713,7 +739,7 @@ export default class OperatorAttention extends View {
     const failure = ui.failures[slotKey(ask)];
     const { fields, buttons } = notice ? {
       fields: failure ? [div().text_color(t.blocked).child(failure)] : [],
-      buttons: [this.button("card-read", "Mark read", (cx) => this.act(ask, readCommand(ask), cx, close), { disabled: Boolean(sending()) })],
+      buttons: [this.button("card-read", "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(sending()) })],
     } : this.answerParts(ask, cx, "card");
     return page
       .child(div().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(12).gap(8).text_size(13)
