@@ -1153,6 +1153,18 @@ def dispatch_parent(task_id):
     return None
 
 
+def dispatched_publisher(task_id):
+    """The dispatched task whose outputs bound this publication, and its parent; (None, None) when not dispatched.
+
+    The published ID comes first. The publisher's own task covers a child that opens a second notes task ID.
+    """
+    for candidate in (task_id, os.environ.get("AKAGENT_TASK_ID")):
+        parent = candidate and dispatch_parent(candidate)
+        if parent:
+            return candidate, parent
+    return None, None
+
+
 def has_dispatch_directory(task_id, branch):
     for revision in (branch, "origin/main"):
         for name in git("ls-tree", "-r", "-z", "--name-only", revision, "--", "dated").split("\0"):
@@ -1162,9 +1174,9 @@ def has_dispatch_directory(task_id, branch):
     return False
 
 
-def require_assigned_outputs(branch, path, parent, allowed):
+def require_assigned_outputs(branch, path, publisher, allowed):
     """Run the output check for a dispatched task, so that a hold stops publication however the caller chains it."""
-    task_id = path.name
+    task_id, parent = publisher
     if not parent or not has_dispatch_directory(task_id, branch):
         return
     # The newer of the two fork points, so commits that are on either main are not counted as this task's.
@@ -1192,7 +1204,8 @@ def require_assigned_outputs(branch, path, parent, allowed):
         f"path. Otherwise keep the commits, publish nothing and ask your launcher ({parent}).")
 
 
-def cmd_publish_locked(branch, path, no_prune=False, descriptor=None, parent=None, allowed=()):
+def cmd_publish_locked(branch, path, no_prune=False, descriptor=None, publisher=(None, None),
+                       allowed=()):
     if not ref_exists(f"refs/heads/{branch}"):
         raise SystemExit(f"notes-task: expected task branch {branch} does not exist; refusing to publish")
     if not clean(path):
@@ -1205,7 +1218,7 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None, parent=Non
             require_publishable(branch)
             nothing_to_publish = published(branch)
             if not nothing_to_publish:
-                require_assigned_outputs(branch, path, parent, allowed)
+                require_assigned_outputs(branch, path, publisher, allowed)
                 integrate_linear(branch, path)
 
     # Read now: the sync's prune deletes a published, unowned branch and its config.
@@ -1339,12 +1352,12 @@ def cmd_publish(args):
         if support.returncode != 0 or "--no-prune" not in support.stdout:
             raise SystemExit("notes-task: syncdots does not advertise --no-prune; refusing before integration. "
                              "Use a matching verified syncdots implementation.")
-    parent = dispatch_parent(args.task_id)
+    publisher = dispatched_publisher(args.task_id)
     descriptor = publisher_lock(wait=LOCK_WAIT, phase="publish")
     try:
         require_task_worktree(args.task_id, path, branch)
         cmd_publish_locked(branch, path, no_prune=args.no_prune, descriptor=descriptor,
-                           parent=parent, allowed=args.allow_path)
+                           publisher=publisher, allowed=args.allow_path)
     finally:
         release_publisher_lock(descriptor)
     if NOTES != primary:  # a publication through the primary clone has already synced it

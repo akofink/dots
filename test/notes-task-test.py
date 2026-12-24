@@ -758,6 +758,36 @@ sys.exit(1 if held else 0)
         self.tool("publish", "child-1", "--allow-path", "shared.md", "--allow-path", "other.md")
         self.assertIn("shared.md", self.remote_files())
 
+    def test_publish_holds_a_child_that_opens_a_second_task_id(self):
+        self.dispatched("child-1", self.REPORT)
+        self.tool("publish", "child-1")
+        worktree = self.wt_root / "child-1-fix"
+        self.tool("open", "child-1-fix")
+        # Opening rewrote nothing about the child: only its own task records the parent.
+        (worktree / "shared.md").write_text("text\n")
+        self.git(worktree, "add", "--all")
+        self.git(worktree, "commit", "--quiet", "-m", "work")
+        self.env["AKAGENT_TASK_ID"] = "child-1"
+        self.assertIn("\n  shared.md\n", self.tool("publish", "child-1-fix", ok=False).stderr)
+        self.assertNotIn("shared.md", self.remote_files())
+
+    def test_publish_does_not_count_other_commits_on_either_main_as_the_tasks(self):
+        for task_id, clone, push in (("child-1", self.operator_notes, True), ("child-2", self.notes, False)):
+            report = self.REPORT.replace("child-1", task_id)
+            worktree = self.dispatched(task_id, report)
+            self.git(clone, "pull", "--quiet", "--rebase")
+            (clone / f"other-{task_id}.md").write_text("text\n")
+            self.git(clone, "add", "--all")
+            self.git(clone, "commit", "--quiet", "-m", "another task")
+            if push:  # origin/main is ahead of local main, and the branch is rebased onto it
+                self.git(clone, "push", "--quiet")
+                self.git(worktree, "fetch", "--quiet", "origin")
+                self.git(worktree, "rebase", "--quiet", "origin/main")
+            else:  # local main holds an unsynced commit, and the branch is rebased onto it
+                self.git(worktree, "rebase", "--quiet", "main")
+            self.tool("publish", task_id)
+            self.assertIn(report, self.remote_files())
+
     def test_publish_does_not_check_a_task_without_a_dispatch_directory(self):
         self.dispatched("child-1", "shared.md")
         self.tool("publish", "child-1")
