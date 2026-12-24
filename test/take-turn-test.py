@@ -211,6 +211,51 @@ class TakeTurnTest(unittest.TestCase):
                 self.assertIn("legacy", output)
                 self.assertNotIn("secret-value", output)
 
+    def old_record(self, path, pid):
+        """A made-up record as versions that kept the command line wrote it."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"pid": pid, "who": "legacy", "since": 1.5,
+                                    "what": "in /path: env GITHUB_TOKEN=secret-value " + "x" * 400}))
+        return path
+
+    def test_status_rewrites_old_records_of_gone_holders_without_arguments(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        root = self.tmp / ".cache" / "take-turn"
+        # The second pid is alive but holds no lock: the lock, not the pid, says who is gone.
+        records = [self.old_record(root / "default" / "holder.lock", dead.pid),
+                   self.old_record(root / "other" / "holder.lock", os.getpid()),
+                   self.old_record(root / "other" / "waiting-new-gone", dead.pid)]
+        self.assertEqual(self.status(), "nobody is holding or waiting\n")
+        for path in records:
+            with self.subTest(path=path.relative_to(root)):
+                record = json.loads(path.read_text())
+                self.assertEqual((record["who"], record["since"], record["what"]), ("legacy", 1.5, ""))
+                self.assertNotIn("secret-value", path.read_text())
+
+    def test_old_records_of_live_holders_are_untouched_until_they_end(self):
+        directory = self.tmp / ".cache" / "take-turn" / "default"
+        paths = [self.old_record(directory / name, os.getpid()) for name in ("holder.lock", "waiting-new-live")]
+        before = [path.read_bytes() for path in paths]
+        files = [path.open() for path in paths]
+        for file in files:
+            self.addCleanup(file.close)
+            fcntl.flock(file, fcntl.LOCK_EX)
+        self.assertIn("legacy", self.status())
+        self.assertEqual([path.read_bytes() for path in paths], before)
+        for file in files:
+            file.close()
+        self.status()
+        for path in paths:
+            self.assertNotIn("secret-value", path.read_text())
+
+    def test_queuing_leaves_no_arguments_of_a_gone_waiter(self):
+        directory = self.tmp / ".cache" / "take-turn" / "default"
+        holder = self.hold()
+        stale = self.old_record(directory / "waiting-new-gone", holder.pid)
+        self.wait_behind(holder)
+        self.assertTrue(not stale.exists() or "secret-value" not in stale.read_text())
+
     def test_status_never_shows_the_dead(self):
         self.assertEqual(self.status(), "nobody is holding or waiting\n")
         holder = self.hold(AKAGENT_TASK_ID="first-task")

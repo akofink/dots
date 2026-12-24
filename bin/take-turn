@@ -72,15 +72,48 @@ def locked(descriptor):
     return False
 
 
+def without_arguments(data):
+    """The replacement for a record of an older version, which kept the command line in `what`, else None."""
+    try:
+        record = json.loads(data)
+        if not record.get("what"):
+            return None
+    except (ValueError, AttributeError):
+        return None
+    kept = {key: record[key] for key in ("pid", "who", "since") if key in record}
+    return json.dumps({**kept, "what": ""}).encode()
+
+
+def scrub(path):
+    """Drop the arguments from an old record that nobody holds locked."""
+    try:
+        with open(path, "r+b", buffering=0) as file:
+            # Only an old record is worth locking: the lock briefly delays anyone who wants the turn.
+            if not without_arguments(file.read(65536)):
+                return
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Read again: a new holder may have written its record before we got the lock.
+            file.seek(0)
+            replacement = without_arguments(file.read(65536))
+            if replacement:
+                file.seek(0)
+                file.write(replacement)
+                file.truncate()
+    except OSError:
+        pass  # held by a live process, or gone, or not writable
+
+
 def live_record(path):
     """The record of the live process holding this file locked, else None. A process that has just
-    locked the file may not have replaced its predecessor's record, hence the pid check."""
+    locked the file may not have replaced its predecessor's record, hence the pid check.
+    A record found unlocked is scrubbed of arguments on the way."""
     try:
         descriptor = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
         return None
     try:
         if not locked(descriptor):
+            scrub(path)
             return None
         record = json.loads(os.pread(descriptor, 65536, 0))
         record["since"], record["who"]
