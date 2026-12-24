@@ -598,6 +598,9 @@ slow and more workers push tests past their time limit, and otherwise one per CP
 than the cores free at the start (CPUs less the one-minute load), and at least 2. CI takes the whole limit.
 `TEST_JOBS=<n>` overrides the count (`SHELLCHECK_JOBS=<n>` for the lint).
 
+When a change touches `bin/notes-task.py`, `make verify` also runs the tests in the notes checkout (`NOTES_REPO`)
+that call it, against this tree; without that checkout, CI included, it reports them as `NOT RUN`.
+
 Shell tests support the stock macOS Bash 3.2. Use `[[ condition ]] || assertion_failed 'reason'`
 (or an explicit `if` with a failure branch), including for arithmetic assertions. Bash 3.2 can
 continue after a failed bare `[[ ... ]]` or `(( ... ))` despite `set -e`. Source `test/assert.sh`

@@ -8,7 +8,12 @@ default:
 # `verify` is what the pre-commit hook and the GitHub `check` workflow both run; add new
 # gates to it (or to what it depends on), never to only one of the two.
 .PHONY: verify
-verify: check test
+verify: check test notes-consumers
+
+# The private notes tests that call the installed notes-task; only when bin/notes-task.py changed.
+.PHONY: notes-consumers
+notes-consumers:
+	bash bin/check-notes-consumers.sh
 
 .PHONY: check
 check:

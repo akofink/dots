@@ -14,6 +14,12 @@ fi
 snapshot=$(mktemp -d "$parent/dots-verify.XXXXXXXX")
 trap 'rm -rf "$snapshot"' EXIT
 git checkout-index --all --prefix="$snapshot/"
+# Decided here: the snapshot has no Git. Against where this branch left origin/main, so a commit that
+# only follows a notes-task.py change on the branch still counts.
+export DOTS_NOTES_TASK_CHANGED=1
+if base=$(git merge-base HEAD origin/main 2>/dev/null) && git diff --cached --quiet "$base" -- bin/notes-task.py; then
+  DOTS_NOTES_TASK_CHANGED=0
+fi
 # Hook-scoped Git variables must not reach the tests, which create their own repositories.
 # shellcheck disable=SC2046 # variable names contain no spaces
 unset $(git rev-parse --local-env-vars)

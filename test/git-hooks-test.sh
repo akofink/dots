@@ -35,7 +35,7 @@ grep -qx 'x= echo hi' a.sh || fail 'the hook changed an unstaged edit'
 
 # One command everywhere: no pre-push check, and each caller runs the same target.
 [[ ! -e "$repo_root/.githooks/pre-push" ]] || fail 'the repository gained a pre-push hook'
-grep -qx 'verify: check test' "$repo_root/Makefile"
+grep -qx 'verify: check test notes-consumers' "$repo_root/Makefile"
 grep -q 'run: make verify' "$repo_root/.github/workflows/check.yml"
 grep -q 'entry: ./bin/verify-staged.sh' "$repo_root/.pre-commit-config.yaml"
 grep -q 'make -C "$snapshot" --no-print-directory verify' "$repo_root/bin/verify-staged.sh"
