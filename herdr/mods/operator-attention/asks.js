@@ -181,6 +181,8 @@ export function parseJson(result, field, fallback) {
   }
 }
 
+/** A step only the person can take. It is sent as a poll offering exactly done, later and skip. */
+export const isAction = (ask) => ask.choices?.map((c) => c.key).sort().join() === "done,later,skip";
 /** A notice: nothing to decide, only to read. */
 export const isNotice = (ask) => ask.type === "ack" && !ask.malformed;
 export const cardPath = (ask) => (/\.(md|markdown)$/i.test(ask.artifact) && ask.artifact.startsWith("/") ? ask.artifact : null);

@@ -11,7 +11,7 @@ import {
   layout, layoutOptions, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
 } from "herdr";
 import {
-  listCommand, threadsCommand, statusCommand, stalledCommand, listenersCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand,
+  listCommand, threadsCommand, statusCommand, stalledCommand, listenersCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey,
 } from "./asks.js";
@@ -498,6 +498,7 @@ export default class OperatorAttention extends View {
     const age = ask.createdAt === null ? "" : ageText(Date.now() - ask.createdAt);
     const who = [ask.fromName, ask.machine ?? "this computer", age].filter(Boolean).join(" · ");
     return v_flex().mx(8).my(4).p(8).gap(5).rounded(7).border(1).border_color(ask.blocking ? t.blocked : t.border).text_size(12)
+      .when(isAction(ask), (el) => el.child(div().text_size(11).font_semibold().text_color(t.accent).child("Action for you")))
       .child(div().font_semibold().text_size(13).text_color(t.foreground).child(ask.title))
       .child(div().text_color(t.dim).child(who + (ask.blocking ? " · blocking" : "") + (ask.changed ? ` · changed: ${ask.changed}` : "")))
       .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))

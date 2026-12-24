@@ -188,6 +188,62 @@ assert.equal(counted(false).lesser, 1);
 JS
 node "$tmp/run/test.js"
 
+# The row as main.js draws it, with stand-ins for the app's modules: no app or core is started.
+cp "$repo/herdr/mods/operator-attention/main.js" "$tmp/run/"
+for module in gpui-kit gpui-base herdr; do
+  mkdir -p "$tmp/run/node_modules/$module"
+  printf '{"type":"module","exports":"./index.js"}\n' > "$tmp/run/node_modules/$module/package.json"
+done
+cat > "$tmp/run/node_modules/gpui-kit/el.js" <<'JS'
+// An element that keeps its children and accepts every other builder call.
+export const el = () => {
+  const node = { kids: [] };
+  const self = new Proxy(node, { get: (target, name) => name in target ? target[name]
+    : name === "child" ? (kid) => (target.kids.push(kid), self)
+    : name === "children" ? (kids) => (target.kids.push(...kids), self)
+    : name === "when" ? (on, build) => (on && build(self), self)
+    : () => self });
+  return self;
+};
+JS
+cat > "$tmp/run/node_modules/gpui-kit/index.js" <<'JS'
+import { el } from "./el.js";
+export class View {}
+export const div = el, svg = el;
+JS
+cat > "$tmp/run/node_modules/gpui-base/index.js" <<'JS'
+import { el } from "../gpui-kit/el.js";
+export const v_flex = el, h_flex = el, TextView = { markdown: el }, Textarea = { new: el }, TextareaState = {};
+JS
+cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
+const none = () => ({});
+export const props = none, theme = none, checking = () => true;
+export const agents = none, terminals = none, machines = none, exec = none, hc = none, readTextFile = none,
+  watchFolder = none, run = none, shared = none, setShared = none, layout = none, layoutOptions = none,
+  window = none, notify = none, playSound = none, setBadge = none, openOverlay = none, closeOverlay = none;
+JS
+cat > "$tmp/run/row.js" <<'JS'
+import assert from "node:assert/strict";
+import * as a from "./asks.js";
+import Mod from "./main.js";
+
+const view = new Mod();
+view.init();
+const text = (node) => typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(text);
+const row = (keys, type = "poll") => {
+  const ask = { id: "q", type, kind: "decision", title: "Title", choices: keys?.map((key) => ({ key, label: key })) };
+  const stdout = JSON.stringify({ asks: [ask] });
+  return text(view.askRow({ ...a.parseList({ code: 0, stdout }, 0).asks[0], machine: null }, {}));
+};
+const label = "Action for you";
+assert.deepEqual(row(["done", "later", "skip"]).slice(0, 2), [label, "Title"]);
+assert.ok(row(["skip", "done", "later"]).includes(label), "option order does not matter");
+for (const keys of [["done", "skip"], ["done", "later", "skip", "other"], ["y", "n"], null]) {
+  assert.ok(!row(keys).includes(label), `${keys} is a decision`);
+}
+JS
+node "$tmp/run/row.js"
+
 # The mod is complete: every relative import is a file the installer copies.
 app=$tmp/app
 mkdir -p "$app/layouts"

@@ -143,7 +143,8 @@ notices, unread thread messages and stalled tasks.
 
 Every ask type is answered in its row: confirm and poll (pick, then Send), multi (tick within the
 ask's limits), text and provide ("Write answer", type, Send) and a malformed ask (text). The row
-marks a recommendation and shows the default and expiry. "Add note" on a choice ask opens an optional
+marks a recommendation and shows the default and expiry. An ask whose options are exactly `done`,
+`later` and `skip` is a step only you can take, and its row is labelled "Action for you". "Add note" on a choice ask opens an optional
 note that goes with your answer (`--note`, at most 1024 bytes); it never sends by itself, and one
 typed for an earlier revision is held until you edit, keep or clear it. A blocking approval with a card needs the
 card opened first, and an ask revised since it was drawn is refused. An akagent whose
