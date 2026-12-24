@@ -185,6 +185,9 @@ the Needs you panel's Open" puts it on the first card's "Open". Tab and Shift+Ta
 buttons, Enter or Space opens the large view, and closing it returns to the same button. Esc on a
 button hands the keyboard back to the pane. Nothing else in the panel is a tab stop.
 
+Esc in a note or answer box leaves the box and keeps the text. In the panel the keyboard goes back to
+the pane; in the large view it stays with the view, and the next Esc closes it.
+
 An agent that asks in chat and also sends an ask shows once, as the ask, with "Go to agent". The
 terminal comes from the agent's `dispatch.launch` label or from `akagent operator listeners`.
 

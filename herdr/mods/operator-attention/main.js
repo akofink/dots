@@ -406,8 +406,26 @@ export default class OperatorAttention extends View {
     else if (at?.terminal) run("pane.focus", { terminal: at.terminal });
   }
 
-  /** Tab, Shift+Tab and Esc while an Open has the keyboard. Enter and Space are its click. */
-  openKeys(event, cx) {
+  /**
+   * Takes the keyboard out of the text box that has it, keeping the text; the app then gives it to the
+   * pane, or to the large view when that is open. False when no box has it.
+   */
+  leaveBox() {
+    const box = [...Object.values(this.notes), ...Object.values(this.drafts)].find((b) => b.focused);
+    box?.input.blur();
+    return Boolean(box);
+  }
+
+  /**
+   * Esc in a text box, which passes it on, and Tab, Shift+Tab and Esc while an Open has the keyboard.
+   * Enter and Space are its click.
+   */
+  panelKeys(event, cx) {
+    if (event.key === "escape" && this.leaveBox()) {
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
     const at = this.order.findIndex((row) => this.opens[row.key]?.is_focused());
     if (at < 0) return;
     if (event.key === "tab") {
@@ -882,7 +900,12 @@ export default class OperatorAttention extends View {
     if (ask) this.last = ask;
     const shown = ask ?? this.last;
     const close = () => closeOverlay(this.overlay);
+    // The app binds Esc to this action for the whole dialog, text boxes included.
     const page = v_flex().size_full().bg(t.surface)
+      .on_action("overlay.close", (_e, cx) => {
+        if (this.leaveBox()) cx.notify();
+        else close();
+      })
       .child(h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().flex_1().min_w(0).font_semibold().text_size(14).text_color(t.foreground).child(this.words("card-title", shown?.title ?? "Ask")))
         .child(div().flex_none().text_color(t.dim).child("click outside or Esc to close"))
@@ -1014,7 +1037,7 @@ export default class OperatorAttention extends View {
       body.child(div().p(12).text_size(12).text_color(t.dim).child(waiting ? "Checking…" : v.problems.length ? "Nothing else is waiting." : "Nothing needs you."));
     }
     return v_flex().size_full().bg(t.surface)
-      .on_key_down((e, cx) => this.openKeys(e, cx))
+      .on_key_down((e, cx) => this.panelKeys(e, cx))
       .child(h_flex().flex_none().h(34).px(10).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child("Needs you"))
         .child(this.button("hide-panel", "✕", () => run("layout.hide", { id: PANEL }), { tooltip: "Hide the panel" })))

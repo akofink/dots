@@ -326,7 +326,7 @@ export const el = () => {
     : name === "tooltip" ? (text) => (target.hint = text, self)
     : name === "border_dashed" ? () => (target.dashed = true, self)
     : name === "on_selection_change" ? (handler) => (target.select = handler, self)
-    : name === "on_action" ? (_action, handler) => (target.action = handler, self)
+    : name === "on_action" ? (action, handler) => (target[action === "overlay.close" ? "esc" : "action"] = handler, self)
     : name === "selectable" ? (on) => (target.selects = on, self)
     : name === "on_mouse_move" ? (handler) => (target.move = handler, self)
     : name === "on_key_down" ? (handler) => (target.key = handler, self)
@@ -349,7 +349,7 @@ export const TextareaState = { new: () => {
   let value = "";
   const on = {};
   return { value: () => value, set_value: (next) => { value = next; on.change?.({}, { notify: () => {} }); },
-    on: (event, handler) => { on[event] = handler; }, focus: () => on.focus?.(), release: () => { value = undefined; } };
+    on: (event, handler) => { on[event] = handler; }, focus: () => on.focus?.(), blur: () => on.blur?.(), release: () => { value = undefined; } };
 } };
 // Shown as the app renders escaped Markdown: the words, without the escapes.
 export const TextView = { markdown: (_id, body) => { const node = el(); node.markdown = body; node.child(body.replace(/\\([^\n])/g, "$1").replace(/\\\n/g, "\n")); return node; } };
@@ -897,6 +897,31 @@ store.ui.busy = null;
   tick(keyed);
   assert.deepEqual(ran, [["pane.focus", { pane: "p1" }]]);
   keys = null;
+
+  // Esc in a note box leaves it, in the panel and in the large view, and keeps what was typed. The
+  // large view takes Esc as the app's close action, so only the next one closes it.
+  publishAsks(raw);
+  keyed.syncBoxes(cx);
+  const note = keyed.notes["/q"];
+  note.input.set_value("typed");
+  note.input.focus();
+  ran.length = 0;
+  let stopped = 0;
+  const esc = () => key({ key: "escape", modifiers: {} }, { notify: () => {}, stop_propagation: () => { stopped++; } });
+  esc();
+  assert.deepEqual([note.focused, note.input.value(), stopped, ran], [false, "typed", 1, []]);
+  esc();
+  assert.equal(stopped, 1, "no box and no Open: Esc is left alone");
+  const shut = [];
+  host.closeOverlay = (id) => shut.push(id);
+  const reading = start({ part: "card", slot: "/q", overlay: "o2" });
+  reading.notes["/q"].input.focus();
+  const [page] = nodes(reading.render(cx), (n) => "esc" in n);
+  page.esc({}, cx);
+  assert.deepEqual([reading.notes["/q"].focused, reading.notes["/q"].input.value(), shut], [false, "typed", []]);
+  page.esc({}, cx);
+  assert.deepEqual(shut, ["o2"]);
+  delete host.closeOverlay;
 
   // "Go to agent" from the large view keeps the keyboard with the agent.
   host.terminals = () => [{ address: "t9", state: "live", labels: { "dispatch.launch": "abc" } }];
