@@ -11,7 +11,7 @@ import {
   layout, layoutOptions, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
 } from "herdr";
 import {
-  listCommand, threadsCommand, statusCommand, stalledCommand, listenersCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
+  pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey,
 } from "./asks.js";
@@ -24,6 +24,12 @@ const REMOTE_MS = 20_000;
 // The folder watch never fires for a WSL folder watched from the Windows app, so this is all it has.
 const LOCAL_MS = 10_000;
 const STALLED_MS = 300_000;
+// A failed read is tried again after LOCAL_MS, then after twice as long each time, up to this. No
+// longer: this panel is how the operator sees questions.
+const MAX_WAIT_MS = 120_000;
+// A timer tick can land just before a wait ends; without this it would cost a whole further tick.
+const EARLY_MS = 1000;
+// A reload or a closed copy cancels a poll midway. Longer than `call`'s timeout, so never a live try.
 const BUSY_MS = 60_000;
 
 // One data set for every copy of this mod. Only a revision number goes to shared state.
@@ -31,7 +37,8 @@ const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: 
 
 function source(machine) {
   const key = machine ?? "";
-  const fresh = { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [], polled: false, busy: 0, again: false };
+  const fresh = { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [],
+    polled: false, busy: 0, again: false, delay: 0, retryAt: 0, good: 0, since: 0, stalledRead: 0 };
   const kept = store.sources.get(key);
   if (!kept) store.sources.set(key, fresh);
   // The store outlives a reload, so a source made by an older version may lack newer fields.
@@ -51,47 +58,63 @@ async function call([command, args], on) {
   }
 }
 
-/** Reads one machine's asks. A poll asked for during a poll runs once more after it. */
-async function poll(machine) {
+/** The next try waits longer, and nothing runs it again at once. */
+function backOff(s) {
+  s.delay = Math.min(s.delay * 2 || LOCAL_MS, MAX_WAIT_MS);
+  s.retryAt = Date.now() + s.delay;
+  s.again = false;
+}
+
+/**
+ * Reads one machine's asks, one try at a time. `changed` says something changed, so a try already
+ * running is followed by another; a timer tick is just dropped. `force` skips the wait after a failure.
+ */
+async function poll(machine, { changed = false, force = false } = {}) {
   const s = source(machine);
-  // A reload or a closed copy cancels a poll midway, so a lock that old is stale.
   if (Date.now() - s.busy < BUSY_MS) {
-    s.again = true;
+    if (changed) s.again = true;
     return;
   }
-  s.busy = Date.now();
+  if (!force && Date.now() < s.retryAt - EARLY_MS) return;
+  let turn = 0;
   try {
     do {
       s.again = false;
-      const list = parseList(await call(listCommand(), machine), Date.now());
-      const unread = list.disabled || list.error ? 0 : parseJson(await call(threadsCommand(), machine), "unread", 0);
+      turn = s.busy = Date.now();
+      s.since ||= turn;
+      const wantStalled = turn - s.stalledRead >= STALLED_MS - EARLY_MS;
+      const got = pollResults(await call(pollCommand(wantStalled), machine), wantStalled);
+      // Taken for cancelled and replaced: the newer try reports.
+      if (s.busy !== turn) return;
+      const list = parseList(got.list, Date.now());
+      const unread = list.disabled || list.error ? 0 : parseJson(got.threads, "unread", 0);
       // Which terminal each asker sits in; an older akagent answers nothing and costs no row.
-      const listeners = list.asks.length ? parseJson(await call(listenersCommand(), machine), "rows", [])
+      const listeners = list.asks.length ? parseJson(got.listeners, "rows", [])
         .map((r) => ({ address: r.address, where: r.where })) : [];
-      const state = () => JSON.stringify([s.asks, s.disabled, s.error, s.unread, s.polled,
+      const state = () => JSON.stringify([s.asks, s.disabled, s.error, s.unread, s.polled, s.stalled,
         s.listeners.filter((r) => s.asks.some((a) => a.from === r.address)).map((r) => [r.address, /^hc \S+/.exec(r.where)?.[0]])]);
       const before = state();
+      const wasLate = s.good > 0 && Date.now() - s.good > STALE_MS;
       // An unreachable machine keeps no asks: it is shown as unreachable, never as zero or stale.
       Object.assign(s, { asks: list.asks, disabled: list.disabled, error: list.error, unread, listeners, polled: true });
+      if (list.error) {
+        Object.assign(s, { stalled: [], stalledRead: 0 });
+        backOff(s);
+      } else {
+        Object.assign(s, { delay: 0, retryAt: 0, good: Date.now() });
+        if (wantStalled) Object.assign(s, { stalled: parseJson(got.stalled, "stalled", []), stalledRead: turn });
+      }
       // `createdAt` worked back from a coarse age moves on every poll; that is not news.
       const stable = (json) => json.replace(/"createdAt":\d+/g, "");
-      if (stable(before) !== stable(state())) publish();
+      if (stable(before) !== stable(state()) || (wasLate && !list.error)) publish();
     } while (s.again);
   } catch (error) {
     // Shown as a problem: a refresh that fails silently leaves rows that no longer exist.
     Object.assign(s, { asks: [], unread: 0, listeners: [], error: `Could not refresh: ${error?.message ?? error}`, polled: true });
+    backOff(s);
     publish();
   } finally {
-    s.busy = 0;
-  }
-}
-
-async function pollStalled(machine) {
-  const s = source(machine);
-  const next = parseJson(await call(stalledCommand(), machine), "stalled", []);
-  if (JSON.stringify(next) !== JSON.stringify(s.stalled)) {
-    s.stalled = next;
-    publish();
+    if (s.busy === turn) s.busy = 0;
   }
 }
 
@@ -104,7 +127,8 @@ function liveMachines() {
     else if (m.layout === "unavailable") {
       const s = source(m.name);
       if (s.error !== "Unreachable") {
-        Object.assign(s, { asks: [], unread: 0, stalled: [], error: "Unreachable", polled: true });
+        // Read at once when it is back.
+        Object.assign(s, { asks: [], unread: 0, stalled: [], error: "Unreachable", polled: true, delay: 0, retryAt: 0, stalledRead: 0 });
         publish();
       }
     }
@@ -157,23 +181,21 @@ export default class OperatorAttention extends View {
     // "pill" is what an older layout calls the chip.
     if (this.part !== "chip" && this.part !== "pill") return;
 
-    const each = (work) => (cx) => cx.spawn(async () => {
-      await Promise.all(liveMachines().map(work));
+    const read = async (names) => {
+      await Promise.all(names.map((name) => poll(name)));
       this.alert();
-    });
-    each(poll)(cx);
-    each(pollStalled)(cx);
-    cx.timer.every(LOCAL_MS, (cx) => cx.spawn(async () => {
-      await poll(null);
-      this.alert();
-    }));
-    cx.timer.every(REMOTE_MS, (cx) => cx.spawn(async () => {
-      await Promise.all(liveMachines().filter(Boolean).map(poll));
-      this.alert();
-    }));
-    cx.timer.every(STALLED_MS, each(pollStalled));
+    };
+    const local = () => [null];
+    const remote = () => liveMachines().filter(Boolean);
+    cx.spawn(async () => read(remote()));
+    cx.timer.every(LOCAL_MS, (cx) => cx.spawn(async () => read(local())));
+    cx.timer.every(REMOTE_MS, (cx) => cx.spawn(async () => read(remote())));
     cx.timer.every(CLOSE_CHECK_MS, () => this.closeWhenDone());
-    cx.spawn(async (cx) => this.watch(cx));
+    // The watch starts after the first read, so this computer never has two starts at once.
+    cx.spawn(async (cx) => {
+      await read(local());
+      await this.watch(cx);
+    });
   }
 
   /** The chip decides, since it always runs and sees every row go. */
@@ -241,7 +263,7 @@ export default class OperatorAttention extends View {
         return;
       }
       await cx.sleep(1000);
-      await poll(null);
+      await poll(null, { changed: true });
       this.alert();
     }
   }
@@ -372,7 +394,8 @@ export default class OperatorAttention extends View {
       try {
         const done = await call(command, ask.machine);
         if (done.code !== 0) this.failures[slot] = errorText(done);
-        await poll(ask.machine);
+        // An answer that went through shows that a start works, so do not wait to re-read.
+        await poll(ask.machine, { changed: true, force: done.code === 0 });
         delete this.picks[key];
         // A refused answer keeps its text for another try.
         if (done.code === 0) {
@@ -583,7 +606,7 @@ export default class OperatorAttention extends View {
     const body = v_flex().pb(12);
     body.children(v.problems.map((p) =>
       div().mx(8).mt(8).p(8).rounded(7).border(1).border_color(t.border).text_size(12).text_color(p.off ? t.muted : t.blocked)
-        .child(`${p.machine ?? "This computer"}: ${p.off ? p.text : `not reachable: ${p.text}`}`)));
+        .child(`${p.machine ?? "This computer"}: ${p.off || p.stale ? p.text : `not reachable: ${p.text}`}`)));
     if (decisions) {
       body.child(this.heading("Decisions", decisions));
       body.children(v.decisions.map((a) => this.askRow(a, cx)));

@@ -5,11 +5,28 @@
 const AKAGENT = ["env", "-u", "AKAGENT_TASK_ID", "-u", "AKAGENT_EXECUTION_ID", "-u", "AGENT_INBOX_MODE", "akagent"];
 
 export const askCommand = (...args) => [AKAGENT[0], [...AKAGENT.slice(1), ...args]];
-export const listCommand = () => askCommand("operator", "list", "--format", "json");
-export const threadsCommand = () => askCommand("operator", "threads", "--format", "json");
 export const statusCommand = () => askCommand("operator", "status", "--format", "json");
-export const listenersCommand = () => askCommand("operator", "listeners", "--format", "json");
-export const stalledCommand = () => askCommand("task", "stalled", "--format", "json");
+
+const QUERIES = { list: "operator list", threads: "operator threads", listeners: "operator listeners", stalled: "task stalled" };
+/** Ends each query's output, and again its exit code. JSON never holds it unescaped. */
+const SEPARATOR = "\x1e";
+const queryNames = (stalled) => Object.keys(QUERIES).filter((name) => stalled || name !== "stalled");
+
+/** One program start for a whole reading, since each start on WSL launches `wsl.exe`. */
+export function pollCommand(stalled) {
+  const script = queryNames(stalled).map((name) => `akagent ${QUERIES[name]} --format json; printf '\\036%d\\036' $?`).join("; ");
+  return [AKAGENT[0], [...AKAGENT.slice(1, -1), "sh", "-c", script]];
+}
+
+/** `pollCommand`'s answer → one result per query. A start that failed or was cut fails them all. */
+export function pollResults(result, stalled) {
+  const names = queryNames(stalled);
+  const parts = String(result.stdout ?? "").split(SEPARATOR);
+  const whole = result.code === 0 && parts.length === names.length * 2 + 1;
+  const failed = result.code !== 0 ? result : { code: -1, stdout: "", stderr: result.stderr || "akagent's answer was incomplete" };
+  return Object.fromEntries(names.map((name, i) =>
+    [name, whole ? { code: Number(parts[i * 2 + 1]), stdout: parts[i * 2], stderr: result.stderr ?? "" } : failed]));
+}
 export const inboxArgv = () => [AKAGENT[0], ...AKAGENT.slice(1), "operator"];
 /** `task inspect` behind a pager, so the terminal stays until the person quits it. Read-only. */
 export const inspectArgv = (id) => ["sh", "-c", '"$@" 2>&1 | LESS= less', "sh", ...AKAGENT, "task", "inspect", id];
@@ -243,11 +260,15 @@ export function stalledText(row, now) {
   ].filter(Boolean);
 }
 
+/** A reading older than this is reported. */
+export const STALE_MS = 120_000;
+
 /**
  * Everything waiting, ranked.
- * sources: [{ machine, asks, disabled, error, unread, stalled }]; agents and terminals as Herdr reports them.
+ * sources: [{ machine, asks, disabled, error, unread, stalled, good, since }]; agents and terminals as
+ * Herdr reports them. `good` is when a source was last read, `since` when reading it was first tried.
  */
-export function buildView(sources, agents, terminals) {
+export function buildView(sources, agents, terminals, now = Date.now()) {
   const decisions = [];
   const notes = [];
   const stalled = [];
@@ -255,7 +276,12 @@ export function buildView(sources, agents, terminals) {
   let unread = 0;
   for (const source of sources) {
     const machine = source.machine ?? null;
-    if (source.error) problems.push({ machine, text: source.error });
+    // Said aloud, so that waiting between retries cannot hide a question.
+    const from = source.good || source.since;
+    const late = from && !source.disabled && now - from > STALE_MS
+      ? `${source.good ? `last good reading ${ageText(now - from)} ago` : `no good reading for ${ageText(now - from)}`}` : "";
+    if (source.error) problems.push({ machine, text: [source.error, late].filter(Boolean).join(" · ") });
+    else if (late) problems.push({ machine, text: `${late}: a question may be waiting`, stale: true });
     if (source.disabled) problems.push({ machine, text: "The operator inbox is off", off: true });
     unread += source.unread ?? 0;
     for (const ask of source.asks ?? []) {

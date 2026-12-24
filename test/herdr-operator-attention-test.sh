@@ -188,6 +188,43 @@ assert.equal(counted(false).lesser, 1);
 JS
 node "$tmp/run/test.js"
 
+# The one start that reads everything, run by a real shell against a stand-in akagent.
+cat > "$tmp/fake/akagent" <<'FAKE'
+#!/usr/bin/env bash
+[[ -z "${AKAGENT_TASK_ID-}" ]] || exit 9
+[[ "$2" == threads ]] && { echo 'no threads' >&2; exit 2; }
+printf '{"query":"%s %s","text":"a\\u001eb"}\n' "$1" "$2"
+FAKE
+chmod +x "$tmp/fake/akagent"
+cat > "$tmp/run/command.js" <<'JS'
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as a from "./asks.js";
+
+for (const stalled of [false, true]) {
+  const [command, args] = a.pollCommand(stalled);
+  const done = spawnSync(command, args, { encoding: "utf8", env: { ...process.env, AKAGENT_TASK_ID: "t" } });
+  const got = a.pollResults({ code: done.status, stdout: done.stdout, stderr: done.stderr }, stalled);
+  assert.deepEqual(Object.keys(got), ["list", "threads", "listeners", ...(stalled ? ["stalled"] : [])]);
+  assert.equal(a.parseJson(got.list, "query"), "operator list");
+  assert.equal(got.threads.code, 2);
+  assert.equal(a.parseJson(got.listeners, "query"), "operator listeners");
+  if (stalled) assert.equal(a.parseJson(got.stalled, "query"), "task stalled");
+}
+// Cut, or not started at all: every query failed, in the start's own words.
+const cut = a.pollResults({ code: -1, stdout: "{}", stderr: "timed out" }, false);
+assert.deepEqual(Object.values(cut).map((r) => r.stderr), ["timed out", "timed out", "timed out"]);
+assert.equal(a.pollResults({ code: 0, stdout: "{}\u001e0\u001e", stderr: "" }, false).list.code, -1);
+
+// An old reading is reported even with no error, and an error says how old the reading is.
+const old = (extra) => a.buildView([{ machine: null, asks: [], good: 1000, since: 1, ...extra }], [], [], 1000 + 180_000).problems;
+assert.deepEqual(old({}), [{ machine: null, text: "last good reading 3m ago: a question may be waiting", stale: true }]);
+assert.equal(old({ error: "boom" })[0].text, "boom · last good reading 3m ago");
+assert.match(old({ good: 0 })[0].text, /^no good reading for 3m/);
+assert.deepEqual(old({ good: 1000 + 170_000 }), []);
+JS
+PATH="$tmp/fake:$PATH" node "$tmp/run/command.js"
+
 # The row as main.js draws it, with stand-ins for the app's modules: no app or core is started.
 cp "$repo/herdr/mods/operator-attention/main.js" "$tmp/run/"
 for module in gpui-kit gpui-base herdr; do
@@ -217,8 +254,9 @@ export const v_flex = el, h_flex = el, TextView = { markdown: el }, Textarea = {
 JS
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
 const none = () => ({});
-export const props = none, theme = none, checking = () => true;
-export const agents = none, terminals = none, machines = none, exec = none, hc = none, readTextFile = none,
+export const props = () => globalThis.host?.props, theme = none, checking = () => !globalThis.host;
+export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
+export const agents = () => [], terminals = () => [], hc = none, readTextFile = none,
   watchFolder = none, run = none, shared = none, setShared = none, layout = none, layoutOptions = none,
   window = none, notify = none, playSound = none, setBadge = none, openOverlay = none, closeOverlay = none;
 JS
@@ -243,6 +281,94 @@ for (const keys of [["done", "skip"], ["done", "later", "skip", "other"], ["y", 
 }
 JS
 node "$tmp/run/row.js"
+
+# Polling against a stand-in host and clock: one try at a time, waiting longer after each failure.
+cat > "$tmp/run/poll.js" <<'JS'
+import assert from "node:assert/strict";
+import * as a from "./asks.js";
+import Mod from "./main.js";
+
+let now = 1_000_000;
+Date.now = () => now;
+globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+const calls = [];
+const timers = [];
+globalThis.host = {
+  props: { part: "chip" },
+  exec: (command, args) => {
+    const script = args.at(-1);
+    if (!script.includes("akagent operator list")) return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+    return new Promise((resolve) => calls.push({ at: now, stalled: script.includes("task stalled"), resolve }));
+  },
+};
+const cx = { spawn: (work) => work(cx), timer: { every: (ms, work) => timers.push({ ms, work }) } };
+const settle = () => new Promise((done) => setImmediate(done));
+new Mod().init({}, cx);
+const local = timers.find((t) => t.ms === 10_000);
+assert.equal(timers.filter((t) => t.ms === 300_000).length, 0, "stalled rows ride on the one start");
+
+const source = () => globalThis[Symbol.for("dots.operator-attention")].sources.get("");
+const tick = async (ms = 10_000) => { now += ms; local.work(cx); await settle(); };
+const answer = async (result) => { calls.at(-1).resolve(result); await settle(); };
+const good = (stalled) => ({ code: 0, stderr: "", stdout: ['{"asks":[]}', '{"unread":0}', '{"rows":[]}',
+  ...(stalled ? ['{"stalled":[{"task_id":"s"}]}'] : [])].map((out) => `${out}\u001e0\u001e`).join("") });
+const bad = { code: -1, stdout: "", stderr: "timed out" };
+const problems = () => a.buildView([source()], [], [], now).problems.map((p) => p.text);
+
+// A start that hangs: ticks and change notices add none, and its end does not rerun it at once.
+await settle();
+assert.equal(calls.length, 1);
+assert.ok(calls[0].stalled);
+await tick();
+await tick();
+assert.equal(calls.length, 1, "one try in flight");
+source().again = true;
+await answer(bad);
+assert.equal(calls.length, 1, "no immediate rerun after a failure");
+assert.deepEqual(problems(), ["timed out"]);
+
+// Failed starts: 10 s, then double, up to 2 min.
+const gaps = [];
+for (let failures = 1; failures <= 6; failures++) {
+  const from = now;
+  const before = calls.length;
+  while (calls.length === before) await tick();
+  gaps.push(now - from);
+  await answer(bad);
+}
+assert.deepEqual(gaps, [10_000, 20_000, 40_000, 80_000, 120_000, 120_000]);
+assert.match(problems()[0], /^timed out · no good reading for \d+m$/);
+
+// Recovery resets the wait, reads the stalled rows that were missed, and clears the problem.
+await tick(120_000);
+assert.ok(calls.at(-1).stalled);
+await answer(good(true));
+assert.deepEqual([source().delay, source().error, source().stalled.length, problems().length], [0, null, 1, 0]);
+let before = calls.length;
+await tick();
+assert.equal(calls.length, before + 1);
+assert.ok(!calls.at(-1).stalled, "stalled rows are read every five minutes");
+await answer(good(false));
+assert.equal(source().stalled.length, 1);
+await tick();
+await answer(bad);
+assert.equal(source().delay, 10_000, "the wait starts over");
+
+// A try cancelled midway never answers: another may start after a minute, and only it reports.
+await tick();
+before = calls.length;
+const lost = calls.at(-1);
+await tick(50_000);
+assert.equal(calls.length, before);
+await tick();
+assert.equal(calls.length, before + 1);
+lost.resolve(bad);
+await settle();
+assert.ok(source().busy > 0, "the replaced try leaves the lock alone");
+await answer(good(true));
+assert.deepEqual([source().busy, source().error], [0, null]);
+JS
+node "$tmp/run/poll.js"
 
 # The mod is complete: every relative import is a file the installer copies.
 app=$tmp/app

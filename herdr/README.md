@@ -179,6 +179,11 @@ WSL folder), reads the card files asks name, and starts
 other messages into threads, as `akagent operator` does. It keeps no store of its own and never
 answers without a click.
 
+Each reading is one program start that runs those queries together (the stalled one every five
+minutes), with one try at a time per machine. A failed or cut start is tried again after 10 seconds,
+then after twice as long each time up to 2 minutes; a success resets it. Once the last good reading
+is over 2 minutes old, the panel says so and the bell shows `?`.
+
 Turn it off: `herdr/install-mod.sh operator-attention remove` takes its nodes out of every layout,
 then deletes the mod; set `DOTS_HERDR_ATTENTION=0` so setup does not bring it back. To stop
 all operator asks instead, create `operator.disabled` in the akagent state folder; the panel then
