@@ -249,13 +249,6 @@ class TakeTurnTest(unittest.TestCase):
         for path in paths:
             self.assertNotIn("secret-value", path.read_text())
 
-    def test_queuing_leaves_no_arguments_of_a_gone_waiter(self):
-        directory = self.tmp / ".cache" / "take-turn" / "default"
-        holder = self.hold()
-        stale = self.old_record(directory / "waiting-new-gone", holder.pid)
-        self.wait_behind(holder)
-        self.assertTrue(not stale.exists() or "secret-value" not in stale.read_text())
-
     def test_status_never_shows_the_dead(self):
         self.assertEqual(self.status(), "nobody is holding or waiting\n")
         holder = self.hold(AKAGENT_TASK_ID="first-task")

@@ -96,9 +96,10 @@ def scrub(path):
             file.seek(0)
             replacement = without_arguments(file.read(65536))
             if replacement:
+                # Empty it first: a scrub cut short must not leave the tail of the command line.
+                file.truncate(0)
                 file.seek(0)
                 file.write(replacement)
-                file.truncate()
     except OSError:
         pass  # held by a live process, or gone, or not writable
 
