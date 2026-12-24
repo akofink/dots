@@ -36,11 +36,10 @@ class AutosyncTest(unittest.TestCase):
         (self.notes / ".git").mkdir(parents=True)
         (self.dots / "bin").mkdir()
         (self.dots / "setup").mkdir()
-        self.state = self.home / "state/dots-sync"
+        self.state = self.home / ".local/state/dots-sync"
         self.done = self.home / "done.json"
         self.env = {
             "HOME": str(self.home), "PATH": str(self.bin),
-            "XDG_STATE_HOME": str(self.home / "state"),
             "TMPDIR": str(self.home), "TEST_HOME": str(self.home),
         }
         # Only these real utilities are available. In particular no real git,
@@ -180,13 +179,25 @@ printf 'fake link setup only\\n' > "$TEST_HOME/setup-ran"
         self.run_auto(age=21700)
         self.assert_sync_and_setup()
 
+    def test_shell_with_a_redirected_state_folder_starts_no_sync(self):
+        """A probe or test shell with a throwaway state folder has no stamp there, no locks and no task records."""
+        self.env["XDG_STATE_HOME"] = str(self.home / "probe-state")
+        self.run_auto(should_run=False)
+        self.assertFalse((self.home / "probe-state").exists())
+        self.assertFalse(self.state.exists())
+
+    def test_state_folder_named_at_its_default_still_runs(self):
+        self.env["XDG_STATE_HOME"] = str(self.home / ".local/state")
+        self.run_auto()
+        self.assert_sync_and_setup()
+
     def test_missing_sync_binary_still_does_nothing(self):
         (self.dots / "bin/dots-sync.sh").unlink()
         self.run_auto(should_run=False)
         self.assertFalse(self.state.exists())
 
     def test_unwritable_state_still_does_nothing(self):
-        self.state.parent.mkdir()
+        self.state.parent.mkdir(parents=True)
         self.state.write_text("not a directory")
         self.run_auto(should_run=False)
 

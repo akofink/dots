@@ -99,6 +99,7 @@ class NotesTaskTest(unittest.TestCase):
         self.notes = self.root / "agent-notes"
         self.wt_root = self.root / "worktrees"
         self.tasks = self.root / "tasks.json"
+        self.ended = self.root / "ended-tasks"
         self.panes = self.root / "panes.txt"
         self.sync_calls = self.root / "sync-calls"
         self.sync_args = self.root / "sync-args"
@@ -107,9 +108,17 @@ class NotesTaskTest(unittest.TestCase):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         self.fake(bin_dir / "akagent", f"""
-import json, sys
+import json, os, sys
 data = json.load(open({str(self.tasks)!r}))
 args = sys.argv[1:]
+# Like the real store, this one keeps every task it was ever told of: one that a test drops from tasks.json has ended.
+ended = {str(self.ended)!r}
+if os.path.exists(ended):
+    listed = {{t.get("id") for t in data["tasks"]}}
+    data["tasks"] += [{{"id": tid, "status": "finished", "disposition": "terminal", "resources": []}}
+                      for tid in dict.fromkeys(open(ended).read().split()) if tid not in listed]
+if args[:3] == ["task", "resource", "create"]:
+    open(ended, "a").write(args[3] + "\\n")
 if args[:2] == ["task", "list"]:
     print(json.dumps(data))
 elif args[:2] == ["task", "inspect"]:
@@ -868,7 +877,13 @@ else:
         return subprocess.run(["python3", str(TOOL), "prune", "--idle-hours", "0", *args],
                               env=env, text=True, capture_output=True)
 
+    def record_ended_task(self, name):
+        """What `open` left in the store for a checkout that a test makes by hand."""
+        with self.ended.open("a") as file:
+            file.write(name + "\n")
+
     def operator_worktree(self, name):
+        self.record_ended_task(name)
         path = self.wt_root / name
         self.git(self.operator_notes, "worktree", "add", "--quiet", "-b", f"docs/{name}", str(path), "origin/main")
         return path
@@ -2575,6 +2590,7 @@ os.execv({real!r}, [{real!r}, *args])
 
     def orphan(self, name, files):
         """An unregistered leftover whose .git pointer names a removed admin directory."""
+        self.record_ended_task(name)
         path = self.wt_root / name
         path.mkdir(parents=True)
         (path / ".git").write_text(f"gitdir: {self.root / 'gone' / name}\n")
@@ -2905,6 +2921,91 @@ else:
         self.assertIn("malformed record", result.stderr)
         self.assertTrue(path.exists())
         akagent.write_text(original)
+
+    def published_with_evidence(self, name):
+        """A clean, fully published worktree that only its task's record protects, with one ignored file."""
+        path = self.open_and_commit(name)
+        self.tool("publish", name)
+        (path / "tmp").mkdir()
+        (path / "tmp" / "transcript.txt").write_text("only copy")
+        return path
+
+    def use_store(self, *tasks):
+        """Answer from another akagent store, as a redirected XDG_STATE_HOME does: it holds only `tasks`."""
+        self.fake(Path(self.env["AKAGENT_BIN"]), f"""import json, sys
+tasks = {list(tasks)!r}
+if sys.argv[1:3] == ["task", "list"]:
+    print(json.dumps({{"tasks": tasks}}))
+else:
+    found = [t for t in tasks if t["id"] == sys.argv[3]]
+    if not found:
+        sys.exit(1)
+    print(json.dumps({{"task": found[0]}}))
+""")
+
+    ELSEWHERE = {"id": "someone-elses", "status": "finished", "disposition": "terminal"}
+
+    def test_cleanup_refuses_an_empty_store_while_checkouts_exist(self):
+        """2026-12-23: a shell with a throwaway state folder and the real HOME pruned live tasks' worktrees."""
+        retired = self.retire("waiting")
+        path = self.published_with_evidence("live")
+        self.use_store()
+        for command in (("prune",), ("prune", "--dry-run"), ("reclaim",), ("park", "live", "--reason", "test")):
+            result = self.tool(*command, ok=False)
+            self.assertNotEqual(result.returncode, 0, command)
+            self.assertIn("akagent knows no task at all", result.stderr, command)
+            self.assertEqual((path / "tmp/transcript.txt").read_text(), "only copy", command)
+            self.assertEqual((retired / "tmp/shot.txt").read_text(), "evidence", command)
+        self.assertIn("docs/live", self.branches())
+
+    def test_an_empty_store_is_fine_where_there_is_nothing_to_remove(self):
+        self.use_store()
+        self.assertIn("0 task worktrees", self.tool("prune").stdout)
+
+    def test_cleanup_keeps_what_belongs_to_a_task_this_store_does_not_have(self):
+        retired = self.retire("waiting")
+        path = self.published_with_evidence("live")
+        self.git(self.notes, "branch", "docs/no-worktree", "origin/main")
+        orphan = self.orphan("leftover", {"README.md": "notes\n"})
+        self.use_store(self.ELSEWHERE)
+        result = self.tool("prune")
+        self.assertIn("keep live: its akagent task cannot be read", result.stderr)
+        self.assertIn("keep branch docs/no-worktree: its akagent task cannot be read", result.stderr)
+        self.assertIn("its akagent task cannot be read, so its owner is unknown: 1", result.stdout)
+        self.assertIn("reclaim 0 of 1 retired checkouts", result.stdout)
+        self.assertIn("reclaim 0 of 1 retired checkouts", self.tool("reclaim").stdout)
+        parked = self.tool("park", "live", "--reason", "test", ok=False)
+        self.assertIn("its akagent task cannot be read", parked.stderr)
+        self.assertEqual((path / "tmp/transcript.txt").read_text(), "only copy")
+        self.assertEqual((retired / "tmp/shot.txt").read_text(), "evidence")
+        self.assertTrue(orphan.exists())
+        self.assertLessEqual({"docs/live", "docs/waiting", "docs/no-worktree"}, set(self.branches()))
+
+    def test_prune_never_parks_a_dirty_worktree_whose_task_this_store_does_not_have(self):
+        path = self.published_with_evidence("live")
+        (path / "draft.md").write_text("unfinished")
+        self.use_store(self.ELSEWHERE)
+        self.env["NOTES_TASK_DIRTY_GRACE_HOURS"] = "0"
+        self.tool("prune")
+        self.assertEqual((path / "draft.md").read_text(), "unfinished")
+
+    def test_cleanup_waits_for_every_execution_of_an_ended_task(self):
+        retired = self.retire("waiting")
+        path = self.published_with_evidence("live")
+        def record(status):
+            self.tasks.write_text(json.dumps({"tasks": [
+                {"id": name, "status": "failed", "disposition": "terminal",
+                 "executions": [{"id": "one", "status": "finished"}, {"id": "two", "status": status}]}
+                for name in ("live", "waiting")]}))
+        for status in ("active", "waiting", None):
+            record(status)
+            result = self.tool("prune", "--verbose")
+            self.assertIn("keep live: an execution of its task has not ended", result.stdout)
+            self.assertTrue((path / "tmp/transcript.txt").exists(), status)
+            self.assertTrue((retired / "tmp/shot.txt").exists(), status)
+        record("stopped")
+        self.tool("prune")
+        self.assertFalse(path.exists(), "once every execution has ended the worktree goes as before")
 
     def test_ownership_releases_only_for_known_terminal_status_and_terminal_disposition(self):
         path = self.open_and_commit("releasing")
@@ -5138,6 +5239,7 @@ scope["over_budget"] = lambda: bool(ran_out)
         loader = importlib.machinery.SourceFileLoader("notes_task_mod", str(TOOL))
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(module)
+        module.AKAGENT = self.env["AKAGENT_BIN"]  # never the real one on PATH
         return module
 
     def test_archive_verification_mismatch_holds_the_checkout(self):

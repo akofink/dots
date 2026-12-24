@@ -35,6 +35,11 @@ Origin holds a commit when it is on origin/main or under origin's refs/notes-tas
 There is no idle window. Prune, for each docs/* task worktree:
 
 - keeps it while a non-terminal akagent task owns it, or a tmux pane or hc terminal is inside it;
+- keeps it unless akagent can show the task it is named for, with every execution ended. A store without
+  that task (a shell with another XDG_STATE_HOME reads one) says nothing about who owns the worktree.
+  This holds for park, reclaim, orphans and branches too, and a store with no task at all stops the
+  whole run while there are checkouts. For a checkout that truly has no task, create one:
+  `akagent task create --task-id <name> --title <text>`;
 - keeps it while its akagent task has not begun and nothing was committed since `open`;
 - with uncommitted changes and no live owner, checkpoints and parks it once its files have been
   unchanged for NOTES_TASK_DIRTY_GRACE_HOURS (1), and until then reports why it is held;
@@ -491,6 +496,26 @@ def prune_repos():
     return None
 
 
+TASK_UNREADABLE = "its akagent task cannot be read, so its owner is unknown"
+
+
+def unended_task(task_id):
+    """Why the task a checkout is named for does not release it, or None once every execution has ended.
+
+    Not finding the task is a reason to keep the checkout: `open` registers one for every worktree, so this
+    is another store than the one its owner writes to, or a damaged one.
+    """
+    detail = akagent_json("task", "inspect", task_id)
+    record = detail.get("task") if isinstance(detail, dict) else None
+    executions = detail.get("executions", []) if isinstance(detail, dict) else None
+    if not isinstance(record, dict) or record.get("id") != task_id or \
+            not isinstance(executions, list) or not all(isinstance(e, dict) for e in executions):
+        return TASK_UNREADABLE
+    if any(e.get("status") not in TERMINAL_STATUS for e in executions):
+        return "an execution of its task has not ended"
+    return None
+
+
 def never_begun(task, detail):
     """True for a `created` task whose worker never began an execution.
 
@@ -512,6 +537,13 @@ class Ownership:
         self.paths, self.branches, self.panes = paths, branches, panes
         self.unbegun_paths, self.unbegun_branches = unbegun_paths, unbegun_branches
         self.taken = time.monotonic()
+        self.task_holds = {}
+
+    def task_hold(self, name):
+        """`unended_task` for the checkout or branch `name`, asked once per snapshot."""
+        if name not in self.task_holds:
+            self.task_holds[name] = unended_task(name)
+        return self.task_holds[name]
 
 
 def inspect_live_tasks(tasks, deadline):
@@ -533,6 +565,10 @@ def inspect_live_tasks(tasks, deadline):
             yield from pool.map(inspect, tasks[start:start + window])
 
 
+def any_checkout():
+    return ROOT.is_dir() and any(path.is_dir() for path in (*ROOT.glob("[!.]*"), *ROOT.glob(f"{RETIRED_DIR}/*/*")))
+
+
 def live_claims(*, unbegun=None, deadline=None):
     """Worktree paths and branches owned by akagent tasks that are not terminal.
 
@@ -548,6 +584,9 @@ def live_claims(*, unbegun=None, deadline=None):
     tasks = listing.get("tasks") if isinstance(listing, dict) else None
     if not isinstance(tasks, list):
         raise SystemExit("notes-task: akagent task list has no tasks array; refusing to proceed without ownership data")
+    if not tasks and any_checkout():
+        raise SystemExit(f"notes-task: akagent knows no task at all, yet {ROOT} holds checkouts, so this is not the store "
+                         "their owners use (is XDG_STATE_HOME redirected?); refusing to proceed without ownership data")
     live = []
     for task in tasks:
         if not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]:
@@ -1440,6 +1479,8 @@ def removal_hold(candidate, *, owned=None, allow_dirty=False):
         return "owned by a live task"
     if any(pane == path or path in pane.parents for pane in owned.panes):
         return "a tmux pane is inside it"
+    if hold := owned.task_hold(path.name):
+        return hold
     if path.is_symlink():
         return "checkout path became a symlink"
     if branch:
@@ -1792,6 +1833,8 @@ def prune_repo(args, owned, stats):
                 continue
             print(f"keep dirty {name}: {reason}", file=sys.stderr)
             reason = "has uncommitted changes"
+        elif reason == TASK_UNREADABLE:
+            print(f"keep {name}: {reason}", file=sys.stderr)
         elif reason and not reason.startswith(("owned by a live task", "prune time budget", "split index")):
             try:
                 if not clean(candidate.path):
@@ -1831,6 +1874,9 @@ def prune_branches(owned, retiring, dry_run):
         if branch in owned.branches or str(ROOT / branch.removeprefix("docs/")) in owned.paths:
             continue
         if not held_by_origin(branch, tip):
+            continue
+        if hold := owned.task_hold(branch.removeprefix("docs/")):
+            print(f"keep branch {branch}: {hold}", file=sys.stderr)
             continue
         if dry_run:
             print(f"would delete branch {branch}")
@@ -2190,6 +2236,8 @@ def reclaim_owner_hold(path, entry, owned):
         raise Hold("owned by a live task")
     if any(pane == path or path in pane.parents for pane in owned.panes):
         raise Hold("a tmux pane is inside it")
+    if hold := owned.task_hold(path.name):
+        raise Hold(hold)
 
 
 def reclaim_hold(path, entry, owned):
