@@ -270,7 +270,7 @@ const host = (name, fallback) => (...args) => (globalThis.host?.[name] ?? fallba
 export const props = () => globalThis.host?.props, theme = none, checking = () => !globalThis.host;
 export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
 export const agents = () => [], terminals = () => [], hc = none,
-  watchFolder = none, run = none, shared = none, setShared = none, layout = none, layoutOptions = none,
+  watchFolder = none, run = none, shared = none, setShared = host("setShared", none), layout = none, layoutOptions = none,
   window = none, notify = none, playSound = none, setBadge = none;
 export const readTextFile = host("readTextFile", async () => null), openOverlay = host("openOverlay", none),
   closeOverlay = host("closeOverlay", none);
@@ -564,7 +564,11 @@ click(row(panel, "g"), "yYes");
 click(row(panel, "g"), "Send");
 assert.equal(store.ui.jobs.length, 0, "not sent before the card was opened");
 start({ part: "card", slot: "/g" });
+let redraws = 0;
+host.setShared = () => redraws++;
 await settle();
+assert.ok(redraws > 0, "the panel is told to draw again, so its Send opens");
+delete host.setShared;
 click(row(panel, "g"), "Send");
 assert.equal(store.ui.jobs.length, 1);
 store.ui.jobs.length = 0;

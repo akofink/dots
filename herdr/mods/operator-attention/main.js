@@ -549,7 +549,7 @@ export default class OperatorAttention extends View {
 
   /**
    * Makes a whole ask open large on a click. What acts on a click keeps it to itself, and a press that
-   * moved is a text selection or a drag, not a click. The keyboard way in is "Open".
+   * moved is a text selection or a drag, not a click.
    */
   clickable(el, ask) {
     const key = slotKey(ask);
