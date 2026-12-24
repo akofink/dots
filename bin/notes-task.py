@@ -9,7 +9,9 @@ Agents call this instead of running git worktree or git branch in the notes repo
   notes-task publish <task-id>   rebase the committed task branch onto main, fast-forward it in, and sync;
                                  then fast-forward the NOTES_REPO clone when that is safe;
                                  refuses first if a commit it would push is a park checkpoint, or adds a
-                                 likely credential or raw dump
+                                 likely credential or raw dump. For a dispatched task (akagent records its
+                                 parent) with a dispatch directory, also refuses when check-output-paths holds
+                                 a committed path; --allow-path <path> (repeatable) passes an authorized one
   notes-task prune [--dry-run]   remove the task worktrees and branches that origin already holds
                                  (syncdots runs this)
   notes-task retired [--json]   read-only list of recovery checkouts with age and size
@@ -1129,7 +1131,68 @@ def require_integration_checkout_at_rest():
             raise SystemExit(f"notes-task: integration checkout has {marker} in progress; leave it for the owner")
 
 
-def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
+OUTPUT_CHECK = "agents/skills/agent-orchestrator/scripts/check-output-paths"
+
+
+def dispatch_parent(task_id):
+    """The parent akagent records for a dispatched task; None for a primary or operator session.
+
+    An unreadable task also gives None: a publisher need not have an akagent task.
+    """
+    detail = akagent_json("task", "inspect", task_id)
+    record = detail.get("task") if isinstance(detail, dict) else None
+    metadata = record.get("metadata") if isinstance(record, dict) else None
+    for key, value in (metadata or {}).items():
+        if key.startswith("supervision."):
+            try:
+                parent = json.loads(value).get("parent_task")
+            except (json.JSONDecodeError, AttributeError, TypeError):
+                continue
+            if parent:
+                return parent
+    return None
+
+
+def has_dispatch_directory(task_id, branch):
+    for revision in (branch, "origin/main"):
+        for name in git("ls-tree", "-r", "-z", "--name-only", revision, "--", "dated").split("\0"):
+            parts = PurePosixPath(name).parts
+            if len(parts) >= 7 and parts[3] == "dispatches" and parts[5] == task_id:
+                return True
+    return False
+
+
+def require_assigned_outputs(branch, path, parent, allowed):
+    """Run the output check for a dispatched task, so that a hold stops publication however the caller chains it."""
+    task_id = path.name
+    if not parent or not has_dispatch_directory(task_id, branch):
+        return
+    # The newer of the two fork points, so commits that are on either main are not counted as this task's.
+    remote, local = (git("merge-base", branch, ref) for ref in ("origin/main", "main"))
+    base = local if is_ancestor(remote, local) else remote
+    command = [sys.executable, "-I", str(NOTES / OUTPUT_CHECK), "--task", task_id, "--base", base, "--format", "json"]
+    for allowed_path in allowed:
+        command += ["--allow-path", allowed_path]
+    result = subprocess.run(command, cwd=path, capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    if result.returncode == 0:
+        return
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        report = {}
+    held = report.get("unassigned_paths")
+    if result.returncode != 1 or not held:
+        raise SystemExit(f"notes-task: nothing was published. check-output-paths could not check {task_id}: "
+                         f"{report.get('error') or result.stderr.strip()}")
+    listed = "".join(f"\n  {name}" for name in held)
+    raise SystemExit(
+        f"notes-task: nothing was published. check-output-paths holds these paths, which are outside {task_id}'s "
+        f"dispatch directory:{listed}\n"
+        "If your assignment explicitly authorizes a path, publish again with --allow-path <path>, once per exact "
+        f"path. Otherwise keep the commits, publish nothing and ask your launcher ({parent}).")
+
+
+def cmd_publish_locked(branch, path, no_prune=False, descriptor=None, parent=None, allowed=()):
     if not ref_exists(f"refs/heads/{branch}"):
         raise SystemExit(f"notes-task: expected task branch {branch} does not exist; refusing to publish")
     if not clean(path):
@@ -1142,6 +1205,7 @@ def cmd_publish_locked(branch, path, no_prune=False, descriptor=None):
             require_publishable(branch)
             nothing_to_publish = published(branch)
             if not nothing_to_publish:
+                require_assigned_outputs(branch, path, parent, allowed)
                 integrate_linear(branch, path)
 
     # Read now: the sync's prune deletes a published, unowned branch and its config.
@@ -1275,10 +1339,12 @@ def cmd_publish(args):
         if support.returncode != 0 or "--no-prune" not in support.stdout:
             raise SystemExit("notes-task: syncdots does not advertise --no-prune; refusing before integration. "
                              "Use a matching verified syncdots implementation.")
+    parent = dispatch_parent(args.task_id)
     descriptor = publisher_lock(wait=LOCK_WAIT, phase="publish")
     try:
         require_task_worktree(args.task_id, path, branch)
-        cmd_publish_locked(branch, path, no_prune=args.no_prune, descriptor=descriptor)
+        cmd_publish_locked(branch, path, no_prune=args.no_prune, descriptor=descriptor,
+                           parent=parent, allowed=args.allow_path)
     finally:
         release_publisher_lock(descriptor)
     if NOTES != primary:  # a publication through the primary clone has already synced it
@@ -3747,6 +3813,9 @@ def main():
         if name == "publish":
             p.add_argument("--no-prune", action="store_true",
                            help="skip managed pruning during this publication; preserve task resources and evidence")
+            p.add_argument("--allow-path", action="append", default=[], metavar="PATH",
+                           help="passed to check-output-paths for a dispatched task: an exact path outside its "
+                                "dispatch directory that its assignment authorizes; repeatable")
     p = sub.add_parser("prune", description="Removes task worktrees and branches that origin already holds, and "
                        "parks dirty ones whose owner is gone. Set NOTES_TASK_ENABLE_PRUNE=0 to turn it off. "
                        "--dry-run previews without changing anything.")

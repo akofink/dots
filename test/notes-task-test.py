@@ -704,6 +704,70 @@ else:
         self.open_and_commit("edit-old", f"{self.TOKEN}\nan unrelated line\n", name="old.md")
         self.assertIn("published docs/edit-old", self.tool("publish", "edit-old").stdout)
 
+    def dispatched(self, task_id, *paths, parent="lead-1"):
+        """A task worktree holding one commit of `paths`, plus the output check the integration clone carries."""
+        check = self.notes / "agents/skills/agent-orchestrator/scripts/check-output-paths"
+        if not check.exists():
+            check.parent.mkdir(parents=True)
+            # Stand-in with the real check's contract: JSON, exit 1 on a hold, paths under dispatches/<host>/<task>.
+            check.write_text("""import json, subprocess, sys
+args = sys.argv[1:]
+values = lambda flag: [args[i + 1] for i, arg in enumerate(args) if arg == flag]
+names = subprocess.check_output(["git", "diff", "--name-only", values("--base")[0] + "...HEAD"], text=True).split()
+held = [n for n in names if n not in values("--allow-path") and n.split("/")[5:6] != values("--task")]
+print(json.dumps({"unassigned_paths": held}))
+sys.exit(1 if held else 0)
+""")
+            self.git(self.notes, "add", "--all")
+            self.git(self.notes, "commit", "--quiet", "-m", "add the output check")
+            self.git(self.notes, "push", "--quiet")
+        self.tool("open", task_id)
+        value = json.dumps({"parent_task": parent})
+        self.tasks.write_text(json.dumps({"tasks": [{"id": task_id, "status": "active", "resources": [],
+                                                     "metadata": {f"supervision.{task_id}-01": value}}]}))
+        worktree = self.wt_root / task_id
+        for name in paths:
+            (worktree / name).parent.mkdir(parents=True, exist_ok=True)
+            (worktree / name).write_text("text\n")
+        self.git(worktree, "add", "--all")
+        self.git(worktree, "commit", "--quiet", "-m", "work")
+        return worktree
+
+    REPORT = "dated/2026/12/dispatches/akwin/child-1/report.md"
+
+    def remote_files(self):
+        return self.git(self.remote, "ls-tree", "-r", "--name-only", "main").splitlines()
+
+    def test_publish_holds_a_dispatched_task_even_when_chained_after_the_check(self):
+        worktree = self.dispatched("child-1", self.REPORT, "shared.md")
+        before = self.git(self.notes, "rev-parse", "main")
+        chained = f"false; python3 {shlex.quote(str(TOOL))} publish child-1"
+        result = subprocess.run(["sh", "-c", chained], env=self.env, cwd=worktree.parent, text=True,
+                                capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("\n  shared.md\n", result.stderr)
+        self.assertNotIn(self.REPORT, result.stderr)
+        self.assertIn("--allow-path", result.stderr)
+        self.assertIn("lead-1", result.stderr)
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), before)
+        self.assertNotIn("shared.md", self.remote_files())
+
+    def test_publish_passes_an_allowed_path_for_a_dispatched_task(self):
+        self.dispatched("child-1", self.REPORT, "shared.md", "other.md")
+        self.assertIn("other.md", self.tool("publish", "child-1", "--allow-path", "shared.md", ok=False).stderr)
+        self.tool("publish", "child-1", "--allow-path", "shared.md", "--allow-path", "other.md")
+        self.assertIn("shared.md", self.remote_files())
+
+    def test_publish_does_not_check_a_task_without_a_dispatch_directory(self):
+        self.dispatched("child-1", "shared.md")
+        self.tool("publish", "child-1")
+        self.assertIn("shared.md", self.remote_files())
+
+    def test_publish_does_not_check_a_task_without_a_parent(self):
+        self.dispatched("child-1", self.REPORT, "shared.md", parent=None)
+        self.tool("publish", "child-1")
+        self.assertIn("shared.md", self.remote_files())
+
     def test_publish_fast_forwards_without_merge_commit(self):
         path = self.open_and_commit("ff")
         tip = self.git(path, "rev-parse", "HEAD")
