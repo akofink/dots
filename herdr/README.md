@@ -1,8 +1,8 @@
 # Herdr desktop preferences
 
 `setup.sh` (module `herdr`) applies this on any machine that has the app. `syncdots` does not run
-this module: it only refreshes mods that are already installed (below), so after any other change
-run `./setup.sh --only herdr`. The module
+this module: it only refreshes mods that are already installed and names missing ones (below), so
+after any other change run `./setup.sh --only herdr`. The module
 merges `settings-fragment.json` into the app's `settings.json`, copies `themes/*.json` into the
 app's `themes/`, and installs or refreshes the vim-peek mod. Without the app it does nothing and
 prints nothing; it needs no network, never prompts, and a failure there does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
@@ -29,7 +29,16 @@ Every `syncdots` (not the notes-only sync of a publication) runs `refresh-mods.p
 committed files of each mod the app home already has (it has `mods/<name>/mod.json`) and, for
 operator-attention, declares new layout options in layouts that already hold its blocks, keeping
 existing ones. It never installs an absent mod, adds layout blocks, changes settings or restarts
-anything, and prints nothing when all is current or there is no app. An installed file is replaced
+anything, and prints nothing when all is current or there is no app.
+
+For nav-history or operator-attention that the app home does not have, each sync prints one line
+with the command that installs it, `herdr/install-mod.sh <name> add`. That copies the mod and adds
+its layout blocks to the shown personal layout, after saving a copy under the state folder's
+`dots-herdr/layout-backups`, and prints how to undo both. It needs the app running with a personal
+layout shown, and never clones or switches one: otherwise it says what to run, and each sync keeps
+naming the mod until an `add` places it. It does not install the chat question hook (`setup.sh` does).
+`install-mod.sh <name> remove` is remembered in the app home, so the line stops; use it to decline
+a mod too. The next `setup.sh --only herdr` still installs it again, unless opted out. An installed file is replaced
 when its content was committed at that path before; otherwise it is a local edit (or came from
 unmerged code), the mod is left alone and each sync says so in one line until `install-mod.sh <name>`
 replaces it. `DOTS_HERDR=0` or `DOTS_HERDR_ATTENTION=0` turns this off only when set in the

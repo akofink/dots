@@ -25,7 +25,17 @@ installed() { cat "$app/mods/operator-attention/$1"; }
 out=$(run HERDR_APP_HOME="$tmp/none")
 [[ -z "$out" && ! -e "$tmp/none" ]] || assertion_failed "acted without the app: $out"
 out=$(run)
-[[ -z "$out" && -z "$(ls "$app/mods")" ]] || assertion_failed "installed an absent mod: $out"
+[[ -z "$(ls -A "$app/mods")" && -z "$(ls "$app/layouts")" ]] || assertion_failed "installed an absent mod: $out"
+# One line each for the mods `add` installs, naming the command; none for vim-peek.
+[[ "$(wc -l <<<"$out" | tr -d ' ')" == 2 && "$out" != *vim-peek* ]] || assertion_failed "absent mods: $out"
+for mod in nav-history operator-attention; do
+  grep -qF "Herdr mod $mod is not installed here; to install it: $src/herdr/install-mod.sh $mod add" <<<"$out" ||
+    assertion_failed "no command for $mod: $out"
+done
+[[ "$(run DOTS_HERDR_ATTENTION=0)" != *operator-attention* ]] || assertion_failed 'named an opted-out mod'
+# Taken out on purpose, even before it was ever installed: silent.
+HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" nav-history remove >/dev/null
+[[ "$(run)" != *nav-history* ]] || assertion_failed 'named a removed mod'
 
 HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" operator-attention >/dev/null
 cat > "$app/layouts/personal.json" <<'JSON'
@@ -78,6 +88,12 @@ if [[ "$(id -u)" != 0 ]]; then
 fi
 run >/dev/null
 [[ "$(installed main.js)" == *'// three' ]] || assertion_failed 'no retry'
+
+# An `add` that could not place its blocks is named until it does.
+: > "$app/.unplaced-operator-attention"
+grep -q 'operator-attention is not in the layout yet; to finish: .* operator-attention add' <<<"$(run)" ||
+  assertion_failed 'unfinished add not named'
+rm "$app/.unplaced-operator-attention"
 
 # Removed stays removed.
 HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" operator-attention remove >/dev/null

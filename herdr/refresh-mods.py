@@ -4,13 +4,16 @@
 Usage: refresh-mods.py    (app home from app-home.sh; HERDR_APP_HOME wins)
 
 Copies only: it never installs an absent mod, runs setup, or restarts anything. A mod is installed
-when the app home has its mod.json. The source is what the checkout has committed (HEAD). An
+when the app home has its mod.json. A mod listed in ADDABLE that is not installed, and was not taken
+out with `install-mod.sh <name> remove`, gets one line with the command that installs it; so does one
+whose `add` could not place its blocks. The source is what the checkout has committed (HEAD). An
 installed file that differs is an old version, and is replaced, when its content was committed at
 that path at some point in HEAD's history; anything else is a local edit, and the whole mod is left
 alone. DOTS_HERDR=0 skips everything, DOTS_HERDR_ATTENTION=0 skips operator-attention. Prints
-nothing when there is nothing to do, one line otherwise. Always exits 0.
+nothing when there is nothing to do, one line per mod otherwise. Always exits 0.
 """
 import os
+import shlex
 import signal
 import stat
 import subprocess
@@ -22,6 +25,8 @@ HERDR = Path(__file__).resolve().parent
 REPO = HERDR.parent
 ATTENTION = "operator-attention"
 TIME_LIMIT = 60
+# The mods `install-mod.sh <name> add` installs whole.
+ADDABLE = ("nav-history", ATTENTION)
 
 
 def git(*args, data=None):
@@ -77,8 +82,13 @@ def write(path, data):
 def refresh(app, name):
     target = app / "mods" / name
     installed = exists(target / "mod.json")
+    command = f"{shlex.quote(str(HERDR / 'install-mod.sh'))} {name} add"
     if not installed or not stat.S_ISREG(installed.st_mode):
+        if not installed and name in ADDABLE and not exists(app / f".removed-{name}"):
+            print(f"Herdr mod {name} is not installed here; to install it: {command}")
         return
+    if name in ADDABLE and exists(app / f".unplaced-{name}"):
+        print(f"Herdr mod {name} is not in the layout yet; to finish: {command}")
     stale, edited = {}, []
     if target.is_symlink():
         edited.append("a symlinked folder")

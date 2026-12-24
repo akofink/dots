@@ -8,6 +8,9 @@ Usage: ensure-layout.py <app home>                    the vim-peek link handler
        ensure-layout.py <app home> --nav               add the back and forward buttons
        ensure-layout.py <app home> --remove-nav        take them out of every layout
 
+`--attention` and `--nav` also take `--backup <dir>`, for `install-mod.sh <name> add`: copy the
+layout there before changing it, say where, and exit 1 when the blocks are not in place.
+
 Only as needed: a shipped layout (one without `cloned_from`) cannot run link handlers, so it is
 cloned to `personal` and shown (the copy stops receiving Herdr's updates to the original). A shown
 personal layout only gets `vim-peek` added to `link_handlers` when missing. An existing
@@ -25,9 +28,12 @@ The attention nodes go only into the shown personal layout: an `attention-chip` 
 """
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HANDLER = "vim-peek"
@@ -95,6 +101,16 @@ def save(path, data):
     except BaseException:
         os.unlink(tmp)
         raise
+
+
+def keep_copy(path, directory):
+    """Copy the layout as it is now, outside `layouts/` so the app does not list it."""
+    if directory is None:
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    copy = directory / f"{path.stem}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.json"
+    shutil.copyfile(path, copy)
+    print(f"Saved a copy of the layout first. To put it back: cp {shlex.quote(str(copy))} {shlex.quote(str(path))}")
 
 
 def nodes(node, parent=None):
@@ -173,23 +189,37 @@ def shown_personal(app):
     return (path, data) if data is not None and "cloned_from" in data else (None, None)
 
 
-def add_nav(app):
+def no_personal(app, mod):
+    """Say why there is no shown personal layout, with the command that gives one. `add` never
+    clones or switches a layout itself."""
+    shown = shown_layout()
+    if not shown:
+        print(f"Herdr {mod} needs the app running with a personal layout shown; no layout changed.")
+        return
+    switch = (app / "layouts" / "personal.json").exists()
+    command = ["herdr-app", "do", "layout.switch" if switch else "layout.clone",
+               json.dumps({"name": "personal"} if switch else {"name": shown, "as": "personal"})]
+    print(f"Herdr {mod} needs a personal layout and \"{shown}\" is shown; no layout changed. First run: {shlex.join(command)}")
+
+
+def add_nav(app, backup=None):
     path, data = shown_personal(app)
     if data is None:
-        print("Herdr nav-history needs the app running with a personal layout shown; no layout changed.")
-        return 0
+        no_personal(app, NAV_MOD)
+        return 0 if backup is None else 1
     if NAV["id"] in every_id(data):
         return 0
     tabs, parent = {node.get("id"): (node, parent) for node, parent in nodes(data)}.get("tabs", (None, None))
     if parent is None or parent.get("type") not in ("column", "row"):
         print(f"Herdr layout {path.name} has no \"tabs\" node in a row or column; add the back and forward buttons by hand.")
-        return 0
+        return 0 if backup is None else 1
     if parent["type"] == "row":
         # First in our own bar, left of anything else there; in another row, right before the tabs.
         index = 0 if parent.get("id") in (BAR, NAV_BAR) else parent["children"].index(tabs)
         parent["children"].insert(index, dict(NAV))
     else:
         wrap(tabs, parent, NAV_BAR, [dict(NAV), tabs])
+    keep_copy(path, backup)
     save(path, data)
     print(f"Herdr layout {path.name}: added the back and forward buttons.")
     return 0
@@ -213,11 +243,11 @@ def remove_nav(app):
     return 0
 
 
-def add_attention(app):
+def add_attention(app, backup=None):
     path, data = shown_personal(app)
     if data is None:
-        print("Herdr operator-attention needs the app running with a personal layout shown; no layout changed.")
-        return 0
+        no_personal(app, MOD)
+        return 0 if backup is None else 1
     ids = every_id(data)
     found = {node.get("id"): (node, parent) for node, parent in nodes(data)}
     added = []
@@ -245,12 +275,14 @@ def add_attention(app):
     if missing:
         data["options"] = {**options, **missing}
     if added or dropped or missing:
+        keep_copy(path, backup)
         save(path, data)
         done = [f"added the attention {' and '.join(added)}"] if added else []
         done += ["added " + " and ".join(o["label"] for o in missing.values())] if missing else []
         done += ["removed the floating pill"] if dropped else []
         print(f"Herdr layout {path.name}: {', '.join(done)}.")
-    return 0
+    placed = {CHIP["id"], PANEL["id"]} <= every_id(data)
+    return 0 if backup is None or placed else 1
 
 
 def is_ours(entry, mod=MOD):
@@ -303,6 +335,9 @@ def remove_attention(app):
 
 def main():
     app = Path(sys.argv[1])
+    if len(sys.argv) == 5 and sys.argv[3] == "--backup" and sys.argv[2] in ("--nav", "--attention"):
+        add = add_nav if sys.argv[2] == "--nav" else add_attention
+        return add(app, Path(sys.argv[4]))
     if sys.argv[2:] == ["--attention"]:
         return add_attention(app)
     if sys.argv[2:] == ["--attention-options"]:

@@ -337,3 +337,48 @@ layout --attention
 layout --nav
 [[ "$(jq -c '[.. | objects | select(.id == "attention-bar") | .children[].id]' "$app/layouts/personal.json")" == '["nav-history","attention-chip","tabs"]' ]] ||
   assertion_failed 'nav first in the attention bar'
+
+# `add` is the whole install: files and layout block, after a copy of the layout.
+printf '%s' "$original" > "$app/layouts/personal.json"
+add() { PATH="$tmp/fake:$PATH" DOTS_HERDR_CHIP_SIDE=left HERDR_APP_HOME="$app" XDG_STATE_HOME="$tmp/state" \
+  "$repo/herdr/install-mod.sh" "$1" add 2>&1; }
+copies() { find "$tmp/state/dots-herdr/layout-backups" -type f 2>/dev/null | wc -l | tr -d ' '; }
+[[ -e "$app/.removed-nav-history" ]] || assertion_failed 'removal not remembered'
+out=$(add nav-history) || assertion_failed "add failed: $out"
+[[ -f "$app/mods/nav-history/mod.json" && "$(shape)" == '["nav-bar",46,["nav-history","tabs"]]' ]] || assertion_failed "add: $out"
+[[ ! -e "$app/.removed-nav-history" ]] || assertion_failed 'add kept the removal record'
+[[ "$(copies)" == 1 && "$(jq -S -c . "$tmp"/state/dots-herdr/layout-backups/personal-*.json)" == "$original" ]] || assertion_failed 'no copy of the layout'
+grep -q 'To undo: .*install-mod.sh nav-history remove' <<<"$out" && grep -q 'To put it back: cp ' <<<"$out" || assertion_failed "no undo: $out"
+out=$(add nav-history) && [[ "$(copies)" == 1 ]] || assertion_failed "second add: $out"
+jq '.children += [{"id":"panel","type":"block"}]' "$app/layouts/personal.json" > "$tmp/with-panel.json"
+cp "$tmp/with-panel.json" "$app/layouts/personal.json"
+out=$(add operator-attention) || assertion_failed "add attention failed: $out"
+[[ "$(jq -c '[.. | objects | select(.id == "attention-chip")] | length' "$app/layouts/personal.json")" == 1 && "$(copies)" == 2 ]] ||
+  assertion_failed "attention: $out"
+! add vim-peek >/dev/null || assertion_failed 'add accepted vim-peek'
+# Without the app answering, the block is not placed and the command says so.
+printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/fake/herdr-app"
+for mod in nav-history operator-attention; do
+  ! out=$(add "$mod") || assertion_failed "unplaced $mod reported done: $out"
+  grep -q "rerun: .*install-mod.sh $mod add" <<<"$out" || assertion_failed "no rerun hint: $out"
+  [[ -e "$app/.unplaced-$mod" ]] || assertion_failed "unfinished $mod not recorded"
+done
+# A shipped layout on screen: the command to get a personal one, and nothing cloned or switched.
+printf '#!/usr/bin/env bash\n[[ "$1" == status ]] || exit 9\necho %s\n' "'{\"layout\":\"main\"}'" > "$tmp/fake/herdr-app"
+printf '{"id":"root"}\n' > "$app/layouts/main.json"
+rm "$app/layouts/personal.json"
+! out=$(add nav-history) || assertion_failed "shipped layout reported done: $out"
+grep -qF 'First run: herdr-app do layout.clone' <<<"$out" || assertion_failed "no clone command: $out"
+
+# The setup fingerprint sees both mods and the installer, and not what `herdr-app check` writes.
+cp -R "$repo/herdr" "$repo/setup" "$repo/bin" "$repo/templates" "$tmp/" 2>/dev/null
+cp "$repo/setup.sh" "$tmp/"
+print_of() { python3 "$repo/bin/dots-setup-state.py" herdr "$tmp" "$tmp/notes"; }
+for file in mods/nav-history/main.js mods/operator-attention/asks.js install-mod.sh; do
+  before=$(print_of)
+  echo '// changed' >> "$tmp/herdr/$file"
+  [[ "$(print_of)" != "$before" ]] || assertion_failed "fingerprint misses $file"
+done
+before=$(print_of)
+echo x > "$tmp/herdr/mods/nav-history/gpui-kit.d.ts"
+[[ "$(print_of)" == "$before" ]] || assertion_failed 'fingerprint counts generated files'

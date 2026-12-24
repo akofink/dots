@@ -14,7 +14,7 @@ DEPENDENCIES = {
     "tmuxinator": ("setup/rbenv.sh",),
     "glow": ("setup/go.sh",),
     "akagent": ("setup/go.sh",),
-    "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/ensure-layout.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/themes/solarized-dark.json", "herdr/themes/solarized-light.json", "herdr/mods/vim-peek/mod.json", "herdr/mods/vim-peek/link.js", "herdr/mods/vim-peek/main.js", "herdr/mods/vim-peek/path.js"),
+    "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/ensure-layout.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/themes/solarized-dark.json", "herdr/themes/solarized-light.json", "herdr/install-mod.sh"),
 }
 
 
@@ -35,6 +35,11 @@ def paths_for(module: str, dots: Path, notes: Path) -> list[tuple[str, Path]]:
     )
     for rel in rels:
         paths.append((f"dots/{rel}", dots / rel))
+    if module == "herdr":
+        # What install-mod.sh copies; `herdr-app check` also writes untracked files beside them.
+        for path in sorted((dots / "herdr/mods").glob("*/*")):
+            if path.suffix in (".js", ".svg") or path.name == "mod.json":
+                paths.append((f"dots/{path.relative_to(dots).as_posix()}", path))
     # Templates are consumed indirectly by setup modules and helper scripts.
     template_root = dots / "templates"
     if template_root.exists():
