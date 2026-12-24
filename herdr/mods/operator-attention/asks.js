@@ -70,6 +70,20 @@ export function ready(ask, value) {
   return kind === "text" && typeof value === "string" && value.trim() !== "";
 }
 
+/** Why Send is off, for its tooltip, or undefined when it can send. */
+export function sendHint(ask, value, { sending, gated, blocked }) {
+  if (sending) return "Sending…";
+  if (gated) return "Open the card first";
+  if (!ready(ask, value)) return answerKind(ask) === "text" ? "Type an answer first" : "Pick an answer first";
+  return blocked?.text;
+}
+
+/** `text` as Markdown that shows it unchanged: punctuation escaped, line breaks and indents kept. */
+export const literal = (text) => String(text).trim()
+  .replace(/[!-/:-@[-`{-~]/g, "\\$&")
+  .replace(/^[ \t]+/gm, (indent) => "\u00a0".repeat(indent.length))
+  .replace(/\r?\n/g, "\\\n");
+
 const FLAG = { one: "--choice", many: "--choices", text: "--text" };
 
 /** akagent's limit on `--note`, in UTF-8 bytes. */

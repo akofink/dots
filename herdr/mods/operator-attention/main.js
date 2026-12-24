@@ -13,7 +13,7 @@ import {
 import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
-  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, isNotice,
+  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, isNotice, literal, sendHint,
 } from "./asks.js";
 
 const PANEL = "attention";
@@ -452,8 +452,10 @@ export default class OperatorAttention extends View {
       .rounded(5)
       .text_size(12)
       .border(1)
-      .border_color(primary ? t.accent : t.border)
+      .border_color(primary && !disabled ? t.accent : t.border)
       .text_color(disabled ? t.dim : t.foreground)
+      // Off must look off at a glance: dimmer text alone read as a button that would send.
+      .when(disabled, (el) => el.border_dashed().opacity(0.5).cursor_not_allowed())
       .when(Boolean(tooltip), (el) => el.tooltip(tooltip))
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
       .on_click((_e, cx) => {
@@ -628,6 +630,11 @@ export default class OperatorAttention extends View {
     return this.button(id, "Go to agent", () => (pane ? run("pane.focus", { pane }) : run("agent.focus", { terminal })));
   }
 
+  /** Plain words that can be selected: a `div`'s text cannot. */
+  words(id, text) {
+    return TextView.markdown(id, literal(text)).selectable(true);
+  }
+
   /** What answering an ask takes: its choices, text boxes and buttons. `prefix` keeps ids apart. */
   answerParts(ask, cx, prefix) {
     const t = theme();
@@ -649,6 +656,7 @@ export default class OperatorAttention extends View {
     const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written)
       : early ? { kind: "stale", text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." } : null;
     if (draft) draft.drawn = ask.revision;
+    const hint = sendHint(ask, value, { sending: Boolean(busy), gated, blocked });
     const box = (name, state) => div().id(`${id}-${name}`).w_full().p(4).rounded(5).border(1).border_color(t.input)
       .text_color(t.foreground).on_click((_e, cx) => cx.stop_propagation()).child(Textarea.new(state.input));
     const fields = [
@@ -688,7 +696,7 @@ export default class OperatorAttention extends View {
           if (held) cx.notify();
           else this.act(ask, answerCommand(ask, answer, words), cx);
         },
-        { primary: true, disabled: !ready(ask, value) || gated || Boolean(blocked) || Boolean(busy), tooltip: gated ? "Open the card first" : undefined }),
+        { primary: true, disabled: Boolean(hint), tooltip: hint }),
       blocked?.kind === "stale" && this.button(`${id}-keep`, kind === "text" ? "Keep answer" : "Keep note",
         (cx) => { ui.texts[kind === "text" ? draftId(ask) : noteId(ask)].revision = ask.revision; publish(); cx.notify(); }),
       kind === null && this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true }),
@@ -738,7 +746,7 @@ export default class OperatorAttention extends View {
     const close = () => closeOverlay(this.overlay);
     const page = v_flex().size_full().bg(t.surface)
       .child(h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
-        .child(div().flex_1().min_w(0).font_semibold().text_size(14).text_color(t.foreground).child(shown?.title ?? "Ask"))
+        .child(div().flex_1().min_w(0).font_semibold().text_size(14).text_color(t.foreground).child(this.words("card-title", shown?.title ?? "Ask")))
         .child(div().flex_none().text_color(t.dim).child("click outside or Esc to close"))
         .child(this.button("card-close", "Close", close)));
     if (!ask) {
@@ -764,12 +772,12 @@ export default class OperatorAttention extends View {
     return page
       .child(div().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(12).gap(8).text_size(13)
         .when(isAction(ask), (el) => el.child(div().font_semibold().text_color(t.accent).child("Action for you")))
-        .child(div().text_color(t.dim).child(this.about(ask)))
-        .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
+        .child(div().text_color(t.dim).child(this.words("card-about", this.about(ask))))
+        .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(this.words("card-detail", ask.detail))))
         .when(card !== undefined, (el) => el.child(div().text_color(t.foreground)
           .child(TextView.markdown("card-body", card).selectable(true))))))
       .child(v_flex().id("card-answer").flex_none().max_h(420).overflow_y_scroll().p(12).gap(5).border_t(1).border_color(t.border).text_size(13)
-        .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(fallback)))
+        .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(this.words("card-default", fallback))))
         .children(fields)
         .child(h_flex().gap(6).flex_wrap().children(buttons)));
   }

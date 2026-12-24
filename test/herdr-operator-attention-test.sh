@@ -39,6 +39,15 @@ assert.ok(a.needsCard(fresh) && !a.needsCard({ ...fresh, blocking: false }) && !
 assert.deepEqual(a.answerCommand(fresh, "y"), ["env", ["-u", "AKAGENT_TASK_ID", "-u", "AKAGENT_EXECUTION_ID", "-u", "AGENT_INBOX_MODE",
   "akagent", "operator", "answer", "new", "--choice", "y", "--expected-revision", "2", "--format", "json"]]);
 assert.deepEqual(a.answerCommand(old, "y")[1].slice(-4), ["--expected-revision", "0", "--format", "json"]);
+// Why Send is off, in the order the person can act on it.
+const hintFor = (value, extra) => a.sendHint(fresh, value, { sending: false, gated: false, blocked: null, ...extra });
+assert.equal(hintFor("y", { sending: true, gated: true }), "Sending…");
+assert.equal(hintFor(undefined, { gated: true }), "Open the card first");
+assert.equal(hintFor(undefined), "Pick an answer first");
+assert.equal(a.sendHint({ ...fresh, type: "text" }, " ", {}), "Type an answer first");
+assert.equal(hintFor("y", { blocked: { text: "Too long" } }), "Too long");
+assert.equal(hintFor("y"), undefined);
+assert.equal(a.literal("  # a *b* [c](d) <e> \\ f\n  g\n"), "\\# a \\*b\\* \\[c\\]\\(d\\) \\<e\\> \\\\ f\\\n\u00a0\u00a0g");
 assert.deepEqual(a.dismissCommand(fresh)[1].slice(-6), ["dismiss", "new", "--expected-revision", "2", "--format", "json"]);
 assert.deepEqual(a.readCommand(note)[1].slice(-5), ["ack-fyi", "--expected-revision", "note=0", "--format", "json"]);
 
@@ -241,6 +250,9 @@ export const el = () => {
     : name === "when" ? (on, build) => (on && build(self), self)
     : name === "on_click" ? (handler) => (target.click = handler, self)
     : name === "on_mouse_down" ? (_button, handler) => (target.down = handler, self)
+    : name === "tooltip" ? (text) => (target.hint = text, self)
+    : name === "border_dashed" ? () => (target.dashed = true, self)
+    : name === "selectable" ? (on) => (target.selects = on, self)
     : name === "on_mouse_move" ? (handler) => (target.move = handler, self)
     : () => self });
   return self;
@@ -261,7 +273,8 @@ export const TextareaState = { new: () => {
   return { value: () => value, set_value: (next) => { value = next; on.change?.({}, { notify: () => {} }); },
     on: (event, handler) => { on[event] = handler; }, focus: () => on.focus?.(), release: () => { value = undefined; } };
 } };
-export const TextView = { markdown: (_id, body) => { const node = el(); node.child(body); return node; } };
+// Shown as the app renders escaped Markdown: the words, without the escapes.
+export const TextView = { markdown: (_id, body) => { const node = el(); node.child(body.replace(/\\([^\n])/g, "$1").replace(/\\\n/g, "\n")); return node; } };
 export const Textarea = { new: (state) => { const node = el(); node.child(`box:${state.value()}`); return node; } };
 JS
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
@@ -556,10 +569,30 @@ assert.equal(boxOf(start({ part: "card", slot: "/q" }), "/q").value(), words);
 assert.equal(boxOf(panel, "/q").value(), words);
 closed.length = 0;
 
+// Send without a choice is off and says why, also after the large view was opened and closed.
+const sendOf = (node) => find(node, "Send");
+store.ui.picks = {};
+const offSend = (node, hint) => assert.deepEqual([sendOf(node).hint, sendOf(node).dashed], [hint, true]);
+offSend(row(panel, "q"), "Pick an answer first");
+click(start({ part: "card", slot: "/q" }).render(cx), "Close");
+assert.deepEqual(store.ui.picks, {}, "opening and closing picks nothing");
+offSend(row(panel, "q"), "Pick an answer first");
+click(row(panel, "q"), "Send");
+assert.equal(store.ui.jobs.length, 0);
+closed.length = 0;
+
+// Every word of the large view can be selected.
+const selectable = (node, words, inside = false) => typeof node === "string" ? inside && node === words
+  : (node?.kids ?? []).some((kid) => selectable(kid, words, inside || node.selects === true));
+page = modal.render(cx);
+for (const words of ["Ship it?", "The full detail"]) assert.ok(selectable(page, words), words);
+assert.ok(selectable(carded.render(cx), "The whole card of /c/card.md"));
+
 // A blocking approval with a card is sent only once the large view has read the card.
 const gate = { id: "g", type: "confirm", kind: "approval", blocking: true, title: "Approve", choices, artifact: "/g/card.md" };
 publishAsks([...raw, gate]);
 panel.syncBoxes(cx);
+offSend(row(panel, "g"), "Open the card first");
 click(row(panel, "g"), "yYes");
 click(row(panel, "g"), "Send");
 assert.equal(store.ui.jobs.length, 0, "not sent before the card was opened");
@@ -569,8 +602,10 @@ host.setShared = () => redraws++;
 await settle();
 assert.ok(redraws > 0, "the panel is told to draw again, so its Send opens");
 delete host.setShared;
+assert.ok(!("hint" in sendOf(row(panel, "g"))) && !("dashed" in sendOf(row(panel, "g"))));
 click(row(panel, "g"), "Send");
 assert.equal(store.ui.jobs.length, 1);
+assert.equal(find(row(panel, "g"), "Sending…").hint, "Sending…");
 store.ui.jobs.length = 0;
 store.ui.busy = null;
 publishAsks(raw);
