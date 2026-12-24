@@ -235,8 +235,75 @@ assert.deepEqual(old({ good: 1000 + 170_000 }), []);
 JS
 PATH="$tmp/fake:$PATH" node "$tmp/run/command.js"
 
+# What copying a selection in the card puts on the clipboard. The app reports the source offsets of
+# the first and last selected characters, so `from` and `to` are the words a selection starts and ends on.
+cp "$repo/herdr/mods/operator-attention/markdown.js" "$tmp/run/"
+cat > "$tmp/run/markdown.test.js" <<'JS'
+import assert from "node:assert/strict";
+import { markdownSlice } from "./markdown.js";
+
+const card = `## Plan
+
+- **Merge** the \`fix\` branch
+- See [the run](https://example.com/run_1) first
+  1. Open it
+  2. Read *every* line
+
+> Quoted **bold words** here
+
+| Host | State |
+|------|-------|
+| alpha | up |
+| beta | down |
+
+\`\`\`sh
+make verify
+make install
+\`\`\`
+
+Keep snake_case_names and 2 * 3 * 4.`;
+const copy = (from, to = from) => markdownSlice(card, card.indexOf(from), card.indexOf(to) + to.length);
+
+// The whole card comes back as written.
+assert.equal(markdownSlice(card, 0, card.length), card);
+assert.equal(copy("Plan", "* 4."), card);
+assert.equal(copy("Plan"), "## Plan");
+// Inline markup, also when only part of its words is selected.
+assert.equal(copy("Merge", "branch"), "- **Merge** the `fix` branch");
+assert.equal(copy("erg"), "**erg**");
+assert.equal(copy("fix"), "`fix`");
+assert.equal(copy("the run"), "[the run](https://example.com/run_1)");
+assert.equal(copy("run", "first"), "[run](https://example.com/run_1) first");
+assert.equal(copy("bold"), "**bold**");
+assert.equal(copy("snake_case_names", "4."), "snake_case_names and 2 * 3 * 4.");
+assert.equal(copy("case"), "case");
+// Lists, steps and quotes: starting or ending inside an item.
+assert.equal(copy("rge", "See"), "- **rge** the `fix` branch\n- See");
+assert.equal(copy("Open", "every"), "  1. Open it\n  2. Read *every*");
+assert.equal(copy("it\n", "Read"), "  1. it\n  2. Read");
+assert.equal(copy("Quoted", "words"), "> Quoted **bold words**");
+assert.equal(copy("words** here"), "**words** here");
+// Tables: one cell is its words; more is whole rows under the header.
+assert.equal(copy("alp"), "alp");
+assert.equal(copy("pha", "up"), "| Host | State |\n|------|-------|\n| alpha | up |");
+assert.equal(copy("beta", "down"), "| Host | State |\n|------|-------|\n| beta | down |");
+assert.equal(copy("State", "alpha"), "| Host | State |\n|------|-------|\n| alpha | up |");
+assert.equal(copy("Host", "State"), "| Host | State |\n|------|-------|");
+assert.equal(copy("words", "alpha"), "> **words** here\n\n| Host | State |\n|------|-------|\n| alpha | up |");
+assert.equal(copy("down", "verify"), "| Host | State |\n|------|-------|\n| beta | down |\n\n```sh\nmake verify\n```");
+// Code blocks: inside one it is the code; the whole of one or past it keeps the fences.
+assert.equal(copy("verify"), "verify");
+assert.equal(copy("verify", "make install"), "verify\nmake install");
+assert.equal(copy("make verify", "make install"), "```sh\nmake verify\nmake install\n```");
+assert.equal(copy("install", "Keep"), "```sh\nmake install\n```\n\nKeep");
+assert.equal(markdownSlice("a  b", 1, 3), "");
+const nested = "- Run:\n  ```\n  one\n  two\n  ```";
+assert.equal(markdownSlice(nested, nested.indexOf("ne"), nested.indexOf("two") + 3), "ne\ntwo");
+JS
+node "$tmp/run/markdown.test.js"
+
 # The row as main.js draws it, with stand-ins for the app's modules: no app or core is started.
-cp "$repo/herdr/mods/operator-attention/main.js" "$tmp/run/"
+cp "$repo/herdr/mods/operator-attention/main.js" "$repo/herdr/mods/operator-attention/markdown.js" "$tmp/run/"
 for module in gpui-kit gpui-base herdr; do
   mkdir -p "$tmp/run/node_modules/$module"
   printf '{"type":"module","exports":"./index.js"}\n' > "$tmp/run/node_modules/$module/package.json"
@@ -253,6 +320,8 @@ export const el = () => {
     : name === "on_mouse_down" ? (_button, handler) => (target.down = handler, self)
     : name === "tooltip" ? (text) => (target.hint = text, self)
     : name === "border_dashed" ? () => (target.dashed = true, self)
+    : name === "on_selection_change" ? (handler) => (target.select = handler, self)
+    : name === "on_action" ? (_action, handler) => (target.action = handler, self)
     : name === "selectable" ? (on) => (target.selects = on, self)
     : name === "on_mouse_move" ? (handler) => (target.move = handler, self)
     : () => self });
@@ -597,6 +666,25 @@ assert.ok(bodies(page).includes(a.literal(markup)) && !bodies(page).includes(mar
 assert.ok(selectable(page, "Default: Yes"));
 publishAsks(raw);
 assert.ok(selectable(carded.render(cx), "The whole card of /c/card.md"));
+// Copy over the card body: bound once, and it writes the selected part's source.
+{
+  const nodes = (node, key) => [...(typeof node === "object" && node && key in node ? [node] : []), ...(node?.kids ?? []).flatMap((kid) => nodes(kid, key))];
+  const bound = [], written = [];
+  const events = { ...cx, bind_keys: (keys) => bound.push(...keys), write_to_clipboard: (text) => written.push(text) };
+  const tree = carded.render(cx);
+  const [body] = nodes(tree, "select"), [wrap] = nodes(tree, "action");
+  const copy = () => wrap.action({}, events);
+  copy();
+  body.select(null, events);
+  assert.deepEqual([bound, written], [[], []]);
+  const at = body.markdown.indexOf("whole");
+  body.select({ text: "whole", range: { start: at, end: at + 5 } }, events);
+  copy();
+  body.select({ text: "as shown" }, events);
+  copy();
+  assert.deepEqual(written, ["whole", "as shown"]);
+  assert.deepEqual(bound.map((k) => [k.keystroke, k.context]), [["ctrl-c", "NeedsYouCard > TextView"], ["cmd-c", "NeedsYouCard > TextView"]]);
+}
 
 // A blocking approval with a card is sent only once the large view has read the card.
 const gate = { id: "g", type: "confirm", kind: "approval", blocking: true, title: "Approve", choices, artifact: "/g/card.md" };
@@ -724,7 +812,7 @@ PATH="$tmp/answer:$PATH" ANSWER_ARGS="$tmp/answer/args" node "$tmp/run/card.js"
 app=$tmp/app
 mkdir -p "$app/layouts"
 HERDR_APP_HOME="$app" "$repo/herdr/install-mod.sh" operator-attention >/dev/null
-for file in mod.json main.js asks.js bell.svg; do
+for file in mod.json main.js asks.js markdown.js bell.svg; do
   cmp -s "$repo/herdr/mods/operator-attention/$file" "$app/mods/operator-attention/$file" || assertion_failed "$file not installed"
 done
 node --check "$app/mods/operator-attention/main.js" 2>/dev/null ||

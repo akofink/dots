@@ -15,6 +15,7 @@ import {
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, isNotice, literal, sendHint,
 } from "./asks.js";
+import { markdownSlice } from "./markdown.js";
 
 const PANEL = "attention";
 const CHIP = "attention-chip";
@@ -27,6 +28,12 @@ const REMOTE_MS = 20_000;
 // The folder watch never fires for a WSL folder watched from the Windows app, so this is all it has.
 const LOCAL_MS = 10_000;
 const STALLED_MS = 300_000;
+// Copy over the card body, taken from the app's own TextView binding so it gives the Markdown source.
+// A binding at the same depth that is added later wins.
+const COPY_ACTION = "operator-attention.copy-markdown";
+const COPY_CONTEXT = "NeedsYouCard";
+const COPY_KEYS = ["ctrl-c", "cmd-c"];
+let copyBound = false;
 // A failed read is tried again after LOCAL_MS, then after twice as long each time, up to this. No
 // longer: this panel is how the operator sees questions.
 const MAX_WAIT_MS = 120_000;
@@ -635,6 +642,22 @@ export default class OperatorAttention extends View {
     return TextView.markdown(id, literal(text)).selectable(true);
   }
 
+  /** The card body. Copying a selection in it puts its Markdown source on the clipboard. */
+  cardText(card) {
+    const body = TextView.markdown("card-body", card).selectable(true).on_selection_change((selection, cx) => {
+      // The source is kept with the offsets: a redraw may bring a newer card.
+      this.selected = selection && { ...selection, card };
+      if (copyBound || !selection) return;
+      copyBound = true;
+      cx.bind_keys(COPY_KEYS.map((keystroke) => ({ keystroke, action: COPY_ACTION, context: `${COPY_CONTEXT} > TextView` })));
+    });
+    return div().key_context(COPY_CONTEXT).on_action(COPY_ACTION, (_event, cx) => {
+      if (!this.selected) return;
+      const { card, range, text } = this.selected;
+      cx.write_to_clipboard((range && markdownSlice(card, range.start, range.end)) || text);
+    }).child(body);
+  }
+
   /** What answering an ask takes: its choices, text boxes and buttons. `prefix` keeps ids apart. */
   answerParts(ask, cx, prefix) {
     const t = theme();
@@ -775,8 +798,7 @@ export default class OperatorAttention extends View {
         .when(isAction(ask), (el) => el.child(div().font_semibold().text_color(t.accent).child("Action for you")))
         .child(div().text_color(t.dim).child(this.words("card-about", this.about(ask))))
         .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(this.words("card-detail", ask.detail))))
-        .when(card !== undefined, (el) => el.child(div().text_color(t.foreground)
-          .child(TextView.markdown("card-body", card).selectable(true))))))
+        .when(card !== undefined, (el) => el.child(this.cardText(card).text_color(t.foreground)))))
       .child(v_flex().id("card-answer").flex_none().max_h(420).overflow_y_scroll().p(12).gap(5).border_t(1).border_color(t.border).text_size(13)
         .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(this.words("card-default", fallback))))
         .children(fields)

@@ -154,7 +154,9 @@ gets "Open inbox" for choice asks.
 A click anywhere on an ask, or "Open", shows it in a large dialog: its card, or its detail when it
 has none, above the same choices, note box and buttons. A click on a choice, a text box or a button
 does only that, and a drag opens nothing. The card is read only there, and the large view's title,
-detail and card text can be selected. A click outside or Esc closes
+detail and card text can be selected. Ctrl+C (or Cmd+C) on a selection in the card text copies its
+Markdown source: list and step markers, emphasis, code, quotes, links, and whole table rows under
+their header once it spans more than one cell. A click outside or Esc closes
 it, and what you picked and typed is kept. Sending from it closes it. An ask that closed while it was open
 cannot be answered there.
 
