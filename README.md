@@ -175,6 +175,13 @@ Optionally set `NOTES_TASK_PRUNE_REPOS=agent` to limit an enabled prune to the a
 the operator clone is not scanned and orphan retirement is skipped. Unset keeps the existing both-clone walk; other values hold.
 `notes-task inventory`, `notes-task prune --dry-run` and `notes-task reclaim --dry-run` remain available while it is off.
 
+A full `syncdots` also removes the `/tmp/claude-<uid>` scratch and task output folders of ended Claude Code sessions, through
+`child_scratch.py sweep` in the notes checkout. It removes a session only when every akagent execution naming it has ended,
+nothing running uses its folders and no git tree inside holds work kept nowhere else; everything else is kept and logged once
+in `~/.local/state/agent-workflow/scratch-sweep.log`, which also has one line per removal. Where `MACHINE_CLASS` is not
+`personal` or `agent`, syncs only list what would go until one has listed something; the next one removes. `--no-prune` and
+`NOTES_TASK_ENABLE_PRUNE=0` skip it, and `child_scratch.py sweep --dry-run` shows everything without removing.
+
 Retiring frees no disk: it moves a checkout into `.notes-task-retired`. Prune then runs
 reclaim, which deletes recovery checkouts that Git can rebuild and keeps their branches, so
 `notes-task open` recreates them at the same commit. Ignored files are not recreated; their copy stays

@@ -211,6 +211,33 @@ PRUNE_LOG_FILE="$prune_log" XDG_STATE_HOME="$tmpdir/full-preserve-state" \
   DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --no-prune --quiet
 [[ ! -e "$prune_log" ]] || assertion_failed 'the preservation flag allowed pruning in a full sync'
 [[ -f "$notes_repo/.sync-linked" ]] || assertion_failed 'the preservation flag also skipped skill links'
+# The session scratch sweep runs in a full sync only, with the machine class, and never fails the sync.
+sweep_log="$tmpdir/sweep.log"
+sweep_dir="$notes_repo/agents/skills/agent-orchestrator/scripts"
+mkdir -p "$sweep_dir" "$tmpdir/sweep-bin"
+cat > "$sweep_dir/child_scratch.py" <<'EOF'
+import os, sys
+with open(os.environ['SWEEP_LOG_FILE'], 'a') as log:
+    log.write(' '.join(sys.argv[1:]) + ' ' + os.environ.get('MACHINE_CLASS', '') + '\n')
+sys.exit(int(os.environ.get('SWEEP_EXIT', '0')))
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$tmpdir/sweep-bin/akagent"
+chmod +x "$tmpdir/sweep-bin/akagent"
+sweep_sync() {
+  PATH="$tmpdir/sweep-bin:$PATH" PRUNE_LOG_FILE="$prune_log" SWEEP_LOG_FILE="$sweep_log" MACHINE_CLASS=work \
+    HOME="$tmpdir/home" XDG_STATE_HOME="$tmpdir/sweep-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" "$@" 2>&1
+}
+sweep_sync --no-prune --quiet >/dev/null
+NOTES_TASK_ENABLE_PRUNE=0 sweep_sync --quiet >/dev/null
+DOTS_SYNC_NOTES_ONLY=1 sweep_sync --quiet >/dev/null
+[[ ! -e "$sweep_log" ]] || assertion_failed 'the scratch sweep ran while skipped'
+sweep_output=$(sweep_sync --quiet)
+[[ $(<"$sweep_log") == 'sweep --from-sync work' ]] || assertion_failed 'a full sync did not run the scratch sweep'
+[[ "$sweep_output" == *'  sweep,ok,'* ]] || assertion_failed 'the scratch sweep phase was not reported'
+sweep_output=$(SWEEP_EXIT=1 sweep_sync --quiet) || assertion_failed 'a failed scratch sweep failed the sync'
+[[ "$sweep_output" == *'  sweep,incomplete,'* ]] || assertion_failed 'a failed scratch sweep was not reported'
+rm -rf "$notes_repo/agents/skills" "$prune_log"
+
 # Unknown options fail before state or Git mutation, not silently ignore a misspelled safety flag.
 if XDG_STATE_HOME="$tmpdir/unknown-state" "$script" --no-prun >/dev/null 2>&1; then
   echo 'unknown preservation flag was accepted' >&2; exit 1

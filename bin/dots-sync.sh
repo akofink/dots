@@ -20,8 +20,8 @@ this text.
   --quiet         Suppress progress messages.
   --verbose       Show Git and link-setup output; otherwise only on failure.
   --no-prune      Preserve all notes task worktrees, branches, and ignored evidence;
-                  skip managed pruning for this invocation only.
-  NOTES_TASK_ENABLE_PRUNE=0 turns managed pruning off.
+                  skip managed pruning and the session scratch sweep for this invocation only.
+  NOTES_TASK_ENABLE_PRUNE=0 turns both off.
 
   With --quiet or no terminal on stdin, credential prompts are disabled and each
   network Git command is stopped after DOTS_SYNC_GIT_TIMEOUT seconds (120).
@@ -610,6 +610,24 @@ fi
 notes_status=0
 sync_repo "$notes_repo" rebase notes || notes_status=$?
 (( notes_status == 0 )) || sync_status=$notes_status
+# Removes the /tmp folders of ended agent sessions; the notes script holds the proof and logs each removal.
+# Never fails the sync. Turning pruning off turns this off too. MACHINE_CLASS comes from setup/env.sh, as
+# everywhere in dots; on any class but personal or agent the first sync with something to remove only shows it.
+sweep_session_scratch() {
+  local sweep="$notes_repo/agents/skills/agent-orchestrator/scripts/child_scratch.py"
+  [[ "$notes_only" != 1 && "$home_allowed" == 1 && "$no_prune" -ne 1 && "${NOTES_TASK_ENABLE_PRUNE:-1}" == 1 ]] || return 0
+  (( notes_status == 0 )) && [[ -f "$sweep" ]] && command -v python3 >/dev/null && command -v akagent >/dev/null || return 0
+  phase_begin sweep
+  if env DOTS_REPO="$dots_repo" DOTS_SETUP_ENV_ONLY=1 bash -c '
+    [[ -f "$DOTS_REPO/setup/util.sh" ]] && source "$DOTS_REPO/setup/util.sh" >/dev/null
+    export MACHINE_CLASS
+    exec python3 "$1" sweep --from-sync' bash "$sweep" >&2; then
+    phase_end ok
+  else
+    phase_end incomplete
+  fi
+}
+
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.
 notes_task="$dots_repo/bin/notes-task.py"
@@ -641,6 +659,7 @@ if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; t
     fi
   fi
 fi
+sweep_session_scratch
 sync_llm_skill_links || sync_status=$?
 refresh_herdr_mods
 
