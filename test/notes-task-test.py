@@ -1760,6 +1760,42 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertTrue(path.exists())
         self.assertFalse(self.sync_calls.exists())
 
+    def conflict_stderr(self, task, names):
+        """Publish a task whose files were added differently on main; return what publish said."""
+        path = Path(self.tool("open", task).stdout.strip())
+        for tree, side in ((path, "task side\n"), (self.notes, "main side\n")):
+            for name in names:
+                (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                (tree / name).write_text(side)
+                self.git(tree, "add", name)
+            self.git(tree, "commit", "--quiet", "-m", side.strip())
+        before = self.git(self.notes, "rev-parse", "main")
+        result = self.tool("publish", task, ok=False)
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), before)
+        self.assertEqual(self.git(self.notes, "status", "--porcelain"), "")
+        return result.stderr
+
+    def test_eval_code_conflict_prints_the_normal_steps(self):
+        stderr = self.conflict_stderr("evalcode", ["agents/evals/floor/arms.py", "agents/evals/x/wake.mjs",
+                                                   "agents/evals/x/fixture.c"])
+        self.assertIn("git rebase --continue", stderr)
+        self.assertNotIn("shared agent guidance", stderr)
+
+    def test_other_agents_conflicts_still_stop_for_the_operator(self):
+        names = ["AGENTS.md", "agents/directions.md", "agents/global-personal.md", "agents/guidance/x.md",
+                 "agents/skills/x/scripts/x.py", "agents/unknown/x.py", "agents/evals/README.md",
+                 "agents/evals/x/prompt.md", "agents/evals/x/cases.json", "agents/evals/x/containment.sb",
+                 "agents/evals/x/no-suffix", "agents/evals/skills/deny_bash_hook.py",
+                 "agents/evals/x/trial_guard.py", "agents/evals/hooks/x.py", "agents/evals/x/settings.py",
+                 "agents/evals/x/policy.py"]
+        for number, name in enumerate(names):
+            with self.subTest(name=name):
+                self.assertIn("conflicts in shared agent guidance", self.conflict_stderr(f"strict{number}", [name]))
+
+    def test_eval_code_beside_guidance_still_stops(self):
+        stderr = self.conflict_stderr("mixed", ["agents/evals/floor/arms.py", "agents/skills/x/SKILL.md"])
+        self.assertIn("conflicts in shared agent guidance", stderr)
+
     def test_publish_refuses_uncommitted_worktree(self):
         path = self.open_and_commit("t1")
         (path / "t1.md").write_text("unsaved\n")

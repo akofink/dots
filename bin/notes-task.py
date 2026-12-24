@@ -926,6 +926,15 @@ def rebase_in_progress(path):
             if Path(git("rev-parse", "--path-format=absolute", "--git-path", m, cwd=path)).exists()]
 
 
+def shared_guidance(path):
+    """True when a conflict in this notes path goes to the operator: the root AGENTS.md and everything under
+    agents/ except plain eval code. An eval file named as a hook, guard, settings or policy is not plain."""
+    evals = path.removeprefix("agents/evals/")
+    if evals != path and path.endswith((".py", ".mjs", ".c")):
+        return bool(re.search(r"hook|guard|settings|polic", evals, re.IGNORECASE))
+    return path in {"AGENTS.md", "agents"} or path.startswith("agents/")
+
+
 def integrate_linear(branch, path, attempts=3):
     """Rebase the local, unpushed task branch onto main, then fast-forward main; never a merge commit.
 
@@ -951,7 +960,7 @@ def integrate_linear(branch, path, attempts=3):
                 raise SystemExit(f"notes-task: {branch} rebase failed and the abort did not complete "
                                  f"({aborted.stderr.strip() or ', '.join(leftover)}); preserve and inspect {path} "
                                  "before retrying")
-            if any(c in {"AGENTS.md", "agents"} or c.startswith("agents/") for c in conflicts):
+            if any(shared_guidance(c) for c in conflicts):
                 raise SystemExit(f"notes-task: {branch} conflicts in shared agent guidance; the rebase was aborted. "
                                  "Preserve both sides and report the conflict to the primary; "
                                  "do not resolve by preference.")
