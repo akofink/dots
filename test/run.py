@@ -3,8 +3,8 @@
 
 Each job gets a scratch HOME and TMPDIR and only a few inherited variables, so caller settings,
 Git hook variables and live sync state cannot reach a test, on a laptop or in CI. New test files
-are picked up by name. TEST_JOBS overrides the worker count, which is three on a work machine and
-otherwise follows the CPU count.
+are picked up by name. TEST_JOBS overrides the worker count, which otherwise follows the cores free at the start
+(see worker_count).
 """
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
@@ -149,15 +149,20 @@ def run(base, search_path, number, name, command):
     return name, status, time.monotonic() - started, log.read_text(errors="replace")
 
 
-def worker_count(environ=None, cpus=None):
-    """How many tests run at once: TEST_JOBS when set; three on a work machine, where starting a process is
-    slow and more workers pushed tests past TIMEOUT; otherwise one per CPU, between 4 and 16."""
+def worker_count(environ=None, cpus=None, load=None):
+    """How many tests run at once: TEST_JOBS when set. Otherwise at most three on a work machine, where
+    starting a process is slow and more workers pushed tests past TIMEOUT, and elsewhere one per CPU,
+    between 4 and 16; then no more than the cores free at the start (CPUs less the one-minute load), and
+    at least 2. CI has its runner to itself, so it takes the whole limit whatever its setup left behind."""
     environ = os.environ if environ is None else environ
     if environ.get("TEST_JOBS"):
         return int(environ["TEST_JOBS"])
-    if environ.get("MACHINE_CLASS") == "work":
-        return 3
-    return max(4, min(16, (os.cpu_count() if cpus is None else cpus) or 4))
+    cpus = (os.cpu_count() if cpus is None else cpus) or 4
+    limit = 3 if environ.get("MACHINE_CLASS") == "work" else max(4, min(16, cpus))
+    if environ.get("CI"):
+        return limit
+    load = os.getloadavg()[0] if load is None else load
+    return max(2, min(limit, cpus - round(load)))
 
 
 def main():

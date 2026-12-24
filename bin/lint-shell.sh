@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # ShellCheck the given scripts (default: every *.sh in the repository), one process per file in
 # parallel. The one lint command: `make check`, and so `make verify` in pre-commit and CI.
-# Overrides: SHELLCHECK, SHELLCHECK_ARGS, SHELLCHECK_JOBS.
+# Overrides: SHELLCHECK, SHELLCHECK_ARGS, SHELLCHECK_JOBS. Without the last, the job count is the
+# cores free at the start (at least 2), or every core in CI.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 export SHELLCHECK="${SHELLCHECK:-shellcheck}"
 export SHELLCHECK_ARGS="${SHELLCHECK_ARGS:---severity=warning}"
-jobs="${SHELLCHECK_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+jobs="${SHELLCHECK_JOBS:-$(python3 -c '
+import os
+cpus = os.cpu_count() or 4
+print(cpus if os.environ.get("CI") else max(2, cpus - round(os.getloadavg()[0])))' 2>/dev/null || echo 2)}"
 
 if ! command -v "$SHELLCHECK" >/dev/null 2>&1; then
   echo "lint-shell: $SHELLCHECK is required (apt, brew or pip install shellcheck-py)" >&2

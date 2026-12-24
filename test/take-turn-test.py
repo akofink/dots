@@ -69,6 +69,16 @@ class TakeTurnTest(unittest.TestCase):
     def status(self):
         return subprocess.check_output([WRAPPER, "--status"], env=self.env, text=True, timeout=PATIENCE)
 
+    def test_the_command_runs_niced_without_adding_up(self):
+        base = os.nice(0)
+        show = [sys.executable, "-c", "import os; print(os.nice(0))"]
+        for arguments, env, expected in (([], {}, max(base, 10)), ([WRAPPER, "other", "--"], {}, max(base, 10)),
+                                         ([], {"TAKE_TURN_NICE": "0"}, base)):
+            with self.subTest(arguments=arguments, env=env):
+                process = self.start("--", *arguments, *show, **env)
+                self.assertEqual(process.wait(timeout=PATIENCE), 0)
+                self.assertEqual(int(process.output().split()[-1]), expected)
+
     def test_waiter_names_holder_and_runs_once_it_is_sigkilled(self):
         holder = self.hold(AKAGENT_TASK_ID="first-task")
         waiter = self.wait_behind(holder)

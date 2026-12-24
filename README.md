@@ -593,9 +593,10 @@ without the noisier informational suggestions. Each file is checked on its own b
 missing; elsewhere each test needing it is reported as `NOT RUN`, with a final count, and does not block the
 commit. A missing `shellcheck` always fails.
 
-Tests run several at once: three on a work machine (`MACHINE_CLASS=work`), where starting a process is slow
-and more workers push tests past their time limit, and otherwise one per CPU, between 4 and 16.
-`TEST_JOBS=<n>` overrides either.
+Tests run several at once: at most three on a work machine (`MACHINE_CLASS=work`), where starting a process is
+slow and more workers push tests past their time limit, and otherwise one per CPU, between 4 and 16; then no more
+than the cores free at the start (CPUs less the one-minute load), and at least 2. CI takes the whole limit.
+`TEST_JOBS=<n>` overrides the count (`SHELLCHECK_JOBS=<n>` for the lint).
 
 Shell tests support the stock macOS Bash 3.2. Use `[[ condition ]] || assertion_failed 'reason'`
 (or an explicit `if` with a failure branch), including for arithmetic assertions. Bash 3.2 can

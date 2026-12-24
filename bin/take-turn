@@ -6,6 +6,8 @@
 
 The lock is held by this process, not the command, so the kernel releases it when the command ends
 or either process is killed. A nested take-turn for an ID the caller already holds runs at once.
+The command runs at niceness 10, or the caller's own if higher; TAKE_TURN_NICE=<n> sets another
+floor, and 0 leaves the caller's niceness alone.
 """
 import fcntl
 import json
@@ -19,6 +21,7 @@ import tempfile
 import time
 
 DIRECTORY = Path.home() / ".cache" / "take-turn"
+NICE = 10
 HELD = "TAKE_TURN_HELD"  # space-separated ID=pid of the take-turn processes above this one
 
 
@@ -203,6 +206,13 @@ def run(command):
     for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(number) != signal.SIG_IGN:
             signal.signal(number, forward)
+    try:
+        wanted = int(os.environ.get("TAKE_TURN_NICE") or NICE)
+    except ValueError:
+        say("TAKE_TURN_NICE is not a number")
+        return 2
+    # A floor, not an increment: nested turns and `nice take-turn` must not add up.
+    os.nice(max(0, wanted - os.nice(0)))
     try:
         child = subprocess.Popen(command, close_fds=False)
     except OSError as error:

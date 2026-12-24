@@ -39,20 +39,30 @@ class WorkerCountTest(unittest.TestCase):
     def test_a_work_machine_runs_three_at_once_however_many_cpus_it_has(self):
         for cpus in (2, 12, 64):
             with self.subTest(cpus=cpus):
-                self.assertEqual(run.worker_count({"MACHINE_CLASS": "work"}, cpus=cpus), 3)
+                self.assertEqual(run.worker_count({"MACHINE_CLASS": "work"}, cpus=cpus, load=0), 3 if cpus > 2 else 2)
 
     def test_other_machines_follow_the_cpu_count_between_4_and_16(self):
         for environ in ({}, {"MACHINE_CLASS": "personal"}, {"MACHINE_CLASS": ""}, {"MACHINE_CLASS": "agent"}):
-            for cpus, expected in ((1, 4), (8, 8), (64, 16), (0, 4)):
+            for cpus, expected in ((1, 2), (8, 8), (64, 16), (0, 4)):
                 with self.subTest(environ=environ, cpus=cpus):
-                    self.assertEqual(run.worker_count(environ, cpus=cpus), expected)
+                    self.assertEqual(run.worker_count(environ, cpus=cpus, load=0), expected)
 
     def test_test_jobs_overrides_either_default(self):
         self.assertEqual(run.worker_count({"TEST_JOBS": "7", "MACHINE_CLASS": "work"}, cpus=12), 7)
         self.assertEqual(run.worker_count({"TEST_JOBS": "2"}, cpus=12), 2)
 
     def test_an_empty_test_jobs_is_ignored(self):
-        self.assertEqual(run.worker_count({"TEST_JOBS": "", "MACHINE_CLASS": "work"}, cpus=12), 3)
+        self.assertEqual(run.worker_count({"TEST_JOBS": "", "MACHINE_CLASS": "work"}, cpus=12, load=0), 3)
+
+    def test_busy_cores_are_left_alone_down_to_a_floor_of_two(self):
+        for load, expected in ((0.4, 12), (5.0, 7), (10.6, 2), (43.0, 2)):
+            with self.subTest(load=load):
+                self.assertEqual(run.worker_count({}, cpus=12, load=load), expected)
+        self.assertEqual(run.worker_count({"MACHINE_CLASS": "work"}, cpus=12, load=40), 2)
+
+    def test_ci_takes_the_whole_limit_and_test_jobs_beats_the_load(self):
+        self.assertEqual(run.worker_count({"CI": "true"}, cpus=4, load=6), 4)
+        self.assertEqual(run.worker_count({"TEST_JOBS": "8"}, cpus=12, load=40), 8)
 
 
 if __name__ == "__main__":
