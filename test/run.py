@@ -3,7 +3,8 @@
 
 Each job gets a scratch HOME and TMPDIR and only a few inherited variables, so caller settings,
 Git hook variables and live sync state cannot reach a test, on a laptop or in CI. New test files
-are picked up by name. TEST_JOBS overrides the worker count, which otherwise follows the cores free at the start
+are picked up by name. A run niceness-floors itself and waits its turn under bin/take-turn, so two suites on one
+machine, this one or the notes runner, never run side by side. TEST_JOBS overrides the worker count, which otherwise follows the cores free at the start
 (see worker_count).
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -165,7 +166,16 @@ def worker_count(environ=None, cpus=None, load=None):
     return max(2, min(limit, cpus - round(load)))
 
 
+def take_turn():
+    """Start over under take-turn unless a caller already holds the default turn, and run niced."""
+    if "default=" not in os.environ.get("TAKE_TURN_HELD", ""):
+        os.execv(sys.executable, [sys.executable, str(TEST.parent / "bin" / "take-turn"), "--",
+                                  sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+    os.nice(max(0, int(os.environ.get("TAKE_TURN_NICE") or 10) - os.nice(0)))
+
+
 def main():
+    take_turn()
     started = time.monotonic()
     os.umask(0o022)  # as on CI; some tools refuse group-writable state
     # A short real path: tmux and test sockets live below it.

@@ -34,7 +34,10 @@ fi
 # Buffer each file's report so parallel output does not interleave. xargs exits nonzero when any
 # invocation does.
 # shellcheck disable=SC2016 # expanded by the child shell
-list "$@" | xargs -0 -n 1 -P "$jobs" sh -c '
+# Niced here too: not every caller runs under take-turn.
+now=$(nice)
+floor=${TAKE_TURN_NICE:-10}
+list "$@" | nice -n "$((now < floor ? floor - now : 0))" xargs -0 -n 1 -P "$jobs" sh -c '
   out=$("$SHELLCHECK" $SHELLCHECK_ARGS "$1" 2>&1)
   status=$?
   [ -z "$out" ] || printf "%s\n" "$out"
