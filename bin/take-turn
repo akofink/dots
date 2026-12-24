@@ -154,6 +154,10 @@ def waiters_ahead(directory, mine=None):
 def status():
     found = False
     for directory in sorted(DIRECTORY.glob("*/")):
+        # A waiter that died before renaming its record leaves it under the temporary name, which no
+        # run lists or removes. A live one locks the file before writing to it, so scrub leaves it be.
+        for temporary in directory.glob("new-*"):
+            scrub(temporary)
         holder = inspect(directory / "holder.lock")
         if holder:
             found = True

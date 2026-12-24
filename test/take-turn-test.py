@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 WRAPPER = str(Path(__file__).resolve().parent.parent / "bin" / "take-turn")
 PATIENCE = 60  # seconds; only reached when something is broken or the machine is very loaded
@@ -225,7 +227,9 @@ class TakeTurnTest(unittest.TestCase):
         # The second pid is alive but holds no lock: the lock, not the pid, says who is gone.
         records = [self.old_record(root / "default" / "holder.lock", dead.pid),
                    self.old_record(root / "other" / "holder.lock", os.getpid()),
-                   self.old_record(root / "other" / "waiting-new-gone", dead.pid)]
+                   self.old_record(root / "other" / "waiting-new-gone", dead.pid),
+                   # Left by a waiter that died between writing its record and renaming it.
+                   self.old_record(root / "other" / "new-gone", dead.pid)]
         self.assertEqual(self.status(), "nobody is holding or waiting\n")
         for path in records:
             with self.subTest(path=path.relative_to(root)):
@@ -235,7 +239,9 @@ class TakeTurnTest(unittest.TestCase):
 
     def test_old_records_of_live_holders_are_untouched_until_they_end(self):
         directory = self.tmp / ".cache" / "take-turn" / "default"
-        paths = [self.old_record(directory / name, os.getpid()) for name in ("holder.lock", "waiting-new-live")]
+        # status skips a locked record before scrubbing it, except a new-* one: that one needs scrub's own lock.
+        names = ("holder.lock", "waiting-new-live", "new-live")
+        paths = [self.old_record(directory / name, os.getpid()) for name in names]
         before = [path.read_bytes() for path in paths]
         files = [path.open() for path in paths]
         for file in files:
@@ -248,6 +254,20 @@ class TakeTurnTest(unittest.TestCase):
         self.status()
         for path in paths:
             self.assertNotIn("secret-value", path.read_text())
+
+    def test_scrub_reads_again_once_it_holds_the_lock(self):
+        path = self.old_record(self.tmp / "holder.lock", os.getpid())
+        successor = json.dumps({"pid": os.getpid(), "who": "next", "since": 2.5, "what": "", "program": "true"})
+        flock = fcntl.flock
+
+        def replaced_first(file, operation):
+            path.write_text(successor)  # a holder came and went between the first read and the lock
+            flock(file, operation)
+
+        scrub = runpy.run_path(WRAPPER)["scrub"]
+        with mock.patch.object(fcntl, "flock", replaced_first):
+            scrub(path)
+        self.assertEqual(path.read_text(), successor)
 
     def test_status_never_shows_the_dead(self):
         self.assertEqual(self.status(), "nobody is holding or waiting\n")
