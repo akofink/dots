@@ -23,6 +23,13 @@ if [[ -z "$changed" ]]; then
 fi
 [[ "$changed" != 0 ]] || exit 0
 
+# One turn for the whole loop, taken only if free: the suite before this may already have waited its
+# share of the commit, and these run one at a time.
+if [[ "${1:-}" != --in-turn ]]; then
+  DOTS_NOTES_TASK_CHANGED=$changed TAKE_TURN_WAIT=0 exec "$root/bin/take-turn" -- \
+    bash "$root/bin/check-notes-consumers.sh" --in-turn
+fi
+
 # Selected by what they name, so a new caller is picked up. They find the tool below HOME or on PATH,
 # so both are pointed at this tree.
 files=$(git -C "$notes" grep -l -F 'notes-task.py' -- 'agents/*test_*.py') || {
@@ -37,6 +44,6 @@ ln -s "$root/bin/notes-task.py" "$home/bin/notes-task"
 failed=0
 while IFS= read -r file; do
   echo "notes test: $file"
-  HOME="$home" PATH="$home/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 nice python3 "$notes/$file" </dev/null || failed=1
+  HOME="$home" PATH="$home/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 python3 "$notes/$file" </dev/null || failed=1
 done <<<"$files"
 exit "$failed"

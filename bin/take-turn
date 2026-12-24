@@ -8,6 +8,8 @@ The lock is held by this process, not the command, so the kernel releases it whe
 or either process is killed. A nested take-turn for an ID the caller already holds runs at once.
 The command runs at niceness 10, or the caller's own if higher; TAKE_TURN_NICE=<n> sets another
 floor, and 0 leaves the caller's niceness alone.
+TAKE_TURN_WAIT=<seconds> bounds the wait: after it the command runs anyway, without the turn, and
+finds TAKE_TURN_EXPIRED set to the ID. The test runners use it so a commit is not held for long.
 """
 import fcntl
 import json
@@ -148,14 +150,15 @@ def announce_waiting(directory, command):
     return path, descriptor
 
 
-def acquire(identifier, command):
-    """A descriptor holding the ID's lock, once nobody else does."""
+def acquire(identifier, command, limit=None):
+    """A descriptor holding the ID's lock, once nobody else does; None after `limit` seconds."""
     directory = DIRECTORY / identifier
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "holder.lock"
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     waiting = None
     remind = 0.0
+    deadline = None if limit is None else time.monotonic() + limit
     try:
         while True:
             # Waiters are served in arrival order: take the lock only with nobody live ahead. Processes
@@ -175,6 +178,9 @@ def acquire(identifier, command):
                 described = f"held by {holder[1]} for {holder[0]}s {holder[2]}" if holder else "queued behind other waiters"
                 say(f"waiting for {identifier}, {described}")
                 remind = time.monotonic() + 60
+            if deadline is not None and time.monotonic() >= deadline:
+                os.close(descriptor)
+                return None
             time.sleep(0.2)
     finally:
         if waiting:
@@ -244,16 +250,28 @@ def main(arguments):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identifier):
         say(f"invalid ID {identifier!r}: use letters, digits, '.', '_' and '-'")
         return 2
+    # Both are for this take-turn alone, not for whatever the command starts.
+    limit = os.environ.pop("TAKE_TURN_WAIT", "")
+    os.environ.pop("TAKE_TURN_EXPIRED", None)
+    try:
+        limit = float(limit) if limit else None
+    except ValueError:
+        say("TAKE_TURN_WAIT is not a number")
+        return 2
     if not already_held(identifier):
         # While waiting there is nothing to clean up that the kernel does not.
         if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
             signal.signal(signal.SIGINT, signal.SIG_DFL)
         try:
-            acquire(identifier, command)
+            descriptor = acquire(identifier, command, limit)
         except OSError as error:
             say(f"cannot lock {identifier}: {error}")
             return 125
-        os.environ[HELD] = f"{os.environ.get(HELD, '')} {identifier}={os.getpid()}".strip()
+        if descriptor is None:
+            say(f"still waiting for {identifier} after {limit:g}s, running without the turn")
+            os.environ["TAKE_TURN_EXPIRED"] = identifier
+        else:
+            os.environ[HELD] = f"{os.environ.get(HELD, '')} {identifier}={os.getpid()}".strip()
     return run(command)
 
 

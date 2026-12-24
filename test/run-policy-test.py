@@ -4,6 +4,7 @@ and how many tests run at once."""
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("run", Path(__file__).resolve().parent / "run.py")
 run = importlib.util.module_from_spec(spec)
@@ -59,6 +60,18 @@ class WorkerCountTest(unittest.TestCase):
             with self.subTest(load=load):
                 self.assertEqual(run.worker_count({}, cpus=12, load=load), expected)
         self.assertEqual(run.worker_count({"MACHINE_CLASS": "work"}, cpus=12, load=40), 2)
+
+    def test_a_run_whose_turn_never_came_takes_two(self):
+        self.assertEqual(run.worker_count({"TAKE_TURN_EXPIRED": "default"}, cpus=12, load=0), 2)
+        self.assertEqual(run.worker_count({"TAKE_TURN_EXPIRED": "default", "TEST_JOBS": "5"}, cpus=12, load=0), 5)
+
+    def test_busy_cores_is_within_the_machine(self):
+        self.assertTrue(-0.01 <= run.busy_cores(4, interval=0.05) <= 4.01 or not Path("/proc/stat").exists())
+
+    def test_without_proc_busy_cores_comes_from_ps(self):
+        with mock.patch("builtins.open", side_effect=OSError), \
+                mock.patch.object(run.subprocess, "check_output", return_value=" 150.0\n  50.0\n"):
+            self.assertEqual(run.busy_cores(4), 2.0)
 
     def test_ci_takes_the_whole_limit_and_test_jobs_beats_the_load(self):
         self.assertEqual(run.worker_count({"CI": "true"}, cpus=4, load=6), 4)

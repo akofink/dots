@@ -595,9 +595,9 @@ commit. A missing `shellcheck` always fails.
 
 Tests run several at once: at most three on a work machine (`MACHINE_CLASS=work`), where starting a process is
 slow and more workers push tests past their time limit, and otherwise one per CPU, between 4 and 16; then no more
-than the cores free at the start (CPUs less the one-minute load), and at least 2. CI takes the whole limit.
-`make test` also nices itself and waits its turn under `take-turn`, as the notes runner does, so two suites
-never run side by side. `TEST_JOBS=<n>` overrides the count (`SHELLCHECK_JOBS=<n>` for the lint).
+than the cores free at the start (a short `/proc/stat` sample, or `ps` on macOS), and at least 2. CI takes the whole limit.
+`make test` also nices itself and takes its turn under `take-turn`, as the notes runner does, so two suites do
+not run side by side; after 60 seconds (`TAKE_TURN_WAIT`) it stops waiting and runs beside the other at 2. `TEST_JOBS=<n>` overrides the count (`SHELLCHECK_JOBS=<n>` for the lint).
 
 When a change touches `bin/notes-task.py`, `make verify` also runs the tests in the notes checkout (`NOTES_REPO`)
 that call it, against this tree; without that checkout, CI included, it reports them as `NOT RUN`.

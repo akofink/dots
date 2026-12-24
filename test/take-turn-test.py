@@ -79,6 +79,15 @@ class TakeTurnTest(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=PATIENCE), 0)
                 self.assertEqual(int(process.output().split()[-1]), expected)
 
+    def test_a_bounded_wait_runs_the_command_without_the_turn(self):
+        self.hold()
+        show = ("import os; print('ran', os.environ.get('TAKE_TURN_EXPIRED'), "
+                "os.environ.get('TAKE_TURN_WAIT'), os.environ.get('TAKE_TURN_HELD'))")
+        process = self.start("--", sys.executable, "-c", show, TAKE_TURN_WAIT="0.5")
+        self.assertEqual(process.wait(timeout=PATIENCE), 0)
+        self.assertIn("running without the turn", process.output())
+        self.assertIn("ran default None None", process.output())
+
     def test_waiter_names_holder_and_runs_once_it_is_sigkilled(self):
         holder = self.hold(AKAGENT_TASK_ID="first-task")
         waiter = self.wait_behind(holder)
