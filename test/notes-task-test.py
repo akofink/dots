@@ -1796,6 +1796,11 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         stderr = self.conflict_stderr("mixed", ["agents/evals/floor/arms.py", "agents/skills/x/SKILL.md"])
         self.assertIn("conflicts in shared agent guidance", stderr)
 
+    def test_guidance_conflict_with_a_name_git_would_quote_still_stops(self):
+        self.git(self.notes, "config", "core.quotePath", "true")
+        stderr = self.conflict_stderr("quoted", ["agents/skills/x/\u00e9.md"])
+        self.assertIn("conflicts in shared agent guidance", stderr)
+
     def test_publish_refuses_uncommitted_worktree(self):
         path = self.open_and_commit("t1")
         (path / "t1.md").write_text("unsaved\n")

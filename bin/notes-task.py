@@ -953,7 +953,9 @@ def integrate_linear(branch, path, attempts=3):
         base = "origin/main" if is_ancestor("main", "origin/main") else "main"
         rebased = subprocess.run(["git", "-C", str(path), "rebase", base], text=True, capture_output=True)
         if rebased.returncode != 0:
-            conflicts = git("diff", "--name-only", "--diff-filter=U", cwd=path, check=False).splitlines()
+            # -z: without it git quotes unusual names, which would slip past shared_guidance.
+            listed = git("diff", "--name-only", "-z", "--diff-filter=U", cwd=path, check=False, raw=True)
+            conflicts = [name for name in listed.split("\0") if name]
             aborted = subprocess.run(["git", "-C", str(path), "rebase", "--abort"], text=True, capture_output=True)
             leftover = rebase_in_progress(path)
             if leftover:
