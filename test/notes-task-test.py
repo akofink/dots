@@ -704,7 +704,7 @@ else:
         self.open_and_commit("edit-old", f"{self.TOKEN}\nan unrelated line\n", name="old.md")
         self.assertIn("published docs/edit-old", self.tool("publish", "edit-old").stdout)
 
-    def dispatched(self, task_id, *paths, parent="lead-1"):
+    def dispatched(self, task_id, *paths, parent="lead-1", key="supervision"):
         """A task worktree holding one commit of `paths`, plus the output check the integration clone carries."""
         check = self.notes / "agents/skills/agent-orchestrator/scripts/check-output-paths"
         if not check.exists():
@@ -724,7 +724,7 @@ sys.exit(1 if held else 0)
         self.tool("open", task_id)
         value = json.dumps({"parent_task": parent})
         self.tasks.write_text(json.dumps({"tasks": [{"id": task_id, "status": "active", "resources": [],
-                                                     "metadata": {f"supervision.{task_id}-01": value}}]}))
+                                                     "metadata": {f"{key}.{task_id}-01": value}}]}))
         worktree = self.wt_root / task_id
         for name in paths:
             (worktree / name).parent.mkdir(parents=True, exist_ok=True)
@@ -750,6 +750,13 @@ sys.exit(1 if held else 0)
         self.assertIn("--allow-path", result.stderr)
         self.assertIn("lead-1", result.stderr)
         self.assertEqual(self.git(self.notes, "rev-parse", "main"), before)
+        self.assertNotIn("shared.md", self.remote_files())
+
+    def test_publish_holds_a_child_dispatched_from_another_machine(self):
+        self.dispatched("child-1", self.REPORT, "shared.md", key="remote-parent")
+        result = self.tool("publish", "child-1", ok=False)
+        self.assertIn("\n  shared.md\n", result.stderr)
+        self.assertIn("lead-1", result.stderr)
         self.assertNotIn("shared.md", self.remote_files())
 
     def test_publish_passes_an_allowed_path_for_a_dispatched_task(self):

@@ -1143,7 +1143,8 @@ def dispatch_parent(task_id):
     record = detail.get("task") if isinstance(detail, dict) else None
     metadata = record.get("metadata") if isinstance(record, dict) else None
     for key, value in (metadata or {}).items():
-        if key.startswith("supervision."):
+        # A remote child's task names its parent under its own key, which no watcher or check-in reads.
+        if key.startswith(("supervision.", "remote-parent.")):
             try:
                 parent = json.loads(value).get("parent_task")
             except (json.JSONDecodeError, AttributeError, TypeError):
