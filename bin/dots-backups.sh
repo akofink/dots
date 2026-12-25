@@ -239,6 +239,9 @@ same_contents() {
     return
   fi
 
+  # A link preserves no contents of its own, whatever its target holds today.
+  [[ -L "$left" || -L "$right" ]] && return 1
+
   if [[ -f "$left" && -f "$right" ]]; then
     cmp -s -- "$left" "$right"
     return

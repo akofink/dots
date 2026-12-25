@@ -93,4 +93,15 @@ HOME="$home_three" DOTS_BACKUP_DIR="$tmp_root/backups-three" "$script" --root "$
 assert_missing "$tmp_root/backups-three/$home_three/.zshrc.old.240102000000"
 assert_exists "$home_three/private.old.240102000000"
 
+# A newer backup that is only a link preserves nothing: the older file stays.
+home_four="$tmp_root/home-four"
+backups_four="$tmp_root/backups-four/$home_four"
+mkdir -p "$home_four" "$backups_four"
+printf 'different\n' > "$home_four/.zshrc"
+printf 'only copy\n' > "$backups_four/.zshrc.old.240101000000"
+printf 'only copy\n' > "$home_four/elsewhere"
+ln -s "$home_four/elsewhere" "$backups_four/.zshrc.old.240102000000"
+HOME="$home_four" DOTS_BACKUP_DIR="$tmp_root/backups-four" "$script" --root "$home_four" --prune >/dev/null
+assert_exists "$backups_four/.zshrc.old.240101000000"
+
 printf 'dots-backups-test: ok\n'
