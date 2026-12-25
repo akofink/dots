@@ -427,8 +427,8 @@ backup_destination_if_needed() {
   timestamp=$(date +%y%m%d%H%M%S) || fatal "Failed to generate backup timestamp"
   local backup
   backup="$(backup_path_prefix "$destination").old.$timestamp"
-  mkdir -p "$(dirname -- "$backup")"
-  mv "$destination" "$backup"
+  # Checked here: callers run with errexit off, and a rewrite must never follow a failed backup.
+  mkdir -p "$(dirname -- "$backup")" && mv "$destination" "$backup" || fatal "Failed to back up $destination"
 }
 
 install_symlink() {

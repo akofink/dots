@@ -43,4 +43,13 @@ eval_template "$test_root/template" "$HOME/.rc" ''
 [[ $(<"$test_root/mine") == mine ]] || assertion_failed 'a rewrite went through a symlink into its target'
 [[ ! -L "$HOME/.rc" && $(<"$HOME/.rc") == managed ]] || assertion_failed 'the destination was not rendered'
 
+# A backup that cannot be made stops the rewrite, even where the caller has turned errexit off.
+printf 'keep me\n' > "$HOME/.profile-like"
+printf 'not a directory\n' > "$test_root/blocked"
+(
+  DOTS_BACKUP_DIR="$test_root/blocked"
+  eval_template "$test_root/template" "$HOME/.profile-like" ''
+) >/dev/null 2>&1 || true
+[[ $(<"$HOME/.profile-like") == 'keep me' ]] || assertion_failed 'a failed backup was followed by an overwrite'
+
 printf 'util-backups-test: ok\n'
