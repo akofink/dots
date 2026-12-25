@@ -4684,13 +4684,20 @@ scope["rename_no_replace"] = tagged
         (folder / "run" / "rows.jsonl").write_text("row\n")
         return folder.resolve()
 
+    def git_as(self, repo, email, *args):
+        """`git` as `email`, named for the part before the @: said by variables, not settings."""
+        who = {f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER")
+               for key, value in (("NAME", email.split("@")[0]), ("EMAIL", email))}
+        return subprocess.run(["git", "-C", str(repo), *args], env={**self.env, **who},
+                              check=True, text=True, capture_output=True).stdout.strip()
+
     def work_repository(self, folder, email="a@person.dev"):
         """A clean repository with one commit that nothing else holds."""
         folder.mkdir(parents=True)
         self.git(folder, "init", "--quiet")
         (folder / "app.py").write_text("work\n")
         self.git(folder, "add", "-A")
-        self.git(folder, "-c", "user.name=a", "-c", f"user.email={email}", "commit", "--quiet", "-m", "work")
+        self.git_as(folder, email, "commit", "--quiet", "-m", "work")
         return folder
 
     def expire(self, *flags):
@@ -4807,7 +4814,7 @@ scope["rename_no_replace"] = tagged
         (untracked / "new").write_text("new\n")
         stashed = self.work_repository(folder / "stashed", email="t@t")
         (stashed / "app.py").write_text("stash me\n")
-        self.git(stashed, "-c", "user.name=t", "-c", "user.email=t@t", "stash", "--quiet")
+        self.git_as(stashed, "t@t", "stash", "--quiet")
         out_worktree = self.work_repository(folder / "lends", email="t@t")
         self.git(out_worktree, "worktree", "add", "--quiet", "--detach", str(self.root / "lent"))
         self.git(outside, "worktree", "add", "--quiet", "--detach", str(folder / "borrowed"))
@@ -4843,13 +4850,17 @@ scope["rename_no_replace"] = tagged
 
     def network_clone(self, folder, source):
         """A clone that recorded `URL` as where it came from, without a network."""
-        self.git(self.root, "-c", f"url.{source}.insteadOf={self.URL}", "clone", "--quiet", self.URL, str(folder))
+        self.git(self.root, "clone", "--quiet", "--no-local", str(source), str(folder))
+        self.git(folder, "remote", "set-url", "origin", self.URL)
+        for log in (folder / ".git" / "logs").rglob("*"):
+            if log.is_file():
+                log.write_text(log.read_text().replace(f"clone: from {source}", f"clone: from {self.URL}"))
         return folder
 
     def commit_work(self, repo):
         (repo / "mine").write_text("work\n")
         self.git(repo, "add", "-A")
-        self.git(repo, "-c", "user.name=a", "-c", "user.email=a@person.dev", "commit", "--quiet", "-m", "mine")
+        self.git_as(repo, "a@person.dev", "commit", "--quiet", "-m", "mine")
 
     @deletes
     def test_expiry_takes_only_what_the_cloned_remote_holds(self):
@@ -4869,7 +4880,7 @@ scope["rename_no_replace"] = tagged
         mixed = self.work_repository(folder / "mixed", email="t@t")
         self.commit_work(mixed)
         tagged = self.network_clone(folder / "tagged", source)
-        self.git(tagged, "-c", "user.name=a", "-c", "user.email=a@person.dev", "tag", "-a", "-m", "note", "local")
+        self.git_as(tagged, "a@person.dev", "tag", "-a", "-m", "note", "local")
         out = self.expire()
         self.assertFalse(pushed.exists(), out)
         self.assertEqual([repo.name for repo in (ahead, forged, repointed, mixed, tagged) if not repo.exists()], [], out)
@@ -4882,7 +4893,7 @@ scope["rename_no_replace"] = tagged
         self.git(self.root, "init", "--quiet", f"--separate-git-dir={folder / 'store'}", str(folder / "work"))
         (folder / "work" / "app.py").write_text("work\n")
         self.git(folder / "work", "add", "-A")
-        self.git(folder / "work", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init")
+        self.git_as(folder / "work", "t@t", "commit", "--quiet", "-m", "init")
         (folder / "work" / "app.py").write_text("uncommitted\n")
         self.expire()
         self.assertTrue((folder / "store" / "HEAD").exists())
@@ -5013,6 +5024,87 @@ scope["remove_tree"] = stop
             self.publish_record("agents/retention-keep.txt", f"{line}\n")
             self.assertIn("not a folder name", self.tool("prune").stderr, line)
         self.assertTrue(folder.exists())
+
+    def only_copies(self, *names):
+        """Make each task's report say its folder holds the only copy."""
+        for name in names:
+            self.publish_record(f"dated/2026/12/dispatches/h/{name}/report.md", "Its run.jsonl is the only copy.\n")
+
+    @deletes
+    def test_a_release_line_lifts_only_the_only_copy_wording_of_that_name(self):
+        names = ["freed", "freed-2", "recorded", "held", "listed", "noreport", "running", "worked"]
+        tasks = [self.finished(name) for name in names if name != "running"]
+        tasks.append(self.finished("running", executions=[{"status": "active"}]))
+        self.retention_setup(tasks, reports=[name for name in names if name != "noreport"])
+        self.only_copies("freed", "freed-2", "listed", "running", "worked")
+        self.publish_record("dated/2026/12/other.md",
+                            "tmp/recorded, tmp/noreport and tmp/held each hold the only copy of the rows.\n")
+        folders = {name: self.leftovers_of(name) for name in names}
+        work = self.work_repository(folders["worked"] / "app")
+        self.expire()
+        self.assertEqual([name for name, folder in folders.items() if not folder.exists()], [])
+        self.publish_record("agents/retention-keep.txt", "listed  still wanted\n" + "".join(
+            f"release {name} rows are on main\n" for name in names if name not in ("freed-2", "held")))
+        out = self.expire()
+        self.assertEqual(sorted(name for name, folder in folders.items() if folder.exists()),
+                         ["freed-2", "held", "listed", "noreport", "running", "worked"], out)
+        self.assertTrue((work / "app.py").exists())
+        self.assertFalse((folders["worked"] / "run").exists())
+        self.assertIn("only-copy wording released: rows are on main", out)
+        for reason in ("keep list", "no report", "has not ended", "speaks of an only copy", "may hold work"):
+            self.assertIn(reason, out)
+
+    @deletes
+    def test_a_release_line_that_cannot_be_read_releases_nothing(self):
+        self.retention_setup([self.finished("freed")], reports=["freed"])
+        self.only_copies("freed")
+        folder = self.leftovers_of("freed")
+        for keep in ("release freed\n", "release freed/x why\n", "release fre* why\n",
+                     "release freed why\nrelease held\n", "release freed why\nsome other thing\n",
+                     "release freed # not yet\n", "# note\u2028release freed why\n", "# note\frelease freed why\n",
+                     "# note\rrelease freed why\n"):
+            self.publish_record("agents/retention-keep.txt", keep)
+            self.assertIn("nothing expired", self.tool("prune").stderr, keep)
+        (self.operator_notes / "agents/retention-keep.txt").write_bytes(b"release freed why \xff\n")
+        self.git_as(self.operator_notes, "t@t", "commit", "--quiet", "-am", "bytes")
+        self.git(self.operator_notes, "push", "--quiet")
+        self.git(self.notes, "pull", "--quiet", "--rebase")
+        self.assertIn("is not text", self.tool("prune").stderr)
+        # Two spaces make it the older form, a folder called `release` and a comment: it releases nothing.
+        self.publish_record("agents/retention-keep.txt", "release  freed why\n")
+        self.assertIn("speaks of an only copy", self.expire())
+        self.assertTrue(folder.exists())
+
+    @deletes
+    def test_a_release_counts_only_when_every_clones_list_has_it(self):
+        self.retention_setup([self.finished("freed")], reports=["freed"])
+        self.only_copies("freed")
+        folder = self.leftovers_of("freed")
+        behind = self.root / "behind"
+        self.git(self.root, "clone", "--quiet", str(self.remote), str(behind))
+        self.env["NOTES_REPO"] = str(behind)
+        self.publish_record("agents/retention-keep.txt", "release freed rows are on main\n")
+
+        def prune():
+            return subprocess.run(["python3", str(TOOL), "prune", "--verbose"], env=self.env, text=True,
+                                  capture_output=True, check=True).stdout
+
+        # `behind` has not fetched the release.
+        self.git(behind, "remote", "set-url", "origin", str(self.root / "old.git"))
+        self.git(self.root, "clone", "--quiet", "--bare", str(behind), str(self.root / "old.git"))
+        prune(), prune()
+        self.assertTrue(folder.exists())
+        # Nor does one clone's release count while another has no list at all.
+        self.git(behind, "rm", "--quiet", "agents/retention-keep.txt")
+        self.git_as(behind, "t@t", "commit", "--quiet", "-m", "no list")
+        self.git(behind, "push", "--quiet", "origin", "HEAD:main")
+        self.git(behind, "fetch", "--quiet")
+        prune(), prune()
+        self.assertTrue(folder.exists())
+        self.git(behind, "remote", "set-url", "origin", str(self.remote))
+        self.git(behind, "fetch", "--quiet")
+        prune(), prune()
+        self.assertFalse(folder.exists())
 
     def retired_with_work(self, name, reports):
         path = self.retire(name)

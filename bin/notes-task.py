@@ -84,7 +84,8 @@ recovery checkout. Proof: no name of it is on the keep list (agents/retention-ke
 that file nothing expires); akagent shows the task finished with its delivery succeeded and no execution
 active; its branch and parked work are on origin/main; a report of it is on origin/main (report.md
 under a folder of its name, or <date>_<task>.md); and neither its report nor a paragraph naming it says
-something of it is an only copy, local only or nowhere else.
+something of it is an only copy, local only or nowhere else. A keep list line `release <folder name> <reason>`
+lifts that last wording check, and nothing else, for that exact name.
 Nothing with a process, pane, mount or FIFO inside goes, and no link is followed. A repository or linked worktree
 inside stays unless it has no uncommitted or untracked file, every commit is by a test address, on our
 origin/main, or on a tracking ref of the network remote it was cloned from, and no linked worktree of it is
@@ -2765,6 +2766,10 @@ def a_file_in(folder):
 # What a finished task leaves behind goes only on proof: the task's delivery succeeded and no execution of it is
 # active, its work is on origin/main, nothing is inside it, and every repository in it is held elsewhere.
 KEEP_LIST = "agents/retention-keep.txt"  # in the notes repository, read from origin/main; one folder name a line
+FOLDER_NAME = r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/?"
+# Lifts the only-copy wording keep for one folder name, and needs a reason that is not a comment. Exactly one space
+# after `release`: an older version refuses such a line or keeps a folder called `release`, and releases nothing.
+RELEASE_LINE = re.compile(rf"release {FOLDER_NAME}[ \t]+([^#\s].*)")
 # Wording that says something exists only here; matched with line breaks folded, erring toward keeping.
 ONLY_COPY = re.compile(r"\b(only|sole)\b.{0,60}?\bcop(y|ies)\b|\bno (other|published) cop(y|ies)\b"
                        r"|\blocal[- ]only\b|\b(this (machine|host)|local(ly)?) only\b|\bnowhere else\b"
@@ -2849,23 +2854,41 @@ class Finished:
 
     def __init__(self, owned, repos=None):
         self.owned, self.repos = owned, repos or configured_repos()
-        self.kept, self.parked = None, {}
+        self.kept, self.released, self.parked = None, {}, {}
 
     def keep_list(self):
         if self.kept is None:
             found = []
             for repo in self.repos:
                 if KEEP_LIST in origin_files(repo):
-                    found.append(git("show", f"origin/main:{KEEP_LIST}", cwd=repo))
+                    # Read as bytes: text mode would turn a lone carriage return into a new line.
+                    shown = subprocess.run(["git", "-C", str(repo), "show", f"origin/main:{KEEP_LIST}"],
+                                           capture_output=True, check=True, timeout=GIT_TIMEOUT).stdout
+                    try:
+                        found.append(shown.decode())
+                    except UnicodeDecodeError:
+                        raise Hold(f"the keep list {KEEP_LIST} is not text") from None
             if not found:
                 raise Hold(f"the keep list {KEEP_LIST} is not on origin/main")
-            names = set()
-            for line in (line.strip() for text in found for line in text.splitlines()):
-                if line and not line.startswith("#"):
-                    match = re.fullmatch(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/?(|\s+#.*|(\t| {2,}).*)", line)
-                    if not match:
-                        raise Hold(f"the keep list has a line that is not a folder name: {line}")
-                    names.add(match[1])
+            names, releases = set(), []
+            for text in found:
+                released = {}
+                for line in (line.strip() for line in text.split("\n")):
+                    # A form feed or U+2028 is one line in an editor: never read half a comment as an entry.
+                    if len(line.splitlines()) > 1:
+                        raise Hold(f"the keep list has a line with a hidden line break: {line!r}")
+                    if not line or line.startswith("#"):
+                        continue
+                    if match := RELEASE_LINE.fullmatch(line):
+                        released[match[1]] = match[2]
+                    elif match := re.fullmatch(FOLDER_NAME + r"(|\s+#.*|(\t| {2,}).*)", line):
+                        names.add(match[1])
+                    else:
+                        raise Hold(f"the keep list has a line that is not a folder name or a release: {line}")
+                releases.append(released)
+            # One clone behind another must not apply a release that was taken back.
+            self.released = {name: reason for name, reason in releases[0].items()
+                             if len(releases) == len(self.repos) and all(name in other for other in releases)}
             self.kept = names
         return self.kept
 
@@ -2912,6 +2935,9 @@ class Finished:
                         raise Hold("unpublished work of it is parked on origin")
         finally:
             NOTES = original
+        proof = "task finished, delivery succeeded, no execution active, notes branch and parked work on origin/main"
+        if name in self.released:
+            return f"{proof}, only-copy wording released: {self.released[name]}"
         for repo, file in self.reports(name):
             if ONLY_COPY.search(folded(git("show", f"origin/main:{file}", cwd=repo, errors="replace"))):
                 raise Hold("a report of it speaks of an only copy")
@@ -2920,7 +2946,7 @@ class Finished:
                 *folders, leaf = file.split("/")
                 if name in paragraph or name in folders and leaf != "prompt.md":
                     raise Hold("a record of it or naming it speaks of an only copy")
-        return "task finished, delivery succeeded, no execution active, notes branch and parked work on origin/main"
+        return proof
 
     def reported(self, name):
         """`task`, and a report of it on origin/main: what an archive or a tmp folder needs before it goes."""
