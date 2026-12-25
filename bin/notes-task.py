@@ -2862,8 +2862,11 @@ class Finished:
             for repo in self.repos:
                 if KEEP_LIST in origin_files(repo):
                     # Read as bytes: text mode would turn a lone carriage return into a new line.
-                    shown = subprocess.run(["git", "-C", str(repo), "show", f"origin/main:{KEEP_LIST}"],
-                                           capture_output=True, check=True, timeout=GIT_TIMEOUT).stdout
+                    try:
+                        shown = subprocess.run(["git", "-C", str(repo), "show", f"origin/main:{KEEP_LIST}"],
+                                               capture_output=True, check=True, timeout=GIT_TIMEOUT).stdout
+                    except subprocess.SubprocessError:
+                        raise Hold(f"the keep list {KEEP_LIST} cannot be read") from None
                     try:
                         found.append(shown.decode())
                     except UnicodeDecodeError:

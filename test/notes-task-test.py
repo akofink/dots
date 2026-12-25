@@ -5025,6 +5025,16 @@ scope["remove_tree"] = stop
             self.assertIn("not a folder name", self.tool("prune").stderr, line)
         self.assertTrue(folder.exists())
 
+    @deletes
+    def test_a_keep_list_that_cannot_be_read_expires_nothing(self):
+        self.retention_setup([self.finished("kept")], reports=["kept"])
+        folder = self.leftovers_of("kept")
+        blob = self.git(self.notes, "rev-parse", "origin/main:agents/retention-keep.txt")
+        stored = Path(self.git(self.notes, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        (stored / "objects" / blob[:2] / blob[2:]).unlink()
+        self.assertIn("cannot be read", self.tool("prune").stderr)
+        self.assertTrue(folder.exists())
+
     def only_copies(self, *names):
         """Make each task's report say its folder holds the only copy."""
         for name in names:
