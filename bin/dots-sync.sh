@@ -494,11 +494,13 @@ sync_repo() {
     # A rebase or merge overwrites an ignored file that upstream starts tracking, so look first. A failed look
     # counts as a file in the way.
     local_file_in_the_way() {
-      local path
+      local path magic=literal
+      # Where the filesystem folds case, a path that differs only in case from a tracked one is that file.
+      [[ $(git -C "$repo" config --bool core.ignorecase) == true ]] && magic=icase,literal
       git -C "$repo" diff --name-only --no-renames --diff-filter=A "HEAD...$1" >/dev/null || return 0
       while IFS= read -r -d "" path; do
         [[ -e $repo/$path || -L $repo/$path ]] || continue
-        git -C "$repo" --literal-pathspecs ls-files --error-unmatch -- "$path" >/dev/null 2>&1 && continue
+        git -C "$repo" ls-files --error-unmatch -- ":($magic)$path" >/dev/null 2>&1 && continue
         printf "Not integrating upstream into %s: %s is untracked there and upstream now tracks it; move it, then sync again\n" "$repo" "$path" >&2
         return 0
       done < <(git -C "$repo" diff -z --name-only --no-renames --diff-filter=A "HEAD...$1")

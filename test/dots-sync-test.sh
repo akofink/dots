@@ -621,6 +621,23 @@ set -e
 [[ $(<"$ignored_diverged/local.env") == mine ]] || assertion_failed 'a rebase overwrote an ignored local file'
 [[ $ignored_status -ne 0 && "$ignored_output" == *local.env* ]] || assertion_failed 'sync did not name the file in the way'
 
+# Where names differ only in case one file, a case-only rename is the tracked file, not a local one in the way.
+# A link stands in for the second spelling a case-insensitive filesystem would answer to.
+renamed=$(setup_repo renamed)
+git clone "$tmpdir/renamed.git" "$tmpdir/renamed-external" >/dev/null 2>&1
+git -C "$tmpdir/renamed-external" config user.email test@example.com
+git -C "$tmpdir/renamed-external" config user.name test
+git -C "$tmpdir/renamed-external" mv README readme
+git -C "$tmpdir/renamed-external" commit -m 'case rename' >/dev/null
+git -C "$tmpdir/renamed-external" push >/dev/null
+git -C "$renamed" commit --allow-empty -m 'local work' >/dev/null
+git -C "$renamed" config core.ignorecase true
+printf 'readme\n' >> "$renamed/.git/info/exclude"
+ln -s README "$renamed/readme"
+renamed_output=$(DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/renamed-state" DOTS_REPO="$tmpdir/missing-dots" \
+  NOTES_REPO="$renamed" "$script" --quiet 2>&1) ||
+  assertion_failed "sync refused a case-only rename: $renamed_output"
+
 # A conflicting dots rebase is aborted too, and the conflict reported for a person to integrate. Left in
 # progress, it detached the branch and put conflict markers in the notes-task the same sync went on to run.
 conflict_dots=$(setup_repo conflict-dots)
