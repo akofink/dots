@@ -263,7 +263,7 @@
     "remove_symlink_if_points_to": ["97a622717dc896fe", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
   "setup/zsh.sh": {
-    "<top level>": ["91864c2744281309", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
+    "<top level>": ["0fb995b317aace64", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"]
   },
   "setup/pass.sh": {
     "<top level>": ["f3416fa4bb4a6bf0", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]

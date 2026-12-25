@@ -65,3 +65,16 @@ touch -t 202001010000 "$home/.oh-my-zsh/.git/FETCH_HEAD"
 printf 'mine\n' >"$home/.oh-my-zsh/custom/mine.zsh"
 run_zsh_setup PLATFORM=Linux PASSWD_SHELL="$stubs/zsh" >/dev/null
 [[ -f "$home/.oh-my-zsh/custom/mine.zsh" ]] || assertion_failed 'refreshing oh-my-zsh removed custom files'
+
+# A folder without oh-my-zsh.sh is moved into the backups, never removed.
+printf 'mine\n' >"$home/.oh-my-zsh/custom/partial.zsh"
+rm "$home/.oh-my-zsh/oh-my-zsh.sh"
+# The stubbed installer leaves nothing behind, so the module stops after the move.
+# shellcheck disable=SC2016
+env -i HOME="$home" PATH="$stubs:$PATH" USER=tester DOTS_REPO="$repo_root" DOTS_BACKUP_DIR="$tmpdir/backups" \
+  REPOS_SETUP_COMPLETE=1 ENV_SETUP_COMPLETE=1 PLATFORM=Linux \
+  bash -c 'set -e; SUDO=(); ZSH_BUILD_DEPS=()
+    source "$DOTS_REPO/setup/util.sh"
+    source "$DOTS_REPO/setup/zsh.sh"' >/dev/null 2>&1 || :
+grep -qrx mine "$tmpdir/backups" || assertion_failed 'a partial oh-my-zsh folder was removed with its custom files'
+[[ ! -e "$home/.oh-my-zsh/custom/partial.zsh" ]] || assertion_failed 'the partial folder was not moved aside'

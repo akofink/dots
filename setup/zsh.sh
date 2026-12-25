@@ -24,8 +24,12 @@ if [ -f "$OH_MY_ZSH_FETCH_HEAD" ] && [ -n "$(find "$OH_MY_ZSH_FETCH_HEAD" -mtime
 fi
 
 if [ ! -f "$OH_MY_ZSH_DIR/oh-my-zsh.sh" ]; then
-  # The installer refuses to repair a directory left behind by an interrupted install.
-  rm -rf "$OH_MY_ZSH_DIR"
+  # The installer refuses to repair a directory left behind by an interrupted install. It may hold custom
+  # plugins, so it is moved aside rather than removed.
+  if [[ -e "$OH_MY_ZSH_DIR" || -L "$OH_MY_ZSH_DIR" ]]; then
+    echo "$OH_MY_ZSH_DIR has no oh-my-zsh.sh; moving it to the backups under $DOTS_BACKUP_DIR" >&2
+    move_to_backup "$OH_MY_ZSH_DIR"
+  fi
   sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
 fi
 
