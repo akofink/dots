@@ -4601,7 +4601,7 @@ scope["rename_no_replace"] = tagged
         shutil.rmtree(old)
         self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
 
-    def fixture_repository(self, folder, email="t@t"):
+    def fixture_repository(self, folder, email="t@t", by_variables=False):
         """A clean two-branch repository as a test leaves it, committed by `email`."""
         folder.mkdir(parents=True)
         who = ["-c", "user.name=t", "-c", f"user.email={email}"]
@@ -4611,10 +4611,16 @@ scope["rename_no_replace"] = tagged
         (folder / "run").chmod(0o755)
         (folder / "alias").symlink_to("app.py")
         self.git(folder, "add", "-A")
-        self.git(folder, *who, "commit", "--quiet", "-m", "init")
+        def commit(*args):
+            if by_variables:
+                self.git_as(folder, email, "commit", "--quiet", *args)
+            else:
+                self.git(folder, *who, "commit", "--quiet", *args)
+
+        commit("-m", "init")
         self.git(folder, "checkout", "--quiet", "-b", "feature/fix")
         (folder / "app.py").write_text("print('fixed')\n")
-        self.git(folder, *who, "commit", "--quiet", "-am", "unpushed")
+        commit("-am", "unpushed")
         self.git(folder, "remote", "add", "origin", str(folder.parent / "origin.git"))
         return folder
 
@@ -4832,7 +4838,7 @@ scope["rename_no_replace"] = tagged
         (submodules / ".git" / "modules" / "lib" / "HEAD").write_text("ref: refs/heads/main\n")
         kept = [work, dirty, untracked, stashed, out_worktree, folder / "borrowed", dirty_tree, folder / "parent-wt",
                 bare, configured, submodules]
-        fixture = self.fixture_repository(folder / "fixtures" / "app")
+        fixture = self.fixture_repository(folder / "fixtures" / "app", by_variables=True)
         self.git(fixture, "worktree", "add", "--quiet", str(folder / "fixtures" / "wt"), "main" if "main" in
                  self.git(fixture, "branch", "--format=%(refname:short)").split() else "master")
         published = folder / "clone"
