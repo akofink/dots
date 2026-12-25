@@ -52,4 +52,11 @@ printf 'not a directory\n' > "$test_root/blocked"
 ) >/dev/null 2>&1 || true
 [[ $(<"$HOME/.profile-like") == 'keep me' ]] || assertion_failed 'a failed backup was followed by an overwrite'
 
+# Seeding never replaces a link the operator made, even while its target is missing.
+eval "$(sed -n '/^seed_pi_subagent_settings()/,/^}/p' "$repo_root/setup/llm.sh")"
+mkdir -p "$HOME/.pi/agent"
+ln -s "$test_root/absent" "$HOME/.pi/agent/subagents.json"
+seed_pi_subagent_settings
+[[ -L "$HOME/.pi/agent/subagents.json" ]] || assertion_failed 'seeding replaced a dangling settings link'
+
 printf 'util-backups-test: ok\n'

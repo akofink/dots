@@ -437,7 +437,7 @@ unlink_pi_agents() {
 
 seed_pi_subagent_settings() {
   # Seed only: preserve operator/project configuration on subsequent setup runs.
-  if [[ ! -e "$HOME/.pi/agent/subagents.json" ]]; then
+  if [[ ! -e "$HOME/.pi/agent/subagents.json" && ! -L "$HOME/.pi/agent/subagents.json" ]]; then
     eval_template "$DOTS_REPO/templates/dot_pi/agent/subagents.json" "$HOME/.pi/agent/subagents.json" ''
   fi
 }
