@@ -89,7 +89,7 @@ Nothing with a process, pane, mount or FIFO inside goes, and no link is followed
 inside stays unless it has no uncommitted or untracked file, every commit is by a test address, on our
 origin/main, or on a tracking ref of the network remote it was cloned from, and no linked worktree of it is
 outside what is removed; the rest of the folder goes around it. A folder goes only after an earlier run listed
-that it would (expiry-state.json in the state folder), so a machine's first run only lists. Each listing and
+those very files (expiry-state.json in the state folder), so a machine's first run only lists. Each listing and
 removal is one line in retention.log there, and each kept folder is listed once (--verbose: every time). Expiry has its own time budget
 (NOTES_TASK_EXPIRE_BUDGET, 120s) and takes the longest-waiting folders first. Such a task's worktree is then
 retired without an archive or size cap, since its files travel with it to expiry.
@@ -2768,7 +2768,7 @@ KEEP_LIST = "agents/retention-keep.txt"  # in the notes repository, read from or
 # Wording that says something exists only here; matched with line breaks folded, erring toward keeping.
 ONLY_COPY = re.compile(r"\b(only|sole)\b.{0,60}?\bcop(y|ies)\b|\bno (other|published) cop(y|ies)\b"
                        r"|\blocal[- ]only\b|\b(this (machine|host)|local(ly)?) only\b|\bnowhere else\b"
-                       r"|\bonly (on|in) (this (machine|host)|tmp/)", re.I)
+                       r"|\bonly (on|in|under) (this (machine|host)|(the )?((git-?)?ignored )?`?tmp\b)", re.I)
 # The lines `git grep` picks records by, before their paragraphs are read.
 ONLY_COPY_WORDS = r"cop(y|ies)|only|nowhere"
 NETWORK_REMOTE = re.compile(r"(?:(?:https|ssh|git)://(?:[^/@\s]+@)?|[\w.-]+@)([\w-]+(?:\.[\w-]+)+)[:/]\S+")
@@ -2783,12 +2783,49 @@ def folded(text):
 
 
 def paragraphs(text):
-    """Each paragraph of a Markdown record on one line, with the heading it sits under."""
-    heading = ""
-    for block in re.split(r"\n\s*\n", text):
-        if block.lstrip().startswith("#"):
-            heading = folded(block.lstrip().partition("\n")[0])
-        yield folded(f"{heading} {block}")
+    """Each paragraph and heading of a Markdown record on one line, with the headings it sits under."""
+    headings, block, fence = {}, [], ""
+    for line in [*text.splitlines(), ""]:
+        if edge := re.match(r"\s{0,3}(```+|~~~+)(.*)", line):
+            if fence and edge[1].startswith(fence) and not edge[2].strip():
+                fence = ""
+            elif not fence and not (edge[1][0] == "`" and "`" in edge[2]):  # else an inline code span
+                fence = edge[1]
+        marks = None if fence else re.match(r"\s{0,3}(#+)\s", line)
+        if block and (marks or not line.strip()):
+            yield folded(" ".join([*headings.values(), *block, line]))  # with the heading that ended it
+            block = []
+        if marks:
+            headings = {level: value for level, value in headings.items() if level < len(marks[1])}
+            headings[len(marks[1])] = folded(line)
+            yield " ".join(headings.values())
+        elif line.strip():
+            block.append(line)
+
+
+def only_copy_records(repo, cache={}):
+    """(file, paragraph) for each paragraph on origin/main that says something exists only here. Read once a commit."""
+    head = git("rev-parse", "--verify", "--quiet", "origin/main", cwd=repo, check=False)
+    key = (str(repo), head)
+    if key not in cache:
+        found = subprocess.run(["git", "-C", str(repo), "grep", "-l", "-z", "-i", "-E", ONLY_COPY_WORDS, head,
+                                "--", "*.md"], capture_output=True, timeout=GIT_TIMEOUT)
+        if not head or found.returncode not in (0, 1):
+            raise Hold("the records cannot be searched")
+        names = [name for name in found.stdout.split(b"\0") if name]
+        read = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"],
+                              input=b"".join(name + b"\n" for name in names), capture_output=True,
+                              timeout=GIT_TIMEOUT, check=True).stdout
+        kept, at = [], 0
+        for name in names:
+            end = read.index(b"\n", at)
+            size = int(read[at:end].split()[-1])
+            text = read[end + 1:end + 1 + size].decode(errors="replace")
+            file = name.decode(errors="replace").partition(":")[2]
+            kept += [(file, paragraph) for paragraph in paragraphs(text) if ONLY_COPY.search(paragraph)]
+            at = end + size + 2
+        cache[key] = kept
+    return cache[key]
 
 
 def origin_files(repo, cache={}):
@@ -2812,7 +2849,7 @@ class Finished:
 
     def __init__(self, owned, repos=None):
         self.owned, self.repos = owned, repos or configured_repos()
-        self.kept, self.parked, self.copies = None, {}, {}
+        self.kept, self.parked = None, {}
 
     def keep_list(self):
         if self.kept is None:
@@ -2822,33 +2859,15 @@ class Finished:
                     found.append(git("show", f"origin/main:{KEEP_LIST}", cwd=repo))
             if not found:
                 raise Hold(f"the keep list {KEEP_LIST} is not on origin/main")
-            names = {line.split()[0].rstrip("/") for text in found for line in text.splitlines()
-                     if line.strip() and not line.lstrip().startswith("#")}
-            if odd := sorted(name for name in names if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)):
-                raise Hold(f"the keep list has a line that is not a folder name: {odd[0]}")
+            names = set()
+            for line in (line.strip() for text in found for line in text.splitlines()):
+                if line and not line.startswith("#"):
+                    match = re.fullmatch(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/?(|\s+#.*|(\t| {2,}).*)", line)
+                    if not match:
+                        raise Hold(f"the keep list has a line that is not a folder name: {line}")
+                    names.add(match[1])
             self.kept = names
         return self.kept
-
-    def only_copy_paragraphs(self, repo):
-        """The paragraphs of the records that say something exists only here."""
-        if repo not in self.copies:
-            found = subprocess.run(["git", "-C", str(repo), "grep", "-l", "-z", "-i", "-E", ONLY_COPY_WORDS,
-                                    "origin/main", "--", "*.md"], capture_output=True, timeout=GIT_TIMEOUT)
-            if found.returncode not in (0, 1):
-                raise Hold("the records cannot be searched")
-            names = [name for name in found.stdout.split(b"\0") if name]
-            read = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"],
-                                  input=b"".join(name + b"\n" for name in names), capture_output=True,
-                                  timeout=GIT_TIMEOUT, check=True).stdout
-            kept, at = [], 0
-            for _ in names:
-                end = read.index(b"\n", at)
-                size = int(read[at:end].split()[-1])
-                text = read[end + 1:end + 1 + size].decode(errors="replace")
-                kept += [paragraph for paragraph in paragraphs(text) if ONLY_COPY.search(paragraph)]
-                at = end + size + 2
-            self.copies[repo] = kept
-        return self.copies[repo]
 
     def reports(self, name):
         return [(repo, file) for repo in self.repos for file in origin_files(repo) if names_report(file, name)]
@@ -2897,8 +2916,10 @@ class Finished:
             if ONLY_COPY.search(folded(git("show", f"origin/main:{file}", cwd=repo, errors="replace"))):
                 raise Hold("a report of it speaks of an only copy")
         for repo in self.repos:
-            if any(name in paragraph for paragraph in self.only_copy_paragraphs(repo)):
-                raise Hold("a record names it where it speaks of an only copy")
+            for file, paragraph in only_copy_records(repo):
+                *folders, leaf = file.split("/")
+                if name in paragraph or name in folders and leaf != "prompt.md":
+                    raise Hold("a record of it or naming it speaks of an only copy")
         return "task finished, delivery succeeded, no execution active, notes branch and parked work on origin/main"
 
     def reported(self, name):
@@ -3250,10 +3271,10 @@ class ExpiryMemory:
         return turn if type(turn) is int else 0
 
     def listed(self, key):
-        return self.items.get(key, {}).get("listed") is True
+        return self.items.get(key, {}).get("listed")
 
-    def mark_listed(self, key):
-        self.items.setdefault(key, {})["listed"] = True
+    def mark_listed(self, key, digest):
+        self.items.setdefault(key, {})["listed"] = digest
         self.save()
 
     def take_turn(self, key):
@@ -3316,8 +3337,10 @@ def expiry_candidates(repos):
     return found
 
 
-def expire_one(tree, name, entry, finished, listing):
-    """Remove what is proven of one folder. Returns (bytes, entries removed or None, {kept folder: why}, proof)."""
+def expire_one(tree, name, entry, finished, listed, dry_run):
+    """Remove what is proven of one folder, once an earlier run listed exactly that. `listed` is what it recorded.
+
+    Returns (bytes, digest of what may go or None when nothing may, {kept folder: why}, proof, only listed)."""
     if entry is None:
         if tree.is_symlink() or not tree.is_dir():
             raise Hold("a loose file, not a task folder")
@@ -3332,14 +3355,18 @@ def expire_one(tree, name, entry, finished, listing):
     size = sum(disk_bytes(unit) if os.path.isdir(unit) and not os.path.islink(unit)
                else getattr(os.lstat(unit), "st_blocks", 0) * 512 for unit in units)
     if not units:
-        return 0, None, problems, proof
-    if listing:
-        return size, len(units), problems, proof
+        return 0, None, problems, proof, False
+    going = [os.path.relpath(unit, tree) for unit in units]
+    files = sorted((rel, value) for rel, value in signature.items()
+                   if any(unit == "." or rel == unit or rel.startswith(unit + os.sep) for unit in going))
+    digest = hashlib.sha256(json.dumps([sorted(going), files]).encode()).hexdigest()
+    if dry_run or digest != listed:
+        return size, digest, problems, proof, True
     # Judging takes a while: ownership and the task are read again before anything moves.
     Finished(strict_ownership(), finished.repos).reported(name)
     staging = (tree.parent if entry is None else ROOT) / EXPIRING
     remove_units(tree, units, signature, name, staging)
-    return size, len(units), problems, proof
+    return size, digest, problems, proof, False
 
 
 def finish_stopped(repos, memory, dry_run):
@@ -3393,18 +3420,18 @@ def expire_run(owned, repos, dry_run, verbose):
                 late = True
                 break
             NOTES, key = repo, str(tree)
-            listing = dry_run or not memory.listed(key)
             memory.take_turn(key)
             problems, reason = {}, None
             try:
-                size, units, problems, proof = expire_one(tree, name, entry, finished, listing)
+                size, digest, problems, proof, listing = expire_one(tree, name, entry, finished, memory.listed(key),
+                                                                    dry_run)
             except (SystemExit, Exception) as error:  # one folder's trouble must not stop the pass
                 reason = str(error) or type(error).__name__
             else:
-                if units is not None:
+                if digest is not None:
                     if listing:
                         listed, listed_bytes = listed + 1, listed_bytes + size
-                        memory.mark_listed(key)
+                        memory.mark_listed(key, digest)
                     else:
                         removed, removed_bytes = removed + 1, removed_bytes + size
                     part = f"all but {len(problems)} kept folders" if problems else "all of it"

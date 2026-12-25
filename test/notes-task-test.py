@@ -4734,7 +4734,7 @@ scope["rename_no_replace"] = tagged
                  self.finished("noreport"), self.finished("listed"), self.finished("onlycopy"),
                  self.finished("unpublished"), self.finished("paned")]
         names = [task["id"] for task in tasks] + ["nobody"]
-        self.retention_setup(tasks, keep="# held\nlisted eval harness\n",
+        self.retention_setup(tasks, keep="# held\nlisted    eval harness\n",
                              reports=[n for n in names if n not in ("noreport", "onlycopy")])
         report = self.operator_notes / "dated/2026/12/dispatches/h/onlycopy/report.md"
         report.parent.mkdir(parents=True)
@@ -4910,8 +4910,11 @@ scope["rename_no_replace"] = tagged
         self.publish_record("dated/2026/12/dispatches/h/wrapped/report.md", "Those logs are local\nonly.\n")
         self.publish_record("dated/2026/12/dispatches/h/dotted/report.md", "The only results.tar.gz\ncopy.\n")
         self.publish_record("dated/2026/12/dispatches/h/elsewhere/report.md", "The rows exist nowhere else.\n")
-        self.publish_record("dated/2026/12/headed.md", "## tmp/headed\n\nIt has the\nonly copy of the rows.\n")
-        for leaf in ("dispatch.md", "record.md", "prompt-draft.md", "cleanup-report.md", "cost-report.md"):
+        self.publish_record("dated/2026/12/headed.md",
+                            "## tmp/headed\n### Rows\n```sh\n~~~\n# list\n```\n```one``` span\n\nThey are only in the gitignored tmp/ folder.\n")
+        self.publish_record("dated/2026/12/dispatches/h/briefed/record.md", "The rows are the only copy.\n")
+        self.publish_record("dated/2026/12/dispatches/h/briefed/report.md", "done\n")
+        for leaf in ("dispatch.md", "prompt-draft.md", "cleanup-report.md", "cost-report.md"):
             self.publish_record(f"dated/2026/12/dispatches/h/briefed/{leaf}", "asked for work\n")
         self.publish_record("dated/2026/12/dispatches/h/sole/report.md", "That run.jsonl is the sole copy.\n")
         self.publish_record("dated/2026/12/dispatches/h/local/report.md", "Kept as the only local copy.\n")
@@ -4937,6 +4940,20 @@ scope["rename_no_replace"] = tagged
         self.assertTrue(held.exists(), "it could not be judged the first time, so this is its first listing")
         self.tool("prune")
         self.assertFalse(held.exists())
+
+    @deletes
+    def test_what_changed_since_its_listing_is_listed_again(self):
+        self.retention_setup([self.finished("again")], reports=["again"])
+        folder = self.leftovers_of("again")
+        self.tool("prune")
+        (folder / "new.jsonl").write_text("new\n")
+        self.assertIn(f"would expire {folder}", self.tool("prune").stdout)
+        self.assertTrue((folder / "new.jsonl").exists())
+        self.tool("prune")
+        self.assertFalse(folder.exists())
+        folder = self.leftovers_of("again")
+        self.assertIn(f"would expire {folder}", self.tool("prune").stdout)
+        self.assertTrue(folder.exists())
 
     @deletes
     def test_expiry_stays_listing_only_when_the_record_cannot_be_written(self):
@@ -4977,6 +4994,7 @@ scope["rename_no_replace"] = write_late
 """, command="prune")
         self.assertEqual((folder / "late.txt").read_text(), "late")
         self.assertTrue((folder / "run" / "rows.jsonl").exists())
+        self.tool("prune")  # what changed is listed again first
         result = self.killed_reclaim(folder, """
 def stop(path):
     raise SystemExit(9)
@@ -4991,7 +5009,7 @@ scope["remove_tree"] = stop
     def test_a_keep_list_line_that_is_not_a_name_expires_nothing(self):
         self.retention_setup([self.finished("kept")], reports=["kept"])
         folder = self.leftovers_of("kept")
-        for line in ("tmp/kept", "- kept", "`kept`", "kept-*"):
+        for line in ("tmp/kept", "- kept", "`kept`", "kept-*", "1. kept", "1.  kept", "other kept"):
             self.publish_record("agents/retention-keep.txt", f"{line}\n")
             self.assertIn("not a folder name", self.tool("prune").stderr, line)
         self.assertTrue(folder.exists())
