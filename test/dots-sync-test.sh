@@ -582,6 +582,25 @@ set -e
 [[ $theirs_status -ne 0 ]] || assertion_failed 'sync reported success beside a rebase started during its fetch'
 [[ -d "$theirs/.git/rebase-merge" ]] || assertion_failed 'sync aborted a rebase it did not start'
 
+# A fast-forward never overwrites an ignored local file that upstream now tracks.
+ignored=$(setup_repo ignored)
+git clone "$tmpdir/ignored.git" "$tmpdir/ignored-external" >/dev/null 2>&1
+git -C "$tmpdir/ignored-external" config user.email test@example.com
+git -C "$tmpdir/ignored-external" config user.name test
+printf 'upstream\n' > "$tmpdir/ignored-external/local.env"
+git -C "$tmpdir/ignored-external" add local.env
+git -C "$tmpdir/ignored-external" commit -m 'track local.env' >/dev/null
+git -C "$tmpdir/ignored-external" push >/dev/null
+printf 'local.env\n' >> "$ignored/.git/info/exclude"
+printf 'mine\n' > "$ignored/local.env"
+set +e
+DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/ignored-state" DOTS_REPO="$tmpdir/missing-dots" \
+  NOTES_REPO="$ignored" "$script" --quiet >/dev/null 2>&1
+ignored_status=$?
+set -e
+[[ $(<"$ignored/local.env") == mine ]] || assertion_failed 'sync overwrote an ignored local file'
+[[ $ignored_status -ne 0 ]] || assertion_failed 'sync reported success without integrating upstream'
+
 # A conflicting dots rebase is aborted too, and the conflict reported for a person to integrate. Left in
 # progress, it detached the branch and put conflict markers in the notes-task the same sync went on to run.
 conflict_dots=$(setup_repo conflict-dots)

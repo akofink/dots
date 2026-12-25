@@ -71,7 +71,7 @@ elif command == ['rev-list', '--count', '@{u}..HEAD']:
 elif command not in (['status', '--short', '--untracked-files=no'],
                      ['fetch'],
                      ['merge-base', '--is-ancestor', 'fixed-upstream', 'HEAD'],
-                     ['merge', '--ff-only', 'fixed-upstream'],
+                     ['merge', '--ff-only', '--no-overwrite-ignore', 'fixed-upstream'],
                      ['push']):
     raise SystemExit('unexpected fake git command: ' + repr(command))
 ''')

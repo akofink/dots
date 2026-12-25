@@ -499,7 +499,7 @@ sync_repo() {
       upstream=$(git -C "$repo" rev-parse --verify "@{upstream}") || return
       if git -C "$repo" merge-base --is-ancestor "$upstream" HEAD ||
         git -C "$repo" merge-base --is-ancestor HEAD "$upstream"; then
-        git -C "$repo" merge --ff-only "$upstream"
+        git -C "$repo" merge --ff-only --no-overwrite-ignore "$upstream"
       elif [[ $mode == merge ]]; then
         started=merge
         "$@" git -C "$repo" merge --no-edit "@{upstream}"
