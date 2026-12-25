@@ -104,4 +104,16 @@ ln -s "$home_four/elsewhere" "$backups_four/.zshrc.old.240102000000"
 HOME="$home_four" DOTS_BACKUP_DIR="$tmp_root/backups-four" "$script" --root "$home_four" --prune >/dev/null
 assert_exists "$backups_four/.zshrc.old.240101000000"
 
+# A newer backup directory holding only links preserves nothing either.
+home_five="$tmp_root/home-five"
+backups_five="$tmp_root/backups-five/$home_five"
+older="$backups_five/.zshrc.old.240101000000"
+mkdir -p "$home_five" "$older" "$backups_five/.zshrc.old.240102000000"
+printf 'current\n' > "$home_five/.zshrc"
+printf 'only copy\n' > "$older/file"
+printf 'only copy\n' > "$home_five/elsewhere"
+ln -s "$home_five/elsewhere" "$backups_five/.zshrc.old.240102000000/file"
+HOME="$home_five" DOTS_BACKUP_DIR="$tmp_root/backups-five" "$script" --root "$home_five" --prune >/dev/null
+assert_exists "$older/file"
+
 printf 'dots-backups-test: ok\n'

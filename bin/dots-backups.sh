@@ -248,6 +248,9 @@ same_contents() {
   fi
 
   if [[ -d "$left" && -d "$right" ]]; then
+    # diff follows links, so a tree holding any cannot prove it keeps the other's contents.
+    local links
+    links=$(find "$left" "$right" -type l -print -quit) && [[ -z "$links" ]] || return 1
     diff -qr -- "$left" "$right" >/dev/null
     return
   fi
