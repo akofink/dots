@@ -423,10 +423,21 @@ backup_destination_if_needed() {
     return
   fi
 
-  local timestamp
+  move_to_backup "$destination"
+}
+
+# Moves a path into the backups. Never replaces one: a taken name moves to the next stamp, which stays
+# in the 12-digit form dots-backups.sh recognizes.
+move_to_backup() {
+  local destination="$1"
+  local timestamp prefix backup
   timestamp=$(date +%y%m%d%H%M%S) || fatal "Failed to generate backup timestamp"
-  local backup
-  backup="$(backup_path_prefix "$destination").old.$timestamp"
+  prefix=$(backup_path_prefix "$destination") || fatal "Failed to determine backup path for $destination"
+  backup="$prefix.old.$timestamp"
+  while [[ -e "$backup" || -L "$backup" ]]; do
+    timestamp=$((10#$timestamp + 1))
+    backup="$prefix.old.$timestamp"
+  done
   # Checked here: callers run with errexit off, and a rewrite must never follow a failed backup.
   mkdir -p "$(dirname -- "$backup")" && mv "$destination" "$backup" || fatal "Failed to back up $destination"
 }
@@ -456,12 +467,7 @@ install_symlink() {
   fi
 
   if [[ -e "$destination" || -L "$destination" ]]; then
-    local timestamp
-    timestamp=$(date +%y%m%d%H%M%S) || fatal "Failed to generate backup timestamp"
-    local backup
-    backup="$(backup_path_prefix "$destination").old.$timestamp"
-    mkdir -p "$(dirname -- "$backup")"
-    mv "$destination" "$backup"
+    move_to_backup "$destination"
   fi
 
   ln -s "$source" "$destination"

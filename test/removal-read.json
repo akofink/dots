@@ -254,11 +254,12 @@
     "cloud_ensure_go": ["9f6613a60da9b704", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
   },
   "setup/util.sh": {
-    "backup_destination_if_needed": ["a5fc9d60ff8dff46", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "backup_destination_if_needed": ["25841ce51a82d13a", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"],
     "backup_path_prefix": ["3a29edab688196ed", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
     "destination_has_matching_backup": ["0a9a39234d4c633c", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "move_to_backup": ["b17f3f28a5c5c8ca", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"],
     "eval_template": ["a74cb7d195d92f7c", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
-    "install_symlink": ["383bfefc9d08f587", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "install_symlink": ["f248bbd8404478c2", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"],
     "remove_symlink_if_points_to": ["97a622717dc896fe", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
   "setup/zsh.sh": {

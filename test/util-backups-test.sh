@@ -59,4 +59,26 @@ ln -s "$test_root/absent" "$HOME/.pi/agent/subagents.json"
 seed_pi_subagent_settings
 [[ -L "$HOME/.pi/agent/subagents.json" ]] || assertion_failed 'seeding replaced a dangling settings link'
 
+# Two backups in one second: the second takes the next name and the first is never replaced.
+(
+  date() { echo 260101000000; }
+  for round in first second; do
+    printf '%s\n' "$round" > "$HOME/.twice"
+    eval_template "$test_root/template" "$HOME/.twice" ''
+  done
+  for round in third fourth; do
+    rm -f "$HOME/.twice"
+    printf '%s\n' "$round" > "$HOME/.twice"
+    install_symlink "$test_root/template" "$HOME/.twice"
+  done
+)
+for round in first second third fourth; do
+  grep -qx "$round" "$DOTS_BACKUP_DIR/${HOME#/}/.twice.old."* 2>/dev/null ||
+    assertion_failed "the $round backup was replaced"
+done
+# The names stay in the 12-digit form dots-backups.sh recognizes.
+for backup in "$DOTS_BACKUP_DIR/${HOME#/}/.twice.old."*; do
+  [[ ${backup##*.old.} =~ ^[0-9]{12}$ ]] || assertion_failed "unrecognized backup name: $backup"
+done
+
 printf 'util-backups-test: ok\n'
