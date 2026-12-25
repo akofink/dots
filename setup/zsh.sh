@@ -18,8 +18,9 @@ fi
 # oh-my-zsh
 OH_MY_ZSH_DIR="$HOME/.oh-my-zsh"
 OH_MY_ZSH_FETCH_HEAD="$OH_MY_ZSH_DIR/.git/FETCH_HEAD"
+# Refresh in place: custom/ holds the user's own plugins and themes, so a stale clone is never removed.
 if [ -f "$OH_MY_ZSH_FETCH_HEAD" ] && [ -n "$(find "$OH_MY_ZSH_FETCH_HEAD" -mtime +30 -print -quit)" ]; then
-  rm -rf "$OH_MY_ZSH_DIR"
+  git -C "$OH_MY_ZSH_DIR" pull --ff-only --quiet || echo "Could not update oh-my-zsh; keeping it as it is" >&2
 fi
 
 if [ ! -f "$OH_MY_ZSH_DIR/oh-my-zsh.sh" ]; then

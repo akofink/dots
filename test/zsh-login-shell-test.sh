@@ -58,3 +58,10 @@ changed="-s $stubs/zsh tester"
   assertion_failed 'macOS ran chsh although the login shell was zsh'
 [[ "$(run_zsh_setup PLATFORM=Darwin DSCL_SHELL=/bin/bash PASSWD_SHELL="$stubs/zsh")" == "$changed" ]] ||
   assertion_failed 'macOS did not change a different login shell'
+
+# A month-old oh-my-zsh is refreshed in place: custom plugins and themes survive, even when the refresh fails.
+mkdir -p "$home/.oh-my-zsh/.git"
+touch -t 202001010000 "$home/.oh-my-zsh/.git/FETCH_HEAD"
+printf 'mine\n' >"$home/.oh-my-zsh/custom/mine.zsh"
+run_zsh_setup PLATFORM=Linux PASSWD_SHELL="$stubs/zsh" >/dev/null
+[[ -f "$home/.oh-my-zsh/custom/mine.zsh" ]] || assertion_failed 'refreshing oh-my-zsh removed custom files'
