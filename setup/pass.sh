@@ -7,7 +7,8 @@ dots_home_guard "$(cd -- "$guard_dir/.." && pwd)"
 
 export PASS_GPG_KEY=${PASS_GPG_KEY:-"A412F50"}
 
-if [ ! -d ~/.password-store ]; then
+# The store `pass` itself acts on: the reset below must never reach one that already exists.
+if [ ! -d "${PASSWORD_STORE_DIR:-$HOME/.password-store}" ]; then
   pass init $PASS_GPG_KEY
   pass git init
   pass git remote add origin https://github.com/akofink/pass.git
