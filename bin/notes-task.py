@@ -79,6 +79,19 @@ can lose that emptied folder; files it has open or mapped are still kept. On mac
 opened only to watch for changes (O_EVTONLY, as Spotlight does) does not keep it.
 The tip, commits only the checkout's own refs name and its last commit message
 are pinned under refs/notes-task/reclaimed/<name>/.
+Between those two, prune expires what finished tasks left: tmp/<task> in each notes clone and tmp/ in each
+recovery checkout. Proof: no name of it is on the keep list (agents/retention-keep.txt on origin/main; without
+that file nothing expires); akagent shows the task finished with its delivery succeeded and no execution
+active; its branch and parked work are on origin/main; a report of it is on origin/main (report.md or
+*-report.md under a folder of its name, or <date>_<task>.md); and no record speaks of an "only copy" of it.
+Nothing with a process, pane, mount or FIFO inside goes, and no link is followed. A repository or linked worktree
+inside stays unless it has no uncommitted or untracked file, every commit is by a test address, on our
+origin/main, or on a tracking ref of the network remote it was cloned from, and no linked worktree of it is
+outside what is removed; the rest of the folder goes around it. The first runs on a machine only list: removal
+starts after everything has been listed once (retention-listed in the state folder). Each removal is one line in
+retention.log there, and each kept folder is listed once (--verbose: every time). Expiry has its own time budget
+(NOTES_TASK_EXPIRE_BUDGET, 120s) and takes the longest-waiting folders first. Such a task's worktree is then
+retired without an archive or size cap, since its files travel with it to expiry.
 Prune also retires orphans: unregistered directories under the worktree root
 (typically left when macOS recreated .DS_Store during an earlier removal) whose
 every file is OS cruft or a blob reachable from origin/main. One item's failure
@@ -1638,7 +1651,7 @@ def remove_checkout(candidate):
         path.rename(saved)
         print(f"notes-task: recovery checkout {saved}", file=sys.stderr)
         return None, saved
-    evidence = archive_ignored(path)
+    evidence = None if finished_task(path.name, strict_ownership()) else archive_ignored(path)
     require_removable(candidate)
     saved = recovery_destination(path)
     git("worktree", "move", str(path), str(saved))
@@ -1658,7 +1671,7 @@ def orphans():
         globals()["NOTES"] = original
     found = []
     for path in sorted(ROOT.iterdir()) if ROOT.is_dir() else []:
-        if path.name == ".notes-task-retired" or path.is_symlink() or not path.is_dir() or path.resolve() in registered:
+        if path.name in (".notes-task-retired", EXPIRING) or path.is_symlink() or not path.is_dir() or path.resolve() in registered:
             continue
         pointer = path / ".git"
         if pointer.is_dir() or pointer.is_symlink():
@@ -1861,7 +1874,7 @@ def preview_checkout(candidate, *, repo, deadline, owned, parked):
         return candidate, "prune time budget exhausted", None
     try:
         reason = removal_hold(candidate, owned=owned)
-        if not reason:
+        if not reason and not finished_task(candidate.path.name, owned):
             archive_plan(candidate.path)
         return candidate, reason, None
     except (SystemExit, OSError) as error:
@@ -2207,12 +2220,12 @@ def require_deletion_platform(folder=None):
             raise Hold("this filesystem does not refuse to delete a file in use")
 
 
-def require_no_mounts(path):
+def require_no_mounts(path, bound=None):
     """Refuse a recovery folder that is, holds or sits under a mount: a mount shows files that are not this checkout's.
 
     Recovery's own folders are checked from `path` up to the recovery root; the filesystem above it is the user's.
     """
-    bound, folders = ROOT / RETIRED_DIR, [path, *path.parents]
+    bound, folders = bound or ROOT / RETIRED_DIR, [path, *path.parents]
     folders = folders[:folders.index(bound) + 1] if bound in folders else folders
     if not sys.platform.startswith("linux"):  # no bind mounts there: another device marks a mount
         below = path.is_dir() and not path.is_symlink()
@@ -2264,7 +2277,11 @@ def lsof_holder(path):
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
     mine, names = str(os.getpid()).encode(), {}
     # Our own read handle proves lsof can see and spell this location, without writing anything.
-    with open(path / ".git", "rb") as probe:
+    name = path / ".git"
+    if not name.is_file():
+        name = next((Path(file) for file in tree_files(path) if stat.S_ISREG(os.lstat(file).st_mode)), path)
+    descriptor = os.open(name, os.O_RDONLY)  # a folder can be opened, but not as a file object
+    try:
         try:
             listed = subprocess.run([lsof, "-w", "-n", "-P", "-u", str(os.getuid()), "-F", "pn"],
                                     capture_output=True, timeout=30, env={**os.environ, "LC_ALL": "en_US.UTF-8"})
@@ -2277,9 +2294,11 @@ def lsof_holder(path):
             elif line.startswith(b"n"):
                 names.setdefault(process, []).append(os.fsdecode(line[1:]))
         own = names.get(mine, [])
-        if listed.returncode != 0 or probe.name not in own:
+        if listed.returncode != 0 or str(name) not in own:
             raise Hold("open files cannot be listed (lsof cannot see this checkout)")
-        own.remove(probe.name)
+        own.remove(str(name))
+    finally:
+        os.close(descriptor)
     if not str(path).isprintable():
         raise Hold("open files cannot be matched to this path")
     prefix = str(path) + os.sep
@@ -2354,8 +2373,9 @@ def reclaim_hold(path, entry, owned):
     require_quiet_admin(admin_dir(path), tip)
     if not clean(path):
         raise Hold("has uncommitted changes")
-    # Exact ancestry: a patch-equivalent commit does not keep this one's content on origin/main.
-    if not held_by_origin(branch, tip):
+    # Exact ancestry, unless the task is finished: then a patch-equivalent commit on origin/main is its publication.
+    # The branch stays either way.
+    if not held_by_origin(branch, tip) and not (finished_task(path.name, owned) and published_tip(tip)):
         raise Hold("tip is not on origin/main or its parked ref there")
 
 
@@ -2589,13 +2609,13 @@ def plain_nested_config(text):
     return True
 
 
-def plain_git_directory(store):
+def plain_git_directory(store, also=frozenset(), indexed=True):
     if os.path.islink(store) or not os.path.isdir(store):
         return False
     entries = set(os.listdir(store))
-    if "index" not in entries:  # without one, nothing was ever committed here
+    if indexed and "index" not in entries:  # without one, nothing was ever committed here
         return False
-    if any(not empty_marker(Path(store, name)) for name in entries - NESTED_GIT_ENTRIES):  # as in a checkout's own
+    if any(not empty_marker(Path(store, name)) for name in entries - NESTED_GIT_ENTRIES - also):  # as in a checkout's own
         return False
     seen = 0
     for directory, dirs, files in os.walk(store, onerror=raise_walk_error):
@@ -2620,12 +2640,17 @@ def plain_git_directory(store):
     return plain_nested_config(Path(store, "config").read_text())
 
 
-def working_tree_is(folder, tree):
-    """Whether the files beside `folder`/.git are exactly `tree` ({name: (mode, blob)}), with nothing more."""
+def working_tree_is(folder, tree, apart=frozenset()):
+    """Whether the files beside `folder`/.git are exactly `tree` ({name: (mode, blob)}), with nothing more.
+    Folders in `apart` are other checkouts, judged on their own."""
     found, cut = set(), within(folder)
     for directory, dirs, files in os.walk(folder, onerror=raise_walk_error):
         if directory == folder and ".git" in dirs:
             dirs.remove(".git")
+        if apart:
+            dirs[:] = [name for name in dirs if os.path.join(directory, name) not in apart]
+            if directory == folder:
+                files = [name for name in files if name != ".git"]
         for name in [*files, *(d for d in dirs if os.path.islink(os.path.join(directory, d)))]:
             file = os.path.join(directory, name)
             rel = file[cut:]
@@ -2733,6 +2758,650 @@ def a_file_in(folder):
     if os.path.isfile(head) and not os.path.islink(head):
         return head
     return next(tree_files(folder), None)
+
+
+# What a finished task leaves behind goes only on proof: the task's delivery succeeded and no execution of it is
+# active, its work is on origin/main, nothing is inside it, and every repository in it is held elsewhere.
+KEEP_LIST = "agents/retention-keep.txt"  # in the notes repository, read from origin/main; one folder name a line
+# Wording that says something exists once; erring toward keeping.
+ONLY_COPY_ERE = r"(only|sole)[^.]{0,40}cop(y|ies)|no (other|published) cop(y|ies)"
+ONLY_COPY = re.compile(r"\b(only|sole)\b[^.\n]{0,40}?\bcop(y|ies)\b|\bno\s+(other|published)\s+cop(y|ies)\b", re.I)
+NETWORK_REMOTE = re.compile(r"(?:(?:https|ssh|git)://(?:[^/@\s]+@)?|[\w.-]+@)([\w-]+(?:\.[\w-]+)+)[:/]\S+")
+MADE_UP_HOST = re.compile(r"(.*\.)?(example\.(com|org|net)|invalid|test|example|localhost|local|127\.0\.0\.1)")
+EXPIRE_BUDGET = float(os.environ.get("NOTES_TASK_EXPIRE_BUDGET", "120"))
+EXPIRING = ".notes-task-expiring"
+UNFINISHED = "its akagent task did not finish with its delivery succeeded"
+
+
+def origin_files(repo, cache={}):
+    key = (str(repo), git("rev-parse", "--verify", "--quiet", "origin/main", cwd=repo, check=False))
+    if key not in cache:
+        cache[key] = git("ls-tree", "-r", "-z", "--name-only", "origin/main", cwd=repo, raw=True).split("\0") \
+            if key[1] else []
+    return cache[key]
+
+
+def names_report(file, name):
+    """Whether `file`, tracked in the notes repository, is a report of the task `name`: report.md or *-report.md
+    under a folder of that name, or a record named for it. Briefs, dispatch and work records are not reports."""
+    *folders, leaf = file.split("/")
+    return name in folders and bool(re.fullmatch(r"(.*[-_])?report\.md", leaf)) \
+        or bool(re.fullmatch(r"(\d{8}[_-])?" + re.escape(name) + r"\.md", leaf))
+
+
+class Finished:
+    """What says a task's leftovers may go, judged against one ownership snapshot."""
+
+    def __init__(self, owned, repos=None):
+        self.owned, self.repos = owned, repos or configured_repos()
+        self.kept, self.parked, self.copies = None, {}, {}
+
+    def keep_list(self):
+        if self.kept is None:
+            found = []
+            for repo in self.repos:
+                if KEEP_LIST in origin_files(repo):
+                    found.append(git("show", f"origin/main:{KEEP_LIST}", cwd=repo))
+            if not found:
+                raise Hold(f"the keep list {KEEP_LIST} is not on origin/main")
+            names = {line.split()[0].rstrip("/") for text in found for line in text.splitlines()
+                     if line.strip() and not line.lstrip().startswith("#")}
+            if odd := sorted(name for name in names if "/" in name):
+                raise Hold(f"the keep list names a path, not a folder name: {odd[0]}")
+            self.kept = names
+        return self.kept
+
+    def only_copy_lines(self, repo):
+        if repo not in self.copies:
+            found = subprocess.run(["git", "-C", str(repo), "grep", "-h", "-i", "-E", ONLY_COPY_ERE, "origin/main",
+                                    "--", "*.md"], capture_output=True, timeout=GIT_TIMEOUT)
+            if found.returncode not in (0, 1):
+                raise Hold("the records cannot be searched")
+            self.copies[repo] = found.stdout.decode(errors="replace").splitlines()
+        return self.copies[repo]
+
+    def reports(self, name):
+        return [(repo, file) for repo in self.repos for file in origin_files(repo) if names_report(file, name)]
+
+    def task(self, name):
+        """Raise unless the task named `name` is done with its folders and its work is published. Returns the proof."""
+        global NOTES
+        if name in self.keep_list():
+            raise Hold("on the keep list")
+        detail = akagent_json("task", "inspect", name)
+        record = detail.get("task") if isinstance(detail, dict) else None
+        executions = detail.get("executions", []) if isinstance(detail, dict) else None
+        if not isinstance(record, dict) or record.get("id") != name:
+            raise Hold("no akagent task of this name")
+        if not isinstance(executions, list) or not all(isinstance(e, dict) for e in executions):
+            raise Hold(TASK_UNREADABLE)
+        if any(e.get("status") not in TERMINAL_STATUS for e in executions):
+            raise Hold("an execution of its task has not ended")
+        if (record.get("status"), record.get("condition"), record.get("disposition")) \
+                != ("finished", "succeeded", TERMINAL_DISPOSITION):
+            raise Hold(UNFINISHED)
+        branch, worktree = f"docs/{name}", ROOT / name
+        if str(worktree) in self.owned.paths or branch in self.owned.branches:
+            raise Hold("owned by a live task")
+        if any(pane == worktree or worktree in pane.parents for pane in self.owned.panes):
+            raise Hold("a tmux pane is inside it")
+        original = NOTES
+        try:
+            for repo in self.repos:
+                NOTES = repo
+                parked = self.parked.get(repo)
+                if parked is None:  # asked afresh, and an origin that cannot answer proves nothing
+                    listed = git("ls-remote", "origin", PARKED + "*").splitlines()
+                    parked = self.parked[repo] = {ref.removeprefix(PARKED): tip
+                                                  for tip, ref in (line.split("\t", 1) for line in listed)}
+                tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False)
+                if tip and not published_tip(tip):
+                    raise Hold("its branch has commits that are not on origin/main")
+                if name in parked:
+                    fetched = git("rev-parse", "--verify", "--quiet", f"{parked[name]}^{{commit}}", check=False)
+                    if not fetched or not published_tip(parked[name]):
+                        raise Hold("unpublished work of it is parked on origin")
+        finally:
+            NOTES = original
+        for repo, file in self.reports(name):
+            if ONLY_COPY.search(git("show", f"origin/main:{file}", cwd=repo, errors="replace")):
+                raise Hold("a report of it speaks of an only copy")
+        for repo in self.repos:
+            if any(name in line for line in self.only_copy_lines(repo)):
+                raise Hold("a record names it where it speaks of an only copy")
+        return "task finished, delivery succeeded, no execution active, work on origin/main"
+
+    def reported(self, name):
+        """`task`, and a report of it on origin/main: what an archive or a tmp folder needs before it goes."""
+        proof = self.task(name)
+        found = self.reports(name)
+        if not found:
+            raise Hold("no report of its task is on origin/main")
+        return f"{proof}, report {found[0][1]}"
+
+
+def listed_marker():
+    """Present once a run here has listed everything expiry would remove. Without it, nothing is removed on the
+    strength of a finished task."""
+    return PUBLISH_LOCK.with_name("retention-listed")
+
+
+def finished_task(name, owned):
+    """True when `name` passes `Finished.reported` and the first, listing-only, run is past."""
+    try:
+        if not listed_marker().is_file():
+            return False
+        Finished(owned).reported(name)
+    except (Hold, SystemExit, OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def find_repositories(tree):
+    """(Git directories, `.git` pointer files) at or under `tree`, following no link."""
+    stores, pointers, folders = [], [], [os.fspath(tree)]
+    while folders:
+        folder = folders.pop()
+        with os.scandir(folder) as entries:
+            found = {entry.name: entry for entry in entries}
+        if {"HEAD", "objects", "refs"} <= set(found) and found["objects"].is_dir(follow_symlinks=False) \
+                and os.path.basename(folder) != ".git":
+            stores.append(folder)  # a bare repository
+            continue
+        for name, entry in found.items():
+            if name == ".git":
+                if entry.is_symlink():
+                    raise Hold("has a .git link")
+                if not entry.is_dir(follow_symlinks=False):
+                    pointers.append(entry.path)
+                elif a_file_in(entry.path):
+                    stores.append(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                folders.append(entry.path)
+    return sorted(stores), sorted(pointers)
+
+
+def recorded_path(file, base):
+    """The path a `.git` or `gitdir` file records, made absolute without looking at the disk."""
+    text = Path(file).read_text(errors="replace").strip().removeprefix("gitdir:").strip()
+    return os.path.normpath(os.path.join(base, text))
+
+
+def nested_git(store, *args, lines=(), common=None):
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0",
+           "GIT_COMMON_DIR": os.fspath(common or store)}
+    env.pop("GIT_ALTERNATE_OBJECT_DIRECTORIES", None)
+    return subprocess.run(["git", "--no-replace-objects", f"--git-dir={store}", *args], env=env,
+                          cwd=store, input="".join(f"{line}\n" for line in lines).encode(), capture_output=True,
+                          check=True, timeout=GIT_TIMEOUT).stdout
+
+
+def require_committed(folder, admin, apart, common=None):
+    """Keep a checkout with anything staged, changed or untracked."""
+    listed = {}
+    for command in (("ls-tree", "-r", "-z", "--full-tree", "HEAD"), ("ls-files", "--stage", "-z")):
+        found = {}
+        for record in nested_git(admin, *command, common=common).split(b"\0"):
+            if record:
+                meta, name = record.split(b"\t", 1)
+                fields = meta.decode().split()
+                if command[0] == "ls-files" and fields[2] != "0":
+                    raise Hold("an unmerged file")
+                found[os.fsdecode(name)] = (fields[0], fields[2] if command[0] == "ls-tree" else fields[1])
+        listed[command[0]] = found
+    if listed["ls-tree"] != listed["ls-files"] or not working_tree_is(folder, listed["ls-tree"], apart):
+        raise Hold("uncommitted changes")
+
+
+def reflog_messages(store, ref):
+    try:
+        lines = Path(store, "logs", ref).read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+    return [line.partition("\t")[2] for line in lines]
+
+
+def cloned_from(store, url):
+    """Whether this repository was cloned from `url`: a remote set afterwards says nothing about what it holds."""
+    return reflog_messages(store, "HEAD")[:1] == [f"clone: from {url}"]
+
+
+def written_by_transfer(store, ref):
+    """A clone leaves tracking refs unlogged; a later change to one must be a fetch, pull or push."""
+    messages = reflog_messages(store, ref)
+    return not messages or messages[-1].startswith(("clone:", "fetch", "pull", "update by push"))
+
+
+def require_held_commits(store):
+    """Keep a repository with a commit that neither its network remote nor our origin/main holds."""
+    kinds = dict(line.split() for line in
+                 nested_git(store, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")
+                 .decode().splitlines())
+    commits = [name for name, kind in kinds.items() if kind == "commit"]
+    if not commits:
+        raise Hold("nothing was ever committed")
+    urls = subprocess.run(["git", "config", "--file", os.path.join(store, "config"), "--get-regexp",
+                           r"^remote\..*\.url$"], capture_output=True, text=True, timeout=GIT_TIMEOUT).stdout
+    remotes = []
+    for line in urls.splitlines():
+        key, _, url = line.partition(" ")
+        match = NETWORK_REMOTE.fullmatch(url)
+        if match and not MADE_UP_HOST.fullmatch(match[1].lower()) and cloned_from(store, url):
+            remotes.append(key[len("remote."):-len(".url")])
+    tags = [name for name, kind in kinds.items() if kind == "tag"]
+    # A clone receives tags in a pack; a loose tag object was made here.
+    if tags and (not remotes or any(os.path.exists(os.path.join(store, "objects", tag[:2], tag[2:])) for tag in tags)):
+        raise Hold("an annotated tag that no remote is known to hold")
+    reachable = nested_git(store, "rev-list", "--objects", "--no-object-names", "--stdin", lines=commits + tags)
+    if set(kinds) - set(reachable.decode().split()):
+        raise Hold("objects that no commit reaches")
+    held = []
+    for remote in remotes:
+        for line in nested_git(store, "for-each-ref", "--format=%(objectname) %(refname)",
+                               f"refs/remotes/{remote}/").decode().splitlines():
+            tip, ref = line.split(" ", 1)
+            if written_by_transfer(store, ref):
+                held.append(f"^{tip}")
+    unpushed = nested_git(store, "rev-list", "--stdin", lines=commits + held).decode().split()
+    if not unpushed:
+        return
+    authored = nested_git(store, "rev-list", "--no-walk=unsorted", "--no-commit-header", "--format=%H%x00%ae%x00%ce",
+                          "--stdin", lines=unpushed).decode(errors="replace").splitlines()
+    if len(authored) != len(unpushed):
+        raise Hold("its commits cannot be listed")
+    mine = [commit for commit, *addresses in (line.split("\0") for line in authored)
+            if len(addresses) != 2 or not all(FIXTURE_ADDRESS.fullmatch(a) for a in addresses)]
+    if not on_origin_main(mine):
+        raise Hold("commits missing from its remote and from origin/main")
+
+
+def repository_problems(tree, former=()):
+    """{repository or linked worktree under `tree`: why removing it could lose work}."""
+    tree = os.fspath(tree)
+    stores, pointers = find_repositories(tree)
+    apart = {os.path.dirname(git_path) for git_path in (*stores, *pointers) if os.path.basename(git_path) == ".git"}
+    apart |= {store for store in stores if os.path.basename(store) != ".git"}
+    problems, claimed, passed = {}, set(), {}
+
+    def inside(path):
+        real = os.path.realpath(path)
+        return real == os.path.realpath(tree) or real.startswith(os.path.realpath(tree) + os.sep)
+
+    for store in stores:
+        bare = os.path.basename(store) != ".git"
+        folder = store if bare else os.path.dirname(store)
+        mine = set()
+        try:
+            if bare and subprocess.run(["git", "config", "--file", os.path.join(store, "config"), "--bool",
+                                        "core.bare"], capture_output=True, text=True,
+                                       timeout=GIT_TIMEOUT).stdout.strip() != "true":
+                raise Hold("a Git directory whose working folder is elsewhere")
+            if not plain_git_directory(store, also=frozenset({"worktrees", "shallow", "branches"}), indexed=False):
+                raise Hold("unfamiliar state or settings in its Git directory")
+            require_held_commits(store)
+            if not bare:
+                require_committed(folder, store, apart - {folder})
+            linked = os.path.join(store, "worktrees")
+            for name in sorted(os.listdir(linked)) if os.path.isdir(linked) else []:
+                admin = os.path.join(linked, name)
+                require_quiet_linked_admin(admin, store)
+                recorded = recorded_path(os.path.join(admin, "gitdir"), admin)
+                matches = [file for file in pointers if os.path.relpath(
+                    recorded_path(file, os.path.dirname(file)), recorded) == os.path.relpath(admin, file)]
+                if os.path.lexists(recorded) and not inside(recorded) and os.path.isfile(recorded) \
+                        and os.path.realpath(recorded_path(recorded, os.path.dirname(recorded))) == os.path.realpath(admin):
+                    raise Hold("a linked worktree outside the tree being removed")
+                if len(matches) == 1:
+                    require_committed(os.path.dirname(matches[0]), admin, apart - {os.path.dirname(matches[0])}, store)
+                    mine.add(matches[0])
+                elif matches or os.path.lexists(recorded) or not any(
+                        recorded.startswith(os.fspath(root) + os.sep) for root in (tree, *former)):
+                    raise Hold("a linked worktree outside the tree being removed")
+            claimed |= mine
+            passed[os.path.realpath(store)] = folder
+        except Hold as hold:
+            problems[folder] = str(hold)
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            problems[folder] = "its repository cannot be read"
+    for file in pointers:
+        if file in claimed:
+            continue
+        problems.setdefault(os.path.dirname(file), "a linked worktree of a repository that is not here or is kept")
+        target = os.path.realpath(recorded_path(file, os.path.dirname(file)))
+        for store, folder in passed.items():
+            if target == store or target.startswith(store + os.sep):
+                problems.setdefault(folder, "a kept linked worktree needs this repository")
+    # A kept repository may read its objects from another one here, which then has to stay too.
+    todo = list(problems)
+    while todo:
+        folder = todo.pop()
+        for store in (os.path.join(folder, ".git"), folder):
+            listed = os.path.join(store, "objects", "info", "alternates")
+            if os.path.isfile(listed):
+                for line in Path(listed).read_text(errors="replace").splitlines():
+                    objects = os.path.realpath(os.path.join(store, "objects", line))
+                    for other in stores:
+                        if objects == os.path.realpath(os.path.join(other, "objects")):
+                            owner = other if other not in apart and os.path.basename(other) != ".git" \
+                                else os.path.dirname(other) if os.path.basename(other) == ".git" else other
+                            if owner not in problems:
+                                problems[owner] = "a kept repository reads its objects from this one"
+                                todo.append(owner)
+    return problems
+
+
+def require_quiet_linked_admin(admin, store):
+    if os.path.islink(admin) or \
+            any(item.name not in ADMIN_FILES and not empty_marker(item) for item in Path(admin).iterdir()) or \
+            any(not item.is_dir() for item in Path(admin, "refs").rglob("*")) or \
+            any(not item.is_dir() and item != Path(admin, "logs", "HEAD") for item in Path(admin, "logs").rglob("*")) or \
+            Path(admin, "commondir").read_bytes() != b"../..\n":
+        raise Hold("a linked worktree holds an operation in progress or unfamiliar state")
+
+
+def removable_units(root, kept):
+    """What of `root` to remove: all of it when nothing inside is kept, else the largest entries holding nothing kept."""
+    if root in kept:
+        return []
+    ancestors = set()
+    for path in kept:
+        while path != root and path.startswith(root + os.sep):
+            path = os.path.dirname(path)
+            ancestors.add(path)
+    if root not in ancestors:
+        return [root]
+    units, folders = [], [root]
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                if entry.path in kept:
+                    continue
+                (folders if entry.path in ancestors else units).append(entry.path)
+    return sorted(units)
+
+
+def remove_tree(folder):
+    """Delete `folder`, following no link; folders without write permission are given it first."""
+    for directory, dirs, _ in os.walk(folder):
+        for name in dirs:
+            path = os.path.join(directory, name)
+            if not os.path.islink(path):
+                mode = os.lstat(path).st_mode
+                if mode & stat.S_IRWXU != stat.S_IRWXU:
+                    os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU)
+    shutil.rmtree(folder)
+
+
+def file_signatures(root):
+    """Every non-directory under `root`, `.git` pointers included."""
+    cut = within(root)
+    return {file[cut:]: entry_signature(os.lstat(file)) for file in tree_files(root)}
+
+
+def judge_tree(root, owned, tracked=(), former=()):
+    """What of the folder `root` may go: (units to remove, {kept folder: why}, its stat signature)."""
+    top = os.fspath(root)
+    if root.resolve() != root or not root.is_dir():
+        raise Hold("not a plain folder")
+    require_no_mounts(root, root.parent)
+    if any(pane == root or root in pane.parents for pane in owned.panes):
+        raise Hold("a tmux pane is inside it")
+    sockets = []
+    for file in tree_files(root):
+        mode = os.lstat(file).st_mode
+        if stat.S_ISFIFO(mode):
+            raise Hold(FIFO)
+        if stat.S_ISSOCK(mode):
+            sockets.append(file[within(root):])
+        elif not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            raise Hold("has a special file")
+    require_dead_sockets(top, sockets)
+    require_unused(root)
+    signature = file_signatures(root)
+    problems = repository_problems(root, former)
+    kept = set(problems) | {os.path.join(top, rel) for rel in tracked}
+    return removable_units(top, kept), problems, signature
+
+
+def remove_units(root, units, signature, name, staging_base):
+    """Move `units` out of `root` together, look again, then delete. Anything that changed puts them all back."""
+    top = os.fspath(root)
+    recovery_folder(staging_base)
+    staging = Path(tempfile.mkdtemp(dir=staging_base, prefix=f"{name}."))
+    moved = []
+    try:
+        for unit in units:
+            held = staging / os.path.relpath(unit, os.path.dirname(top))
+            held.parent.mkdir(parents=True, exist_ok=True)
+            rename_no_replace(unit, held)
+            moved.append((unit, held))
+        require_no_mounts(staging, staging_base)
+        require_unused(staging)
+        for unit, held in moved:
+            rel = os.path.relpath(unit, top)
+            before = {key: value for key, value in signature.items()
+                      if rel == "." or key == rel or key.startswith(rel + os.sep)}
+            if os.path.isdir(held) and not os.path.islink(held):
+                prefix = "" if rel == "." else rel + os.sep
+                after = {prefix + key: value for key, value in file_signatures(held).items()}
+            else:
+                after = {rel: entry_signature(os.lstat(held))}
+                # renaming the entry itself changes its ctime
+                before = {key: value[:4] + value[5:] for key, value in before.items()}
+                after = {key: value[:4] + value[5:] for key, value in after.items()}
+            if before != after:
+                raise Hold("changed while it was being checked")
+    except BaseException:
+        for unit, held in reversed(moved):
+            try:
+                rename_no_replace(held, unit)
+            except OSError as error:
+                print(f"notes-task: could not put back {unit}; it is at {held}: {error}", file=sys.stderr)
+        remove_empty_tree(staging)
+        raise
+    verified = staging.with_name(staging.name + ".verified")
+    staging.rename(verified)
+    remove_tree(verified)
+
+
+class ExpiryMemory:
+    """Whose turn it is, and what has already been listed as kept. No removal relies on it."""
+
+    def __init__(self, writes):
+        self.file, self.writes, self.items = PUBLISH_LOCK.with_name("expiry-state.json"), writes, {}
+        try:
+            loaded = json.loads(self.file.read_text())
+            self.items = {key: item for key, item in loaded.items() if isinstance(item, dict)}
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def turn(self, key):
+        turn = self.items.get(key, {}).get("turn")
+        return turn if type(turn) is int else 0
+
+    def listed(self, key):
+        return self.items.get(key, {}).get("listed") is True
+
+    def mark_listed(self, key):
+        self.items.setdefault(key, {})["listed"] = True
+        self.save()
+
+    def take_turn(self, key):
+        self.items.setdefault(key, {})["turn"] = 1 + max((self.turn(k) for k in self.items), default=0)
+        self.save()
+
+    def first_listing(self, key, reason):
+        item = self.items.setdefault(key, {})
+        if item.get("kept") == reason:
+            return False
+        item["kept"] = reason
+        self.save()
+        return True
+
+    def save(self):
+        if not self.writes:
+            return
+        temporary = self.file.with_name(f"{self.file.name}.{os.getpid()}")
+        try:
+            self.file.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps({k: v for k, v in self.items.items() if os.path.lexists(k)}))
+            os.replace(temporary, self.file)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+
+
+def log_retention(line):
+    try:
+        log = PUBLISH_LOCK.with_name("retention.log")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
+    except OSError:
+        pass
+
+
+def retired_tracked(path, entry, owned):
+    """The names tracked under tmp/ of a retired checkout that is clean, published and unowned; raises Hold else."""
+    reclaim_hold(path, entry, owned)
+    return [rel[len("tmp/"):] for rel in tracked_entries(path) if rel.startswith("tmp/")]
+
+
+def expiry_candidates(repos):
+    """(folder to judge, task name, clone, registration when it is a retired checkout's tmp/) for every store."""
+    global NOTES
+    found, original = [], NOTES
+    try:
+        for repo in repos:
+            NOTES = repo
+            base = repo / "tmp"
+            if base.is_dir() and base.resolve() == base:
+                found += [(path, path.name, repo, None) for path in sorted(base.iterdir()) if path.name != EXPIRING]
+            for entry in worktrees():
+                path = Path(entry["worktree"])
+                if path.parent.parent == ROOT / RETIRED_DIR and (path / "tmp").is_dir() \
+                        and not (path / "tmp").is_symlink():
+                    found.append((path / "tmp", path.name, repo, entry))
+    finally:
+        NOTES = original
+    return found
+
+
+def expire_one(tree, name, entry, finished, listing):
+    """Remove what is proven of one folder. Returns (bytes, entries removed or None, {kept folder: why}, proof)."""
+    if entry is None:
+        if tree.is_symlink() or not tree.is_dir():
+            raise Hold("a loose file, not a task folder")
+        proof = finished.reported(name)
+        if os.path.lexists(ROOT / name):
+            raise Hold("its task's worktree is still here")
+        tracked = ()
+    else:
+        proof = finished.reported(name)
+        tracked = retired_tracked(tree.parent, entry, finished.owned)
+    units, problems, signature = judge_tree(tree, finished.owned, tracked, (ROOT / name,))
+    size = sum(disk_bytes(unit) if os.path.isdir(unit) and not os.path.islink(unit)
+               else getattr(os.lstat(unit), "st_blocks", 0) * 512 for unit in units)
+    if not units:
+        return 0, None, problems, proof
+    if listing:
+        return size, len(units), problems, proof
+    # Judging takes a while: ownership and the task are read again before anything moves.
+    Finished(strict_ownership(), finished.repos).reported(name)
+    staging = (tree.parent if entry is None else ROOT) / EXPIRING
+    remove_units(tree, units, signature, name, staging)
+    return size, len(units), problems, proof
+
+
+def finish_stopped(repos, memory, listing):
+    """A run stopped while deleting: what it had moved and looked at again is finished here."""
+    for base in [repo / "tmp" / EXPIRING for repo in repos] + [ROOT / EXPIRING]:
+        for folder in sorted(base.iterdir()) if base.is_dir() and not base.is_symlink() else []:
+            if over_budget():
+                return
+            if not folder.name.endswith(".verified"):
+                if memory.first_listing(str(folder), "left"):
+                    print(f"keep {folder}: a stopped or refused expiry left files here", file=sys.stderr)
+            elif not listing:
+                try:
+                    require_unused(folder)
+                    remove_tree(folder)
+                    log_retention(f"expire {folder}: finishing a removal a stopped run had verified")
+                except (Hold, OSError) as error:
+                    print(f"keep {folder}: {error}", file=sys.stderr)
+
+
+def expire_run(owned, repos, dry_run, verbose):
+    """Remove what finished tasks left in the notes clones' tmp/ and in retired checkouts' tmp/.
+
+    The first run on a machine only lists, and so does every run until all there is has been listed once.
+    """
+    global NOTES, PRUNE_DEADLINE
+    original, PRUNE_DEADLINE = NOTES, time.monotonic() + EXPIRE_BUDGET
+    listing = dry_run or not listed_marker().is_file()
+    memory, finished = ExpiryMemory(writes=not dry_run), Finished(owned, repos)
+    removed, removed_bytes, kept, late = 0, 0, collections.Counter(), False
+    try:
+        found = expiry_candidates(repos)
+        if not found and not any((base / EXPIRING).is_dir() for base in [ROOT, *(repo / "tmp" for repo in repos)]):
+            return
+        try:
+            require_deletion_platform()
+            finished.keep_list()
+        except (Hold, SystemExit) as hold:
+            print(f"notes-task: nothing expired: {hold}", file=sys.stderr)
+            return
+        finish_stopped(repos, memory, listing)
+        # While listing, what has not been listed yet goes first.
+        candidates = sorted(found, key=lambda c: (listing and memory.listed(str(c[0])), memory.turn(str(c[0])),
+                                                  str(c[0])))
+        for tree, name, repo, entry in candidates:
+            if over_budget():
+                late = True
+                break
+            NOTES, key = repo, str(tree)
+            memory.take_turn(key)
+            problems, reason = {}, None
+            try:
+                size, units, problems, proof = expire_one(tree, name, entry, finished, listing)
+            except (SystemExit, Exception) as error:  # one folder's trouble must not stop the pass
+                reason = str(error) or type(error).__name__
+            else:
+                if units is not None:
+                    removed, removed_bytes = removed + 1, removed_bytes + size
+                    part = f"all but {len(problems)} kept folders" if problems else "all of it"
+                    line = (f"{'would expire' if listing else 'expire'} {tree} ({size / 2**20:.1f}M, {part}, "
+                            f"task {name}: {proof})")
+                    print(line)
+                    if not dry_run:
+                        log_retention(line)
+                if problems:
+                    counts = collections.Counter(problems.values())
+                    reason = "keeps " + "; ".join(f"{count} x {why}" for why, count in sorted(counts.items()))
+            if reason:
+                kept["repositories that may hold work" if problems else reason] += 1
+                first = memory.first_listing(key, reason)
+                if first or verbose:
+                    held = sum(disk_bytes(folder) for folder in problems if not any(
+                        folder.startswith(other + os.sep) for other in problems)) if problems else None
+                    if held is None and dry_run and os.path.isdir(tree) and not os.path.islink(tree):
+                        held = disk_bytes(tree)
+                    line = f"keep {tree}{'' if held is None else f' ({held / 2**20:.1f}M)'}: {reason}"
+                    print(line)
+                    if not dry_run:
+                        log_retention(line)
+            memory.mark_listed(key)
+        if listing and not dry_run and all(memory.listed(str(c[0])) for c in found):
+            try:
+                listed_marker().write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
+            except OSError as error:
+                print(f"notes-task: expiry stays listing-only: {error}", file=sys.stderr)
+    finally:
+        NOTES = original
+    reasons = ", ".join(f"{reason}: {count}" for reason, count in sorted(kept.items()))
+    print(f"notes-task: {'would expire' if listing else 'expired'} {removed} folders of finished tasks, "
+          f"{removed_bytes / 2**20:.1f}M{f'; kept ({reasons})' if reasons else ''}"
+          f"{' (dry run: nothing changed)' if dry_run else ' (listing only: nothing removed)' if listing else ''}"
+          f"{'; time budget reached, the rest wait for the next run' if late else ''}")
 
 
 def require_no_lasting_hold(path):
@@ -3682,7 +4351,14 @@ def prune_run(args):
           f"{f' ({reasons})' if reasons else ''}; {stats['failed']} failed"
           f"{' (dry run: nothing changed); origin/main as of last fetch' if args.dry_run else ''}"
           f"{'; stopped early: prune time budget exhausted' if stats.get('budget') else ''}")
-    signal.setitimer(signal.ITIMER_REAL, max(RECLAIM_BUDGET, 0) + HARD_STOP_SLACK)  # reclaim has its own allowance
+    signal.setitimer(signal.ITIMER_REAL, max(EXPIRE_BUDGET, 0) + HARD_STOP_SLACK)  # expiry has its own allowance
+    clear_git_overrides()
+    if len(pruned) == len(repos):  # a clone that could not be fetched may hold an old keep list
+        try:
+            expire_run(owned, repos, args.dry_run, args.verbose)
+        except HardStop:  # reclaim and the branches still get their turn; the folder went to the back of the line
+            print("notes-task: expiry exceeded its hard time limit; stopped, the rest wait", file=sys.stderr)
+    signal.setitimer(signal.ITIMER_REAL, max(RECLAIM_BUDGET, 0) + HARD_STOP_SLACK)
     freed = {}
     failed |= reclaim_run(owned, repos, args.dry_run, args.verbose, freed)
     if not stats.get("budget"):

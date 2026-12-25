@@ -2120,6 +2120,15 @@ else:
         [archiver] = [node for node in tree.body if getattr(node, "name", "") == "archive_ignored"]
         self.assertEqual(ast.unparse(tree).count("remove_partial_archive("), 1)
         self.assertIn("remove_partial_archive(dest)", ast.unparse(archiver))
+        # The other one: expiry deletes what it first moved aside, looked at again and marked `.verified`.
+        [remover] = [node for node in tree.body if getattr(node, "name", "") == "remove_tree"]
+        self.assertEqual(ast.unparse(remover).count("shutil.rmtree("), 1)
+        tree.body.remove(remover)
+        callers = {node.name: ast.unparse(node) for node in tree.body
+                   if "remove_tree(" in ast.unparse(node).replace("remove_empty_tree(", "")}
+        self.assertEqual(sorted(callers), ["finish_stopped", "remove_units"])
+        self.assertIn("remove_tree(verified)", callers["remove_units"])
+        self.assertIn("folder.name.endswith('.verified')", callers["finish_stopped"])
         source = ast.unparse(tree)
         for operation in ("shutil.rmtree(", "'branch', '-D'", "'branch', '-d'", "'worktree', 'prune'",
                           "'worktree', 'remove'", "'update-ref', '-d'"):
@@ -4629,6 +4638,408 @@ scope["rename_no_replace"] = tagged
                  str(self.remote), str(clone))
         self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
         self.assertFalse(path.exists())
+
+    # Retention: what a finished task leaves behind goes on proof.
+
+    def finished(self, name, **over):
+        return {"id": name, "status": "finished", "condition": "succeeded", "disposition": "terminal",
+                "executions": [{"status": "finished"}], **over}
+
+    def listed(self):
+        """Put this machine past its first, listing-only, run."""
+        state = self.root / "state" / "notes-task"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "retention-listed").write_text("yes\n")
+
+    def publish_record(self, rel, text):
+        self.git(self.operator_notes, "pull", "--quiet", "--rebase")
+        (self.operator_notes / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.operator_notes / rel).write_text(text)
+        self.git(self.operator_notes, "add", "--all")
+        self.git(self.operator_notes, "commit", "--quiet", "-m", "record")
+        self.git(self.operator_notes, "push", "--quiet")
+        self.git(self.notes, "pull", "--quiet", "--rebase")
+
+    def retention_setup(self, tasks, keep="eval-slots\n", reports=(), live=True):
+        """Publish a keep list and reports, record `tasks`, and unless `live` is off skip the listing-only run."""
+        if live:
+            self.listed()
+        self.tasks.write_text(json.dumps({"tasks": tasks}))
+        self.git(self.operator_notes, "pull", "--quiet", "--rebase")
+        files = {f"dated/2026/12/dispatches/h/{name}/report.md": f"report of {name}\n" for name in reports}
+        if keep is not None:
+            files["agents/retention-keep.txt"] = keep
+        for rel, text in files.items():
+            target = self.operator_notes / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        self.git(self.operator_notes, "add", "--all")
+        self.git(self.operator_notes, "commit", "--quiet", "--allow-empty", "-m", "records")
+        self.git(self.operator_notes, "push", "--quiet")
+        self.git(self.notes, "pull", "--quiet", "--rebase")
+
+    def leftovers_of(self, name, base=None):
+        folder = (base or self.notes) / "tmp" / name
+        (folder / "run").mkdir(parents=True)
+        (folder / "run" / "rows.jsonl").write_text("row\n")
+        return folder.resolve()
+
+    def work_repository(self, folder, email="a@person.dev"):
+        """A clean repository with one commit that nothing else holds."""
+        folder.mkdir(parents=True)
+        self.git(folder, "init", "--quiet")
+        (folder / "app.py").write_text("work\n")
+        self.git(folder, "add", "-A")
+        self.git(folder, "-c", "user.name=a", "-c", f"user.email={email}", "commit", "--quiet", "-m", "work")
+        return folder
+
+    def expire(self, *flags):
+        return self.tool("prune", "--verbose", *flags).stdout
+
+    @deletes
+    def test_expiry_removes_a_finished_reported_tasks_folders_in_both_clones(self):
+        self.retention_setup([self.finished("done-a")], reports=["done-a"])
+        agent = self.leftovers_of("done-a")
+        primary = self.leftovers_of("done-a", self.operator_notes)
+        self.env["NOTES_REPO"] = str(self.operator_notes)
+
+        def prune(*flags):
+            return subprocess.run(["python3", str(TOOL), "prune", "--verbose", *flags], env=self.env, text=True,
+                                  capture_output=True, check=True).stdout
+
+        dry = prune("--dry-run")
+        self.assertIn(f"would expire {agent}", dry)
+        self.assertIn(f"would expire {primary}", dry)
+        self.assertTrue(agent.exists() and primary.exists())
+        out = prune()
+        self.assertIn("expired 2 folders", out)
+        self.assertFalse(agent.exists() or primary.exists())
+        log = (self.root / "state" / "notes-task" / "retention.log").read_text()
+        self.assertIn(f"expire {agent}", log)
+        self.assertIn("task done-a", log)
+        self.assertIn("report dated/2026/12/dispatches/h/done-a/report.md", log)
+
+    @deletes
+    def test_expiry_keeps_what_is_not_proven_and_lists_it_once(self):
+        live = {"id": "live", "status": "active", "executions": [{"status": "active"}]}
+        tasks = [live, self.finished("running", executions=[{"status": "active"}]),
+                 self.finished("failed", status="failed", condition="failed"),
+                 self.finished("undelivered", condition="none"),
+                 {"id": "unbegun", "status": "created", "disposition": "terminal"},
+                 self.finished("noreport"), self.finished("listed"), self.finished("onlycopy"),
+                 self.finished("unpublished"), self.finished("paned")]
+        names = [task["id"] for task in tasks] + ["nobody"]
+        self.retention_setup(tasks, keep="# held\nlisted eval harness\n",
+                             reports=[n for n in names if n not in ("noreport", "onlycopy")])
+        report = self.operator_notes / "dated/2026/12/dispatches/h/onlycopy/report.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("run.jsonl here is the only copy.\n")
+        self.git(self.operator_notes, "add", "--all")
+        self.git(self.operator_notes, "commit", "--quiet", "-m", "report")
+        self.git(self.operator_notes, "push", "--quiet")
+        self.git(self.notes, "pull", "--quiet", "--rebase")
+        self.git(self.notes, "branch", "docs/unpublished")
+        self.git(self.notes, "worktree", "add", "--quiet", str(self.root / "elsewhere"), "docs/unpublished")
+        self.git(self.root / "elsewhere", "commit", "--quiet", "--allow-empty", "-m", "local only")
+        (self.root / "elsewhere" / "x").write_text("x")
+        self.git(self.root / "elsewhere", "add", "x")
+        self.git(self.root / "elsewhere", "commit", "--quiet", "-m", "local only")
+        folders = [self.leftovers_of(name) for name in names]
+        (self.notes / "tmp" / "loose.log").write_text("x")
+        self.panes.write_text(str(self.wt_root / "paned") + "\n")
+        out = self.expire()
+        self.assertIn("expired 0 folders", out)
+        self.assertEqual([folder for folder in folders if not folder.exists()], [])
+        for reason in ("has not ended", "did not finish", "no report", "keep list", "only copy", "not on origin/main",
+                       "tmux pane", "no akagent task", "loose file"):
+            self.assertIn(reason, out)
+        again = self.tool("prune").stdout
+        self.assertNotIn("keep " + str(folders[0]), again)
+        self.assertIn("kept (", again)
+
+    @deletes
+    def test_expiry_removes_nothing_without_a_keep_list(self):
+        self.retention_setup([self.finished("done-a")], keep=None, reports=["done-a"])
+        folder = self.leftovers_of("done-a")
+        self.assertIn("nothing expired: the keep list", self.tool("prune").stderr)
+        self.assertTrue(folder.exists())
+
+    @deletes
+    def test_expiry_keeps_a_folder_a_process_is_in_and_one_with_a_fifo(self):
+        self.retention_setup([self.finished("busy"), self.finished("piped")], reports=["busy", "piped"])
+        busy, piped = self.leftovers_of("busy"), self.leftovers_of("piped")
+        os.mkfifo(piped / "pipe")
+        with open(busy / "run" / "rows.jsonl"):
+            out = self.expire()
+        self.assertIn("expired 0 folders", out)
+        self.assertTrue(busy.exists() and piped.exists())
+
+    @deletes
+    def test_expiry_follows_no_link(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "precious").write_text("keep me")
+        self.retention_setup([self.finished("linked"), self.finished("alias")], reports=["linked", "alias"])
+        folder = self.leftovers_of("linked")
+        (folder / "dir-link").symlink_to(outside)
+        (folder / "file-link").symlink_to(outside / "precious")
+        alias = self.notes / "tmp" / "alias"
+        alias.symlink_to(outside)
+        self.assertIn("expired 1 folders", self.expire())
+        self.assertFalse(folder.exists())
+        self.assertEqual((outside / "precious").read_text(), "keep me")
+        self.assertTrue(alias.is_symlink())
+
+    @deletes
+    def test_expiry_keeps_only_the_repositories_that_may_hold_work(self):
+        self.retention_setup([self.finished("trials")], reports=["trials"])
+        folder = self.leftovers_of("trials")
+        outside = self.work_repository(self.root / "outside-repo")
+        work = self.work_repository(folder / "work")
+        dirty = self.work_repository(folder / "dirty", email="t@t")
+        (dirty / "app.py").write_text("changed\n")
+        untracked = self.work_repository(folder / "untracked", email="t@t")
+        (untracked / "new").write_text("new\n")
+        stashed = self.work_repository(folder / "stashed", email="t@t")
+        (stashed / "app.py").write_text("stash me\n")
+        self.git(stashed, "-c", "user.name=t", "-c", "user.email=t@t", "stash", "--quiet")
+        out_worktree = self.work_repository(folder / "lends", email="t@t")
+        self.git(out_worktree, "worktree", "add", "--quiet", "--detach", str(self.root / "lent"))
+        self.git(outside, "worktree", "add", "--quiet", "--detach", str(folder / "borrowed"))
+        (folder / "borrowed" / "app.py").write_text("uncommitted\n")
+        dirty_tree = self.work_repository(folder / "parent", email="t@t")
+        self.git(dirty_tree, "worktree", "add", "--quiet", "--detach", str(folder / "parent-wt"))
+        (folder / "parent-wt" / "app.py").write_text("uncommitted\n")
+        bare = folder / "bare.git"
+        self.git(self.root, "clone", "--quiet", "--bare", str(work), str(bare))
+        # Settings or Git folder contents the tool does not know: Git is not run on such a repository.
+        configured = self.work_repository(folder / "configured", email="t@t")
+        self.git(configured, "config", "core.autocrlf", "false")
+        submodules = self.work_repository(folder / "submodules", email="t@t")
+        (submodules / ".git" / "modules" / "lib").mkdir(parents=True)
+        (submodules / ".git" / "modules" / "lib" / "HEAD").write_text("ref: refs/heads/main\n")
+        kept = [work, dirty, untracked, stashed, out_worktree, folder / "borrowed", dirty_tree, folder / "parent-wt",
+                bare, configured, submodules]
+        fixture = self.fixture_repository(folder / "fixtures" / "app")
+        self.git(fixture, "worktree", "add", "--quiet", str(folder / "fixtures" / "wt"), "main" if "main" in
+                 self.git(fixture, "branch", "--format=%(refname:short)").split() else "master")
+        published = folder / "clone"
+        self.git(self.root, "clone", "--quiet", str(self.remote), str(published))
+        out = self.expire()
+        self.assertEqual([path for path in kept if not path.exists()], [], out)
+        self.assertFalse((folder / "fixtures" / "app").exists(), out)
+        self.assertFalse((folder / "fixtures" / "wt").exists(), out)
+        self.assertFalse(published.exists(), out)
+        self.assertFalse((folder / "run").exists(), out)
+        self.assertIn("keeps ", out)
+        self.assertEqual((self.root / "lent" / "app.py").read_text(), "work\n")
+
+    URL = "https://github.com/someone/thing.git"
+
+    def network_clone(self, folder, source):
+        """A clone that recorded `URL` as where it came from, without a network."""
+        self.git(self.root, "-c", f"url.{source}.insteadOf={self.URL}", "clone", "--quiet", self.URL, str(folder))
+        return folder
+
+    def commit_work(self, repo):
+        (repo / "mine").write_text("work\n")
+        self.git(repo, "add", "-A")
+        self.git(repo, "-c", "user.name=a", "-c", "user.email=a@person.dev", "commit", "--quiet", "-m", "mine")
+
+    @deletes
+    def test_expiry_takes_only_what_the_cloned_remote_holds(self):
+        self.retention_setup([self.finished("clones")], reports=["clones"])
+        folder = self.leftovers_of("clones")
+        source = self.work_repository(self.root / "upstream")
+        pushed = self.network_clone(folder / "pushed", source)
+        self.assertIn(f"clone: from {self.URL}", (pushed / ".git" / "logs" / "HEAD").read_text())
+        ahead = self.network_clone(folder / "ahead", source)
+        self.commit_work(ahead)
+        forged = self.network_clone(folder / "forged", source)
+        self.commit_work(forged)
+        self.git(forged, "update-ref", "refs/remotes/origin/main", "HEAD")
+        repointed = folder / "repointed"
+        self.git(self.root, "clone", "--quiet", str(source), str(repointed))
+        self.git(repointed, "remote", "set-url", "origin", self.URL)
+        mixed = self.work_repository(folder / "mixed", email="t@t")
+        self.commit_work(mixed)
+        tagged = self.network_clone(folder / "tagged", source)
+        self.git(tagged, "-c", "user.name=a", "-c", "user.email=a@person.dev", "tag", "-a", "-m", "note", "local")
+        out = self.expire()
+        self.assertFalse(pushed.exists(), out)
+        self.assertEqual([repo.name for repo in (ahead, forged, repointed, mixed, tagged) if not repo.exists()], [], out)
+
+    @deletes
+    def test_expiry_keeps_a_git_directory_whose_working_folder_is_elsewhere(self):
+        self.retention_setup([self.finished("split")], reports=["split"])
+        folder = self.leftovers_of("split")
+        (folder / "work").mkdir()
+        self.git(self.root, "init", "--quiet", f"--separate-git-dir={folder / 'store'}", str(folder / "work"))
+        (folder / "work" / "app.py").write_text("work\n")
+        self.git(folder / "work", "add", "-A")
+        self.git(folder / "work", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init")
+        (folder / "work" / "app.py").write_text("uncommitted\n")
+        self.expire()
+        self.assertTrue((folder / "store" / "HEAD").exists())
+        self.assertEqual(self.git(folder / "work", "status", "--porcelain"), "M app.py")
+
+    @deletes
+    def test_expiry_keeps_submodule_data_and_a_worktree_recorded_elsewhere(self):
+        self.retention_setup([self.finished("subs")], reports=["subs"])
+        folder = self.leftovers_of("subs")
+        removed = self.work_repository(folder / "removed-sub", email="t@t")
+        self.git(removed, "worktree", "add", "--quiet", "--detach", str(folder / "gone"))
+        (removed / ".git" / "worktrees" / "gone" / "modules" / "lib").mkdir(parents=True)
+        shutil.rmtree(folder / "gone")
+        moved = self.work_repository(folder / "lent-away", email="t@t")
+        self.git(moved, "worktree", "add", "--quiet", "--detach", str(self.root / "lent-and-moved"))
+        os.rename(self.root / "lent-and-moved", self.root / "moved-further")
+        self.expire()
+        self.assertTrue(removed.exists() and moved.exists())
+
+    @deletes
+    def test_expiry_takes_only_a_report_and_heeds_only_copy_wording(self):
+        names = ["briefed", "sole", "local", "named", "plain"]
+        self.retention_setup([self.finished(name) for name in names], reports=["sole", "local", "named", "plain"])
+        for leaf in ("dispatch.md", "record.md", "prompt-draft.md", "review-agent-prompt.md"):
+            self.publish_record(f"dated/2026/12/dispatches/h/briefed/{leaf}", "asked for work\n")
+        self.publish_record("dated/2026/12/dispatches/h/sole/report.md", "That run.jsonl is the sole copy.\n")
+        self.publish_record("dated/2026/12/dispatches/h/local/report.md", "Kept as the only local copy.\n")
+        self.publish_record("dated/2026/12/other.md", "tmp/named holds the only remaining copy of the rows.\n")
+        folders = {name: self.leftovers_of(name) for name in names}
+        self.expire()
+        self.assertEqual(sorted(name for name, folder in folders.items() if folder.exists()),
+                         ["briefed", "local", "named", "sole"])
+
+    @deletes
+    def test_the_first_runs_only_list_until_everything_has_been_listed(self):
+        self.retention_setup([self.finished("first")], reports=["first"], live=False)
+        folder = self.leftovers_of("first")
+        marker = self.root / "state" / "notes-task" / "retention-listed"
+        out = self.tool("prune").stdout
+        self.assertIn(f"would expire {folder}", out)
+        self.assertIn("listing only", out)
+        self.assertTrue(folder.exists() and marker.is_file())
+        self.assertIn(f"expire {folder}", self.tool("prune").stdout)
+        self.assertFalse(folder.exists())
+
+    @deletes
+    def test_expiry_stays_listing_only_when_the_record_cannot_be_written(self):
+        self.retention_setup([self.finished("first")], reports=["first"], live=False)
+        folder = self.leftovers_of("first")
+        (self.root / "state" / "notes-task" / "retention-listed").mkdir(parents=True)
+        for _ in range(2):
+            self.assertIn("listing only", self.tool("prune").stdout)
+        self.assertTrue(folder.exists())
+
+    @deletes
+    def test_expiry_dry_run_changes_nothing(self):
+        self.retention_setup([self.finished("still")], reports=["still"])
+        folder = self.leftovers_of("still")
+
+        def snapshot():
+            return sorted((str(path.relative_to(self.root)), path.lstat().st_mtime_ns)
+                          for base in (self.notes / "tmp", self.root / "state") for path in base.rglob("*"))
+
+        self.tool("prune", "--dry-run")
+        before = snapshot()
+        self.assertIn(f"would expire {folder}", self.tool("prune", "--dry-run").stdout)
+        self.assertEqual(snapshot(), before)
+
+    @deletes
+    def test_expiry_puts_back_what_changed_and_finishes_what_it_had_verified(self):
+        self.retention_setup([self.finished("moving")], reports=["moving"])
+        folder = self.leftovers_of("moving")
+        self.killed_reclaim(folder, """
+real = scope["rename_no_replace"]
+def write_late(source, target):
+    real(source, target)
+    if ".notes-task-expiring" in str(target):
+        (scope["Path"](target) / "late.txt").write_text("late")
+scope["rename_no_replace"] = write_late
+""", command="prune")
+        self.assertEqual((folder / "late.txt").read_text(), "late")
+        self.assertTrue((folder / "run" / "rows.jsonl").exists())
+        result = self.killed_reclaim(folder, """
+def stop(path):
+    raise SystemExit(9)
+scope["remove_tree"] = stop
+""", command="prune")
+        staging = self.notes / "tmp" / ".notes-task-expiring"
+        self.assertEqual([path.name.endswith(".verified") for path in staging.iterdir()], [True], result.stderr)
+        self.tool("prune")
+        self.assertEqual(list(staging.iterdir()), [])
+
+    @deletes
+    def test_a_keep_list_entry_that_is_a_path_expires_nothing(self):
+        self.retention_setup([self.finished("kept")], keep="tmp/kept\n", reports=["kept"])
+        folder = self.leftovers_of("kept")
+        self.assertIn("not a folder name", self.tool("prune").stderr)
+        self.assertTrue(folder.exists())
+
+    def retired_with_work(self, name, reports):
+        path = self.retire(name)
+        self.retention_setup([self.finished(name)], reports=reports)
+        return path
+
+    @deletes
+    def test_retired_checkout_of_a_finished_task_goes_with_its_passing_repositories(self):
+        path = self.retired_with_work("trial-done", ["trial-done"])
+        app = self.work_repository(path / "tmp" / "app", email="t@t")
+        self.git(app, "worktree", "add", "--quiet", "--detach", str(path / "tmp" / "wt"))
+        # as the harness left it: recorded at the path the checkout had before it was retired
+        old = self.wt_root.resolve() / "trial-done" / "tmp"
+        (path / "tmp" / "wt" / ".git").write_text(f"gitdir: {old}/app/.git/worktrees/wt\n")
+        (app / ".git" / "worktrees" / "wt" / "gitdir").write_text(f"{old}/wt/.git\n")
+        out = self.expire()
+        self.assertIn(f"expire {path / 'tmp'}", out)
+        self.assertIn("reclaim 1 of 1", out)
+        self.assertFalse(path.exists(), out)
+
+    @deletes
+    def test_retired_checkout_with_work_keeps_that_repository_alone(self):
+        path = self.retired_with_work("trial-work", ["trial-work"])
+        work = self.work_repository(path / "tmp" / "work")
+        out = self.expire()
+        self.assertTrue((work / "app.py").exists(), out)
+        self.assertFalse((path / "tmp" / "shot.txt").exists(), out)
+        self.assertIn("reclaim 0 of 1", out)
+
+    @deletes
+    def test_retired_checkout_without_a_report_keeps_its_files(self):
+        path = self.retire("quiet-src")
+        self.retention_setup([self.finished("quiet-src")])
+        # the record `retire` committed is named for the task, which makes it a report: take it away
+        self.git(self.operator_notes, "rm", "--quiet", "quiet-src.md")
+        self.git(self.operator_notes, "commit", "--quiet", "-m", "drop the record")
+        self.git(self.operator_notes, "push", "--quiet")
+        out = self.expire()
+        self.assertIn("no report", out)
+        self.assertNotIn("expire " + str(path / "tmp"), out)
+
+    @deletes
+    def test_retired_checkout_of_a_failed_task_stays_over_the_cap(self):
+        path = self.retire("broke")
+        self.retention_setup([self.finished("broke", status="failed", condition="failed")], reports=["broke"])
+        (path / "tmp" / "big.bin").write_bytes(b"x" * 4096)
+        self.env["NOTES_TASK_ARCHIVE_MAX_BYTES"] = "2048"
+        out = self.tool("prune", "--verbose", ok=False).stdout
+        self.assertTrue((path / "tmp" / "big.bin").exists(), out)
+
+    @deletes
+    def test_retirement_of_a_finished_task_is_not_stopped_by_the_archive_cap(self):
+        path = self.open_and_commit("heavy")
+        self.env["NOTES_TASK_ENABLE_PRUNE"] = "0"
+        self.tool("publish", "heavy")
+        del self.env["NOTES_TASK_ENABLE_PRUNE"]
+        (path / "tmp").mkdir()
+        (path / "tmp" / "big.bin").write_bytes(b"x" * 4096)
+        self.retention_setup([self.finished("heavy")], reports=["heavy"])
+        self.env["NOTES_TASK_ARCHIVE_MAX_BYTES"] = "2048"
+        out = self.expire()
+        self.assertFalse(path.exists(), out)
+        self.assertEqual(list((self.wt_root / ".notes-task-retired").glob("*/heavy")), [], out)
+        self.assertFalse((self.notes / "tmp" / "heavy").exists(), out)
 
     def nested_work(self):
         """Ways a repository under tmp/ may hold work: {name: what to do to a clean fixture repository}."""
