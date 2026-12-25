@@ -122,6 +122,8 @@ def shell_parts(source):
     if any(SHELL_REMOVAL.search(line) for i, line in enumerate(lines)
            if i not in taken and not line.lstrip().startswith("#")):
         removing.add("<top level>")
+    # A script that removes outside any function is recorded as everything outside them.
+    parts["<top level>"] = "\n".join(line for i, line in enumerate(lines) if i not in taken) + "\n"
     return parts, removing
 
 
@@ -196,6 +198,10 @@ class RemovalRead(unittest.TestCase):
         self.assert_reports(path, lambda s: s.replace("prune --no-expire >&2", "prune >&2"), "region: prune changed")
         self.assert_reports(path, lambda s: s + '\nadded() {\n  rm -rf "$1"\n}\n', "added removes files")
         self.assert_reports(path, lambda s: s + '\nfind "$x" -delete\n', "<top level> removes files")
+
+    def test_a_changed_top_level_removal_fails(self):
+        self.assert_reports("bin/cloud-link-repos.sh", lambda s: s.replace('rm -rf "$target"', 'rm -rf "$dev_repos"'),
+                            "<top level> changed")
 
 
 if __name__ == "__main__":

@@ -227,6 +227,86 @@
     "run_captured": ["49cb111765d7f09b", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "set_phase": ["91ddcb041525374d", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "sweep_session_scratch": ["d4a7e0ef936c6769", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
+    "sync_repo": ["2ecf769bb70baa6b", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
     "write_lock_owner": ["27bda82705030a47", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/dots-sync-dirty.py": {
+    "advance": ["0112b0819fb47d3a", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "check_overlap": ["57bb07a5ef0b3810", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "sync": ["5fac86ac6cce41fd", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/dots-backups.sh": {
+    "<top level>": ["4975a8f0e47a3efc", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "destination_for_backup": ["f6b976abf336ab65", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "has_newer_backup": ["8ad3439d2ddad2ae", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "known_destinations": ["07067dbddf2f1010", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "list_backups": ["4e4b279443de958a", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "matches_newer_backup": ["37c4bf61e6319a30", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "path_is_under_root": ["a83807bd4e929e7c", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "same_contents": ["05cf2ca65222c3e9", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "timestamp_for_backup": ["e5c032646dc639db", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/cloud-link-repos.sh": {
+    "<top level>": ["e5b988c63634028d", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "disposable_clone": ["2811fe036b72d7e1", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/cloud-lib.sh": {
+    "cloud_ensure_go": ["9f6613a60da9b704", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "setup/util.sh": {
+    "backup_destination_if_needed": ["a5fc9d60ff8dff46", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "backup_path_prefix": ["3a29edab688196ed", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "destination_has_matching_backup": ["0a9a39234d4c633c", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "eval_template": ["a74cb7d195d92f7c", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "install_symlink": ["383bfefc9d08f587", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "remove_symlink_if_points_to": ["97a622717dc896fe", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
+  },
+  "setup/zsh.sh": {
+    "<top level>": ["91864c2744281309", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
+  },
+  "setup/pass.sh": {
+    "<top level>": ["f3416fa4bb4a6bf0", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
+  },
+  "setup/llm.sh": {
+    "<top level>": ["0922803c007c8d80", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "backup_codex_config": ["84501109e0e9ef7d", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "create_codex_config": ["0595148e30383035", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "install_codex_config": ["cb19e9ba7d8b9630", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "install_llm_cli": ["fe8cea289d949cfa", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "install_pi_coding_agent": ["8563e9c697de521f", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "remove_managed_rovodev_config": ["c88bcdbc1af0a4dc", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "remove_obsolete_skill_set": ["2e21de00ba9d7111", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "render_codex_config": ["fbfd4af04d7c6187", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "set_claude_base_settings": ["ca0a35a8ce67bbf4", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "sync_claude_agent_inbox": ["e162a41d874a3d40", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "sync_claude_personal_settings": ["bf68c9201f12a8ac", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "sync_codex_agent_inbox": ["78bed9f90a326199", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "sync_codex_work_rules": ["423255c20647d590", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "setup/windows-claude.sh": {
+    "<top level>": ["5c67b72baa71e403", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "herdr/install-mod.sh": {
+    "<top level>": ["932a949b6ae61c72", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/retire-llm-routes.py": {
+    "KEEP": ["0f9d59b96b96577e", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "ORIGIN_SHA256": ["1141158af672caf4", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "main": ["f80c483c859feca7", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "replace": ["c25fcf1bf4618c87", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "retire_links": ["a85fb99dc6c27591", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/take-turn": {
+    "acquire": ["e23dffb254f1b5f2", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "announce_waiting": ["e2989447293dddfe", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "write_record": ["b92c6e3fe8e5e3e3", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/pi-session-retention": {
+    "check_handles": ["5755f3f10b75d80d", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "cli": ["e52344b433533780", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "legacy_maintenance": ["89c458f177e4eb3b", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "legacy_plan": ["b8adbc3de3f6818f", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "maintain": ["3bca80376bb3dc71", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "move_exclusive": ["8a1e187beeb3212e", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
   }
 }
