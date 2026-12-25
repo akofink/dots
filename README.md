@@ -183,8 +183,8 @@ in `~/.local/state/agent-workflow/scratch-sweep.log`, which also has one line pe
 `NOTES_TASK_ENABLE_PRUNE=0` skip it, and `child_scratch.py sweep --dry-run` shows everything without removing.
 
 Before reclaim, prune expires what finished tasks left in the clones' `tmp/<task>/` and in recovery checkouts'
-`tmp/`: only for a task whose delivery succeeded and whose work and report are on `origin/main`. The first runs on a
-machine only list. A repository inside that may hold work stays, names listed in the notes repository's
+`tmp/`: only for a task whose delivery succeeded and whose work and report are on `origin/main`. A folder goes only
+after an earlier run listed it, so a machine's first run only lists. A repository inside that may hold work stays, names listed in the notes repository's
 `agents/retention-keep.txt` stay, and without that list nothing expires. Removals are logged in
 `~/.local/state/notes-task/retention.log`; `notes-task --help` and the script's header give the rules.
 

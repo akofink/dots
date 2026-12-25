@@ -4694,7 +4694,8 @@ scope["rename_no_replace"] = tagged
         return folder
 
     def expire(self, *flags):
-        return self.tool("prune", "--verbose", *flags).stdout
+        """The run that lists a folder and the next, which removes it."""
+        return "".join(self.tool("prune", "--verbose", *flags).stdout for _ in range(2))
 
     @deletes
     def test_expiry_removes_a_finished_reported_tasks_folders_in_both_clones(self):
@@ -4710,6 +4711,10 @@ scope["rename_no_replace"] = tagged
         dry = prune("--dry-run")
         self.assertIn(f"would expire {agent}", dry)
         self.assertIn(f"would expire {primary}", dry)
+        self.assertTrue(agent.exists() and primary.exists())
+        first = prune()
+        self.assertIn("expired 0 folders", first)
+        self.assertIn("2 listed to go next run", first)
         self.assertTrue(agent.exists() and primary.exists())
         out = prune()
         self.assertIn("expired 2 folders", out)
@@ -4899,9 +4904,14 @@ scope["rename_no_replace"] = tagged
 
     @deletes
     def test_expiry_takes_only_a_report_and_heeds_only_copy_wording(self):
-        names = ["briefed", "sole", "local", "named", "plain"]
-        self.retention_setup([self.finished(name) for name in names], reports=["sole", "local", "named", "plain"])
-        for leaf in ("dispatch.md", "record.md", "prompt-draft.md", "review-agent-prompt.md"):
+        names = ["briefed", "sole", "local", "named", "plain", "wrapped", "dotted", "elsewhere", "headed"]
+        self.retention_setup([self.finished(name) for name in names],
+                             reports=["sole", "local", "named", "plain", "wrapped", "dotted", "elsewhere", "headed"])
+        self.publish_record("dated/2026/12/dispatches/h/wrapped/report.md", "Those logs are local\nonly.\n")
+        self.publish_record("dated/2026/12/dispatches/h/dotted/report.md", "The only results.tar.gz\ncopy.\n")
+        self.publish_record("dated/2026/12/dispatches/h/elsewhere/report.md", "The rows exist nowhere else.\n")
+        self.publish_record("dated/2026/12/headed.md", "## tmp/headed\n\nIt has the\nonly copy of the rows.\n")
+        for leaf in ("dispatch.md", "record.md", "prompt-draft.md", "cleanup-report.md", "cost-report.md"):
             self.publish_record(f"dated/2026/12/dispatches/h/briefed/{leaf}", "asked for work\n")
         self.publish_record("dated/2026/12/dispatches/h/sole/report.md", "That run.jsonl is the sole copy.\n")
         self.publish_record("dated/2026/12/dispatches/h/local/report.md", "Kept as the only local copy.\n")
@@ -4909,28 +4919,34 @@ scope["rename_no_replace"] = tagged
         folders = {name: self.leftovers_of(name) for name in names}
         self.expire()
         self.assertEqual(sorted(name for name, folder in folders.items() if folder.exists()),
-                         ["briefed", "local", "named", "sole"])
+                         ["briefed", "dotted", "elsewhere", "headed", "local", "named", "sole", "wrapped"])
 
     @deletes
-    def test_the_first_runs_only_list_until_everything_has_been_listed(self):
-        self.retention_setup([self.finished("first")], reports=["first"], live=False)
-        folder = self.leftovers_of("first")
+    def test_a_folder_goes_only_after_an_earlier_run_listed_it(self):
+        self.retention_setup([self.finished("first"), self.finished("held")], reports=["first", "held"], live=False)
+        folder, held = self.leftovers_of("first"), self.leftovers_of("held")
         marker = self.root / "state" / "notes-task" / "retention-listed"
-        out = self.tool("prune").stdout
+        with open(held / "run" / "rows.jsonl"):
+            out = self.tool("prune").stdout
         self.assertIn(f"would expire {folder}", out)
-        self.assertIn("listing only", out)
         self.assertTrue(folder.exists() and marker.is_file())
-        self.assertIn(f"expire {folder}", self.tool("prune").stdout)
+        out = self.tool("prune").stdout
+        self.assertIn(f"expire {folder}", out)
         self.assertFalse(folder.exists())
+        self.assertIn(f"would expire {held}", out)
+        self.assertTrue(held.exists(), "it could not be judged the first time, so this is its first listing")
+        self.tool("prune")
+        self.assertFalse(held.exists())
 
     @deletes
     def test_expiry_stays_listing_only_when_the_record_cannot_be_written(self):
         self.retention_setup([self.finished("first")], reports=["first"], live=False)
         folder = self.leftovers_of("first")
-        (self.root / "state" / "notes-task" / "retention-listed").mkdir(parents=True)
-        for _ in range(2):
-            self.assertIn("listing only", self.tool("prune").stdout)
+        (self.root / "state" / "notes-task" / "expiry-state.json").mkdir(parents=True)
+        for _ in range(3):
+            self.assertIn(f"would expire {folder}", self.tool("prune").stdout)
         self.assertTrue(folder.exists())
+        self.assertFalse((self.root / "state" / "notes-task" / "retention-listed").exists())
 
     @deletes
     def test_expiry_dry_run_changes_nothing(self):
@@ -4950,6 +4966,7 @@ scope["rename_no_replace"] = tagged
     def test_expiry_puts_back_what_changed_and_finishes_what_it_had_verified(self):
         self.retention_setup([self.finished("moving")], reports=["moving"])
         folder = self.leftovers_of("moving")
+        self.tool("prune")
         self.killed_reclaim(folder, """
 real = scope["rename_no_replace"]
 def write_late(source, target):
@@ -4971,10 +4988,12 @@ scope["remove_tree"] = stop
         self.assertEqual(list(staging.iterdir()), [])
 
     @deletes
-    def test_a_keep_list_entry_that_is_a_path_expires_nothing(self):
-        self.retention_setup([self.finished("kept")], keep="tmp/kept\n", reports=["kept"])
+    def test_a_keep_list_line_that_is_not_a_name_expires_nothing(self):
+        self.retention_setup([self.finished("kept")], reports=["kept"])
         folder = self.leftovers_of("kept")
-        self.assertIn("not a folder name", self.tool("prune").stderr)
+        for line in ("tmp/kept", "- kept", "`kept`", "kept-*"):
+            self.publish_record("agents/retention-keep.txt", f"{line}\n")
+            self.assertIn("not a folder name", self.tool("prune").stderr, line)
         self.assertTrue(folder.exists())
 
     def retired_with_work(self, name, reports):
@@ -5036,7 +5055,9 @@ scope["remove_tree"] = stop
         (path / "tmp" / "big.bin").write_bytes(b"x" * 4096)
         self.retention_setup([self.finished("heavy")], reports=["heavy"])
         self.env["NOTES_TASK_ARCHIVE_MAX_BYTES"] = "2048"
-        out = self.expire()
+        # the listing run leaves it, and reclaim cannot archive that much
+        self.assertIn("1 listed to go next run", self.tool("prune", ok=False).stdout)
+        out = self.tool("prune").stdout
         self.assertFalse(path.exists(), out)
         self.assertEqual(list((self.wt_root / ".notes-task-retired").glob("*/heavy")), [], out)
         self.assertFalse((self.notes / "tmp" / "heavy").exists(), out)

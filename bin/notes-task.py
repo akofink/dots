@@ -82,14 +82,15 @@ are pinned under refs/notes-task/reclaimed/<name>/.
 Between those two, prune expires what finished tasks left: tmp/<task> in each notes clone and tmp/ in each
 recovery checkout. Proof: no name of it is on the keep list (agents/retention-keep.txt on origin/main; without
 that file nothing expires); akagent shows the task finished with its delivery succeeded and no execution
-active; its branch and parked work are on origin/main; a report of it is on origin/main (report.md or
-*-report.md under a folder of its name, or <date>_<task>.md); and no record speaks of an "only copy" of it.
+active; its branch and parked work are on origin/main; a report of it is on origin/main (report.md
+under a folder of its name, or <date>_<task>.md); and neither its report nor a paragraph naming it says
+something of it is an only copy, local only or nowhere else.
 Nothing with a process, pane, mount or FIFO inside goes, and no link is followed. A repository or linked worktree
 inside stays unless it has no uncommitted or untracked file, every commit is by a test address, on our
 origin/main, or on a tracking ref of the network remote it was cloned from, and no linked worktree of it is
-outside what is removed; the rest of the folder goes around it. The first runs on a machine only list: removal
-starts after everything has been listed once (retention-listed in the state folder). Each removal is one line in
-retention.log there, and each kept folder is listed once (--verbose: every time). Expiry has its own time budget
+outside what is removed; the rest of the folder goes around it. A folder goes only after an earlier run listed
+that it would (expiry-state.json in the state folder), so a machine's first run only lists. Each listing and
+removal is one line in retention.log there, and each kept folder is listed once (--verbose: every time). Expiry has its own time budget
 (NOTES_TASK_EXPIRE_BUDGET, 120s) and takes the longest-waiting folders first. Such a task's worktree is then
 retired without an archive or size cap, since its files travel with it to expiry.
 Prune also retires orphans: unregistered directories under the worktree root
@@ -154,6 +155,7 @@ FETCH_WAIT = float(os.environ.get("NOTES_TASK_FETCH_WAIT", "20"))  # cap for pru
 LOCK_POLL = 0.2
 LOCK_POLL_MAX = 5.0
 LOCK_REPORT_INTERVAL = 30.0
+STARTED = time.time()
 HELD_LOCKS = {}  # descriptor -> (lock path, time acquired)
 
 
@@ -2763,14 +2765,30 @@ def a_file_in(folder):
 # What a finished task leaves behind goes only on proof: the task's delivery succeeded and no execution of it is
 # active, its work is on origin/main, nothing is inside it, and every repository in it is held elsewhere.
 KEEP_LIST = "agents/retention-keep.txt"  # in the notes repository, read from origin/main; one folder name a line
-# Wording that says something exists once; erring toward keeping.
-ONLY_COPY_ERE = r"(only|sole)[^.]{0,40}cop(y|ies)|no (other|published) cop(y|ies)"
-ONLY_COPY = re.compile(r"\b(only|sole)\b[^.\n]{0,40}?\bcop(y|ies)\b|\bno\s+(other|published)\s+cop(y|ies)\b", re.I)
+# Wording that says something exists only here; matched with line breaks folded, erring toward keeping.
+ONLY_COPY = re.compile(r"\b(only|sole)\b.{0,60}?\bcop(y|ies)\b|\bno (other|published) cop(y|ies)\b"
+                       r"|\blocal[- ]only\b|\b(this (machine|host)|local(ly)?) only\b|\bnowhere else\b"
+                       r"|\bonly (on|in) (this (machine|host)|tmp/)", re.I)
+# The lines `git grep` picks records by, before their paragraphs are read.
+ONLY_COPY_WORDS = r"cop(y|ies)|only|nowhere"
 NETWORK_REMOTE = re.compile(r"(?:(?:https|ssh|git)://(?:[^/@\s]+@)?|[\w.-]+@)([\w-]+(?:\.[\w-]+)+)[:/]\S+")
 MADE_UP_HOST = re.compile(r"(.*\.)?(example\.(com|org|net)|invalid|test|example|localhost|local|127\.0\.0\.1)")
 EXPIRE_BUDGET = float(os.environ.get("NOTES_TASK_EXPIRE_BUDGET", "120"))
 EXPIRING = ".notes-task-expiring"
 UNFINISHED = "its akagent task did not finish with its delivery succeeded"
+
+
+def folded(text):
+    return " ".join(text.split())
+
+
+def paragraphs(text):
+    """Each paragraph of a Markdown record on one line, with the heading it sits under."""
+    heading = ""
+    for block in re.split(r"\n\s*\n", text):
+        if block.lstrip().startswith("#"):
+            heading = folded(block.lstrip().partition("\n")[0])
+        yield folded(f"{heading} {block}")
 
 
 def origin_files(repo, cache={}):
@@ -2782,10 +2800,10 @@ def origin_files(repo, cache={}):
 
 
 def names_report(file, name):
-    """Whether `file`, tracked in the notes repository, is a report of the task `name`: report.md or *-report.md
-    under a folder of that name, or a record named for it. Briefs, dispatch and work records are not reports."""
+    """Whether `file`, tracked in the notes repository, is a report of the task `name`: report.md under a folder
+    of that name, or a record named for it. Briefs, dispatch, cleanup and work records are not reports."""
     *folders, leaf = file.split("/")
-    return name in folders and bool(re.fullmatch(r"(.*[-_])?report\.md", leaf)) \
+    return name in folders and leaf == "report.md" \
         or bool(re.fullmatch(r"(\d{8}[_-])?" + re.escape(name) + r"\.md", leaf))
 
 
@@ -2806,18 +2824,30 @@ class Finished:
                 raise Hold(f"the keep list {KEEP_LIST} is not on origin/main")
             names = {line.split()[0].rstrip("/") for text in found for line in text.splitlines()
                      if line.strip() and not line.lstrip().startswith("#")}
-            if odd := sorted(name for name in names if "/" in name):
-                raise Hold(f"the keep list names a path, not a folder name: {odd[0]}")
+            if odd := sorted(name for name in names if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)):
+                raise Hold(f"the keep list has a line that is not a folder name: {odd[0]}")
             self.kept = names
         return self.kept
 
-    def only_copy_lines(self, repo):
+    def only_copy_paragraphs(self, repo):
+        """The paragraphs of the records that say something exists only here."""
         if repo not in self.copies:
-            found = subprocess.run(["git", "-C", str(repo), "grep", "-h", "-i", "-E", ONLY_COPY_ERE, "origin/main",
-                                    "--", "*.md"], capture_output=True, timeout=GIT_TIMEOUT)
+            found = subprocess.run(["git", "-C", str(repo), "grep", "-l", "-z", "-i", "-E", ONLY_COPY_WORDS,
+                                    "origin/main", "--", "*.md"], capture_output=True, timeout=GIT_TIMEOUT)
             if found.returncode not in (0, 1):
                 raise Hold("the records cannot be searched")
-            self.copies[repo] = found.stdout.decode(errors="replace").splitlines()
+            names = [name for name in found.stdout.split(b"\0") if name]
+            read = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"],
+                                  input=b"".join(name + b"\n" for name in names), capture_output=True,
+                                  timeout=GIT_TIMEOUT, check=True).stdout
+            kept, at = [], 0
+            for _ in names:
+                end = read.index(b"\n", at)
+                size = int(read[at:end].split()[-1])
+                text = read[end + 1:end + 1 + size].decode(errors="replace")
+                kept += [paragraph for paragraph in paragraphs(text) if ONLY_COPY.search(paragraph)]
+                at = end + size + 2
+            self.copies[repo] = kept
         return self.copies[repo]
 
     def reports(self, name):
@@ -2864,12 +2894,12 @@ class Finished:
         finally:
             NOTES = original
         for repo, file in self.reports(name):
-            if ONLY_COPY.search(git("show", f"origin/main:{file}", cwd=repo, errors="replace")):
+            if ONLY_COPY.search(folded(git("show", f"origin/main:{file}", cwd=repo, errors="replace"))):
                 raise Hold("a report of it speaks of an only copy")
         for repo in self.repos:
-            if any(name in line for line in self.only_copy_lines(repo)):
+            if any(name in paragraph for paragraph in self.only_copy_paragraphs(repo)):
                 raise Hold("a record names it where it speaks of an only copy")
-        return "task finished, delivery succeeded, no execution active, work on origin/main"
+        return "task finished, delivery succeeded, no execution active, notes branch and parked work on origin/main"
 
     def reported(self, name):
         """`task`, and a report of it on origin/main: what an archive or a tmp folder needs before it goes."""
@@ -2881,15 +2911,15 @@ class Finished:
 
 
 def listed_marker():
-    """Present once a run here has listed everything expiry would remove. Without it, nothing is removed on the
-    strength of a finished task."""
+    """Written by the first run here that recorded a listing. A process that started before it, the listing run
+    itself included, removes nothing on the strength of a finished task."""
     return PUBLISH_LOCK.with_name("retention-listed")
 
 
 def finished_task(name, owned):
-    """True when `name` passes `Finished.reported` and the first, listing-only, run is past."""
+    """True when `name` passes `Finished.reported` and an earlier run has listed here."""
     try:
-        if not listed_marker().is_file():
+        if not (listed_marker().is_file() and listed_marker().stat().st_mtime < STARTED):
             return False
         Finished(owned).reported(name)
     except (Hold, SystemExit, OSError, subprocess.SubprocessError):
@@ -3254,7 +3284,7 @@ def log_retention(line):
     try:
         log = PUBLISH_LOCK.with_name("retention.log")
         log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a") as handle:
+        with open(log, "a", errors="backslashreplace") as handle:
             handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {line}\n")
     except OSError:
         pass
@@ -3312,7 +3342,7 @@ def expire_one(tree, name, entry, finished, listing):
     return size, len(units), problems, proof
 
 
-def finish_stopped(repos, memory, listing):
+def finish_stopped(repos, memory, dry_run):
     """A run stopped while deleting: what it had moved and looked at again is finished here."""
     for base in [repo / "tmp" / EXPIRING for repo in repos] + [ROOT / EXPIRING]:
         for folder in sorted(base.iterdir()) if base.is_dir() and not base.is_symlink() else []:
@@ -3321,7 +3351,7 @@ def finish_stopped(repos, memory, listing):
             if not folder.name.endswith(".verified"):
                 if memory.first_listing(str(folder), "left"):
                     print(f"keep {folder}: a stopped or refused expiry left files here", file=sys.stderr)
-            elif not listing:
+            elif not dry_run:
                 try:
                     require_unused(folder)
                     remove_tree(folder)
@@ -3330,16 +3360,22 @@ def finish_stopped(repos, memory, listing):
                     print(f"keep {folder}: {error}", file=sys.stderr)
 
 
+def printable(text):
+    """`text` with what cannot be written as UTF-8, such as a raw byte in a file name, escaped."""
+    return text.encode(errors="backslashreplace").decode()
+
+
 def expire_run(owned, repos, dry_run, verbose):
     """Remove what finished tasks left in the notes clones' tmp/ and in retired checkouts' tmp/.
 
-    The first run on a machine only lists, and so does every run until all there is has been listed once.
+    A folder goes only when an earlier run on this machine recorded that it would: the first run that finds one
+    only lists it. A record that cannot be read or written therefore leaves everything listed and nothing gone.
     """
     global NOTES, PRUNE_DEADLINE
     original, PRUNE_DEADLINE = NOTES, time.monotonic() + EXPIRE_BUDGET
-    listing = dry_run or not listed_marker().is_file()
     memory, finished = ExpiryMemory(writes=not dry_run), Finished(owned, repos)
     removed, removed_bytes, kept, late = 0, 0, collections.Counter(), False
+    listed, listed_bytes = 0, 0
     try:
         found = expiry_candidates(repos)
         if not found and not any((base / EXPIRING).is_dir() for base in [ROOT, *(repo / "tmp" for repo in repos)]):
@@ -3350,15 +3386,14 @@ def expire_run(owned, repos, dry_run, verbose):
         except (Hold, SystemExit) as hold:
             print(f"notes-task: nothing expired: {hold}", file=sys.stderr)
             return
-        finish_stopped(repos, memory, listing)
-        # While listing, what has not been listed yet goes first.
-        candidates = sorted(found, key=lambda c: (listing and memory.listed(str(c[0])), memory.turn(str(c[0])),
-                                                  str(c[0])))
+        finish_stopped(repos, memory, dry_run)
+        candidates = sorted(found, key=lambda c: (memory.turn(str(c[0])), str(c[0])))
         for tree, name, repo, entry in candidates:
             if over_budget():
                 late = True
                 break
             NOTES, key = repo, str(tree)
+            listing = dry_run or not memory.listed(key)
             memory.take_turn(key)
             problems, reason = {}, None
             try:
@@ -3367,11 +3402,15 @@ def expire_run(owned, repos, dry_run, verbose):
                 reason = str(error) or type(error).__name__
             else:
                 if units is not None:
-                    removed, removed_bytes = removed + 1, removed_bytes + size
+                    if listing:
+                        listed, listed_bytes = listed + 1, listed_bytes + size
+                        memory.mark_listed(key)
+                    else:
+                        removed, removed_bytes = removed + 1, removed_bytes + size
                     part = f"all but {len(problems)} kept folders" if problems else "all of it"
                     line = (f"{'would expire' if listing else 'expire'} {tree} ({size / 2**20:.1f}M, {part}, "
                             f"task {name}: {proof})")
-                    print(line)
+                    print(printable(line))
                     if not dry_run:
                         log_retention(line)
                 if problems:
@@ -3386,22 +3425,24 @@ def expire_run(owned, repos, dry_run, verbose):
                     if held is None and dry_run and os.path.isdir(tree) and not os.path.islink(tree):
                         held = disk_bytes(tree)
                     line = f"keep {tree}{'' if held is None else f' ({held / 2**20:.1f}M)'}: {reason}"
-                    print(line)
+                    print(printable(line))
                     if not dry_run:
                         log_retention(line)
-            memory.mark_listed(key)
-        if listing and not dry_run and all(memory.listed(str(c[0])) for c in found):
+        if listed and not dry_run and not listed_marker().exists():
             try:
-                listed_marker().write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
+                if ExpiryMemory(writes=False).items:  # the listing was recorded, not only printed
+                    listed_marker().write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
             except OSError as error:
                 print(f"notes-task: expiry stays listing-only: {error}", file=sys.stderr)
     finally:
         NOTES = original
     reasons = ", ".join(f"{reason}: {count}" for reason, count in sorted(kept.items()))
-    print(f"notes-task: {'would expire' if listing else 'expired'} {removed} folders of finished tasks, "
-          f"{removed_bytes / 2**20:.1f}M{f'; kept ({reasons})' if reasons else ''}"
-          f"{' (dry run: nothing changed)' if dry_run else ' (listing only: nothing removed)' if listing else ''}"
-          f"{'; time budget reached, the rest wait for the next run' if late else ''}")
+    first = f"; {listed} listed to go next run, {listed_bytes / 2**20:.1f}M" if listed and not dry_run else ""
+    print(printable(
+        f"notes-task: {'would expire' if dry_run else 'expired'} {listed if dry_run else removed} folders of finished "
+        f"tasks, {(listed_bytes if dry_run else removed_bytes) / 2**20:.1f}M{first}"
+        f"{f'; kept ({reasons})' if reasons else ''}{' (dry run: nothing changed)' if dry_run else ''}"
+        f"{'; time budget reached, the rest wait for the next run' if late else ''}"))
 
 
 def require_no_lasting_hold(path):
