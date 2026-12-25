@@ -25,6 +25,9 @@ if [ "$current_script_name" != "bootstrap.sh" ]; then
   echo "🍄 Setting up common environment variables..."
 fi
 
+# Playwright's install and uninstall otherwise delete cached browsers that other checkouts still use.
+export PLAYWRIGHT_SKIP_BROWSER_GC=1
+
 export DEV_REPOS="${DEV_REPOS:-"$HOME/dev/repos"}"
 export NOTES_REPO="${NOTES_REPO:-"$DEV_REPOS/notes"}"
 export NOTES_AGENT_REPO="${NOTES_AGENT_REPO:-"$DEV_REPOS/notes-agent"}"

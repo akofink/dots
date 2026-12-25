@@ -56,6 +56,13 @@ install_symlink "$DOTS_REPO/bin/dots-warmup-report.sh" "$HOME/.local/bin/dots-wa
 # be passed through verbatim.
 eval_template "$DOTS_REPO/templates/.zshrc" "$HOME/.zshrc" '$GIT_EMAIL'
 
+# Dots manages no bash startup file, so add the one export to the distribution's.
+# Keep the same as the export in templates/.zshenv.
+for bash_startup in "$HOME/.bashrc" "$HOME/.profile"; do
+  grep -qsx 'export PLAYWRIGHT_SKIP_BROWSER_GC=1' "$bash_startup" ||
+    printf '\nexport PLAYWRIGHT_SKIP_BROWSER_GC=1\n' >> "$bash_startup"
+done
+
 desired_shell=$(command -v zsh)
 if [[ "$PLATFORM" == "Darwin" ]]; then
   current_shell=$(dscl . -read "/Users/$USER" UserShell 2>/dev/null | awk '{print $2}')

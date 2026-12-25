@@ -28,6 +28,9 @@ fi
 
 export EDITOR=vim
 
+# Playwright's install and uninstall otherwise delete cached browsers that other checkouts still use.
+export PLAYWRIGHT_SKIP_BROWSER_GC=1
+
 export PATH="$HOME/.local/bin:$PATH"
 
 export GOPATH=$HOME/go

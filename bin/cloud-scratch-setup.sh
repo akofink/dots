@@ -28,6 +28,7 @@ export NOTES_WORKTREE_ROOT='$scratch/worktrees/notes'
 export XDG_STATE_HOME='$scratch/state'
 export GOCACHE='$scratch/gocache'
 export GOPATH='$scratch/gopath'
+export PLAYWRIGHT_SKIP_BROWSER_GC=1
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=commit.gpgsign
 export GIT_CONFIG_VALUE_0=false

@@ -31,5 +31,6 @@ fi
 # The dots gitconfig template turns on commit signing; cloud sessions have no key.
 git config --global commit.gpgsign false
 grep -q '.local/bin' ~/.bashrc 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+grep -qsx 'export PLAYWRIGHT_SKIP_BROWSER_GC=1' ~/.bashrc || printf '\nexport PLAYWRIGHT_SKIP_BROWSER_GC=1\n' >> ~/.bashrc
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "open a new shell or run: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 exit "$status"
