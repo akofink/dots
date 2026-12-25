@@ -491,6 +491,19 @@ sync_repo() {
     # commit at a time, and fails wherever a merge had resolved a conflict. So a branch level with, ahead of
     # or behind its upstream only fast-forwards (ahead, nothing changes), and only one that diverged is
     # rebased, with --rebase-merges. Naming no upstream keeps the rebase on --fork-point, as pull --rebase was.
+    # A rebase or merge overwrites an ignored file that upstream starts tracking, so look first. A failed look
+    # counts as a file in the way.
+    local_file_in_the_way() {
+      local path
+      git -C "$repo" diff --name-only --no-renames --diff-filter=A "HEAD...$1" >/dev/null || return 0
+      while IFS= read -r -d "" path; do
+        [[ -e $repo/$path || -L $repo/$path ]] || continue
+        git -C "$repo" --literal-pathspecs ls-files --error-unmatch -- "$path" >/dev/null 2>&1 && continue
+        printf "Not integrating upstream into %s: %s is untracked there and upstream now tracks it; move it, then sync again\n" "$repo" "$path" >&2
+        return 0
+      done < <(git -C "$repo" diff -z --name-only --no-renames --diff-filter=A "HEAD...$1")
+      return 1
+    }
     pull() {
       local upstream
       "$@" git -C "$repo" fetch || return
@@ -500,6 +513,8 @@ sync_repo() {
       if git -C "$repo" merge-base --is-ancestor "$upstream" HEAD ||
         git -C "$repo" merge-base --is-ancestor HEAD "$upstream"; then
         git -C "$repo" merge --ff-only --no-overwrite-ignore "$upstream"
+      elif local_file_in_the_way "$upstream"; then
+        return 1
       elif [[ $mode == merge ]]; then
         started=merge
         "$@" git -C "$repo" merge --no-edit "@{upstream}"

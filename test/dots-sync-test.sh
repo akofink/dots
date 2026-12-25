@@ -601,6 +601,26 @@ set -e
 [[ $(<"$ignored/local.env") == mine ]] || assertion_failed 'sync overwrote an ignored local file'
 [[ $ignored_status -ne 0 ]] || assertion_failed 'sync reported success without integrating upstream'
 
+# Nor does a rebase: a branch with its own commit refuses the same ignored file.
+ignored_diverged=$(setup_repo ignored-diverged)
+git clone "$tmpdir/ignored-diverged.git" "$tmpdir/ignored-diverged-external" >/dev/null 2>&1
+git -C "$tmpdir/ignored-diverged-external" config user.email test@example.com
+git -C "$tmpdir/ignored-diverged-external" config user.name test
+printf 'upstream\n' > "$tmpdir/ignored-diverged-external/local.env"
+git -C "$tmpdir/ignored-diverged-external" add local.env
+git -C "$tmpdir/ignored-diverged-external" commit -m 'track local.env' >/dev/null
+git -C "$tmpdir/ignored-diverged-external" push >/dev/null
+git -C "$ignored_diverged" commit --allow-empty -m 'local work' >/dev/null
+printf 'local.env\n' >> "$ignored_diverged/.git/info/exclude"
+printf 'mine\n' > "$ignored_diverged/local.env"
+set +e
+ignored_output=$(DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/ignored-diverged-state" DOTS_REPO="$tmpdir/missing-dots" \
+  NOTES_REPO="$ignored_diverged" "$script" --quiet 2>&1)
+ignored_status=$?
+set -e
+[[ $(<"$ignored_diverged/local.env") == mine ]] || assertion_failed 'a rebase overwrote an ignored local file'
+[[ $ignored_status -ne 0 && "$ignored_output" == *local.env* ]] || assertion_failed 'sync did not name the file in the way'
+
 # A conflicting dots rebase is aborted too, and the conflict reported for a person to integrate. Left in
 # progress, it detached the branch and put conflict markers in the notes-task the same sync went on to run.
 conflict_dots=$(setup_repo conflict-dots)
