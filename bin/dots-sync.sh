@@ -611,8 +611,8 @@ notes_status=0
 sync_repo "$notes_repo" rebase notes || notes_status=$?
 (( notes_status == 0 )) || sync_status=$notes_status
 # Removes the /tmp folders of ended agent sessions; the notes script holds the proof and logs each removal.
-# Never fails the sync. Turning pruning off turns this off too. MACHINE_CLASS comes from setup/env.sh, as
-# everywhere in dots; on any class but personal or agent the first sync with something to remove only shows it.
+# Never fails the sync. Turning pruning off turns this off too. The first sweep on a host only lists what it
+# would remove. MACHINE_CLASS comes from setup/env.sh, as everywhere in dots, and is passed on to the script.
 sweep_session_scratch() {
   local sweep="$notes_repo/agents/skills/agent-orchestrator/scripts/child_scratch.py"
   [[ "$notes_only" != 1 && "$home_allowed" == 1 && "$no_prune" -ne 1 && "${NOTES_TASK_ENABLE_PRUNE:-1}" == 1 ]] || return 0
