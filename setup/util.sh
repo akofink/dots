@@ -75,9 +75,11 @@ destination_has_matching_backup() {
   local destination="$1"
   local backup
   local backup_prefix
+  # A link is preserved only by moving it aside, and a backed-up link preserves no contents.
+  [[ -L "$destination" ]] && return 1
   backup_prefix=$(backup_path_prefix "$destination") || fatal "Failed to determine backup path for $destination"
   for backup in "$backup_prefix".old.*; do
-    [[ -e "$backup" ]] || continue
+    [[ -e "$backup" && ! -L "$backup" ]] || continue
     if cmp -s "$destination" "$backup"; then
       return 0
     fi
@@ -200,7 +202,7 @@ eval_template() {
     fi
   fi
 
-  if [[ -f "$destination" ]]; then
+  if [[ -f "$destination" || -L "$destination" ]]; then
     # Nothing to do when the destination already matches the rendered template.
     if cmp -s "$rendered" "$destination"; then
       rm -f "$rendered"

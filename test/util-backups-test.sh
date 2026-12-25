@@ -32,4 +32,15 @@ backup_path=("$backup_prefix"*)
 [[ -f "${backup_path[0]}/SKILL.md" ]] ||
   assertion_failed 'the backup store did not preserve the old skill file'
 
+# A rewrite never goes through a symlinked destination, even once an earlier link to the same file is backed up.
+printf 'mine\n' > "$test_root/mine"
+printf 'managed\n' > "$test_root/template"
+ln -s "$test_root/mine" "$HOME/.rc"
+eval_template "$test_root/template" "$HOME/.rc" ''
+rm "$HOME/.rc"
+ln -s "$test_root/mine" "$HOME/.rc"
+eval_template "$test_root/template" "$HOME/.rc" ''
+[[ $(<"$test_root/mine") == mine ]] || assertion_failed 'a rewrite went through a symlink into its target'
+[[ ! -L "$HOME/.rc" && $(<"$HOME/.rc") == managed ]] || assertion_failed 'the destination was not rendered'
+
 printf 'util-backups-test: ok\n'
