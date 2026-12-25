@@ -559,6 +559,29 @@ set -e
 [[ $(git -C "$conflict_remote" show main:README) == *'remote conflicting content'* ]] ||
   assertion_failed 'the failed rebase changed the upstream notes commit'
 
+# A rebase a person started while the fetch ran is theirs: the failed pull leaves it in place.
+theirs=$(setup_repo theirs)
+git -C "$theirs" commit --allow-empty -m 'local work' >/dev/null
+mkdir -p "$tmpdir/theirs-bin"
+cat > "$tmpdir/theirs-bin/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" fetch" && ! -e "$THEIRS_FLAG" ]]; then
+  : > "$THEIRS_FLAG"
+  "$REAL_GIT" -C "$THEIRS_REPO" rebase --force-rebase -x false HEAD~1 >/dev/null 2>&1
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$tmpdir/theirs-bin/git"
+set +e
+PATH="$tmpdir/theirs-bin:$PATH" REAL_GIT="$real_git" THEIRS_REPO="$theirs" THEIRS_FLAG="$tmpdir/theirs-flag" \
+  DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/theirs-state" DOTS_REPO="$tmpdir/missing-dots" \
+  NOTES_REPO="$theirs" "$script" --quiet >/dev/null 2>&1
+theirs_status=$?
+set -e
+[[ -e "$tmpdir/theirs-flag" ]] || assertion_failed 'the stand-in rebase never started'
+[[ $theirs_status -ne 0 ]] || assertion_failed 'sync reported success beside a rebase started during its fetch'
+[[ -d "$theirs/.git/rebase-merge" ]] || assertion_failed 'sync aborted a rebase it did not start'
+
 # A conflicting dots rebase is aborted too, and the conflict reported for a person to integrate. Left in
 # progress, it detached the branch and put conflict markers in the notes-task the same sync went on to run.
 conflict_dots=$(setup_repo conflict-dots)

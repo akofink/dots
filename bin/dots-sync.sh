@@ -494,13 +494,17 @@ sync_repo() {
     pull() {
       local upstream
       "$@" git -C "$repo" fetch || return
+      # A person may have started a rebase or merge while the fetch ran.
+      ! in_progress || return 1
       upstream=$(git -C "$repo" rev-parse --verify "@{upstream}") || return
       if git -C "$repo" merge-base --is-ancestor "$upstream" HEAD ||
         git -C "$repo" merge-base --is-ancestor HEAD "$upstream"; then
         git -C "$repo" merge --ff-only "$upstream"
       elif [[ $mode == merge ]]; then
+        started=merge
         "$@" git -C "$repo" merge --no-edit "@{upstream}"
       else
+        started=rebase
         "$@" git -C "$repo" -c rebase.autoStash=false rebase --rebase-merges
       fi
     }
@@ -508,17 +512,14 @@ sync_repo() {
       printf "A rebase or merge is already under way in %s; finish or abort it, then sync again\n" "$repo" >&2
       exit 1
     fi
+    started=
     pull "$@"; status=$?
     (( status == 0 )) && exit 0
     # Undo the rebase or merge this pull could not finish. Left in place, it detaches the branch and leaves
     # conflict markers in the checkout, and the dots checkout holds the syncdots and notes-task that the rest
     # of this sync and every later one run. The conflict is reported for a person to integrate instead.
-    operation=
-    for d in rebase-merge rebase-apply; do
-      [[ -e $(git -C "$repo" rev-parse --path-format=absolute --git-path "$d") ]] && operation=rebase
-    done
-    [[ $mode == merge ]] && git -C "$repo" rev-parse --verify --quiet MERGE_HEAD >/dev/null && operation=merge
-    [[ -n $operation ]] || exit "$status"
+    [[ -n $started ]] && in_progress || exit "$status"
+    operation=$started
     conflicts=$(git -C "$repo" diff --name-only --diff-filter=U)
     if ! git -C "$repo" "$operation" --abort; then
       printf "Unable to abort the %s in %s; inspect and preserve the checkout\n" "$operation" "$repo" >&2
