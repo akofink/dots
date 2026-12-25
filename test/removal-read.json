@@ -285,7 +285,7 @@
     "sync_codex_work_rules": ["423255c20647d590", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
   },
   "setup/windows-claude.sh": {
-    "<top level>": ["5c67b72baa71e403", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+    "<top level>": ["c224ef1834c079f7", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"]
   },
   "herdr/install-mod.sh": {
     "<top level>": ["932a949b6ae61c72", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
