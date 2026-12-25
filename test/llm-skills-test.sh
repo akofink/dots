@@ -69,7 +69,10 @@ obsolete_skill_roots=(
 )
 for skill_root in "${obsolete_skill_roots[@]}"; do
   mkdir -p "$home/$skill_root/no-mistakes.old.260706081004"
-  printf 'obsolete skill\n' > "$home/$skill_root/no-mistakes.old.260706081004/SKILL.md"
+  printf 'my own skill\n' > "$home/$skill_root/no-mistakes.old.260706081004/SKILL.md"
+  ln -s "$notes_repo/agents/skills/no-mistakes" "$home/$skill_root/no-mistakes"
+  ln -s "$repo_root/templates/no-mistakes" "$home/$skill_root/no-mistakes.dots"
+  ln -s "$tmpdir/elsewhere" "$home/$skill_root/no-mistakes.theirs"
 done
 for skill_root in .agents/skills .claude/skills .codex/skills .pi/agent/skills .rovodev/skills dev/.rovodev/skills; do
   ln -s "$notes_repo/agents/skills/herdr" "$home/$skill_root/herdr"
@@ -132,8 +135,11 @@ for retired_helper in liaison-relay liaison-replace; do
 done
 
 for skill_root in "${obsolete_skill_roots[@]}"; do
-  test ! -e "$home/$skill_root/no-mistakes"
-  test ! -e "$home/$skill_root/no-mistakes.old.260706081004"
+  test ! -L "$home/$skill_root/no-mistakes"
+  test ! -L "$home/$skill_root/no-mistakes.dots"
+  # Only links into dots' own places are removed; anything else stays.
+  test -f "$home/$skill_root/no-mistakes.old.260706081004/SKILL.md"
+  test -L "$home/$skill_root/no-mistakes.theirs"
 done
 
 test "$(readlink "$home/dev/AGENTS.md")" = "$notes_repo/agents/guidance/dev-root-personal.md"

@@ -386,7 +386,8 @@ unlink_retired_agent_skills() {
   done
 }
 
-# Remove the obsolete skill and backups left by older skill-link migrations.
+# Remove the links left by the obsolete no-mistakes skill and its older link migrations. Only a link into
+# the dots or notes checkout is dots' own; anything else of that name stays and is reported.
 remove_obsolete_skill_set() {
   local destination_root="$1"
   local entry
@@ -394,7 +395,9 @@ remove_obsolete_skill_set() {
   [[ -d "$destination_root" ]] || return 0
   for entry in "$destination_root"/no-mistakes "$destination_root"/no-mistakes.*; do
     [[ -e "$entry" || -L "$entry" ]] || continue
-    rm -rf -- "$entry"
+    remove_symlink_if_points_to "$entry" "$DOTS_REPO"
+    remove_symlink_if_points_to "$entry" "$notes_repo"
+    [[ ! -e "$entry" && ! -L "$entry" ]] || warn "Keeping $entry: not a link into dots or notes; remove it yourself if it is obsolete"
   done
 }
 
