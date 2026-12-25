@@ -154,7 +154,7 @@ if fail_once and not os.path.exists(fail_once):
 subprocess.check_call(["git", "-C", repo, "pull", "--quiet", "--rebase"])
 subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
 """)
-        self.env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        self.env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "NOTES_TASK_EXPIRY": "on",
                     "NOTES_REPO": str(self.operator_notes), "NOTES_AGENT_REPO": str(self.notes),
                     "NOTES_WORKTREE_ROOT": str(self.wt_root), "XDG_STATE_HOME": str(self.root / "state"),
                     "NOTES_REPO_URL": "", "FAKE_SYNCDOTS_FAIL_ONCE": "",
@@ -1237,6 +1237,12 @@ if sys.argv[1:] != ["--help"]:
         self.assertNotEqual(self.primary_head(), before, result.stderr)
 
     @deletes
+    def test_expiry_is_off_unless_turned_on(self):
+        env = {key: value for key, value in self.env.items() if key != "NOTES_TASK_EXPIRY"}
+        done = subprocess.run([sys.executable, str(TOOL), "expire"], env={**env, "NOTES_REPO": str(self.notes)},
+                              capture_output=True, text=True)
+        self.assertIn("expiry is switched off", done.stderr)
+
     def test_a_leftover_expiry_folder_does_not_hold_up_looking(self):
         self.retention_setup([self.finished("due")], reports=["due"])
         folder = self.leftovers_of("due")
