@@ -227,7 +227,7 @@
     "run_captured": ["49cb111765d7f09b", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "set_phase": ["91ddcb041525374d", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "sweep_session_scratch": ["d4a7e0ef936c6769", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
-    "sync_repo": ["2ecf769bb70baa6b", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "sync_repo": ["1c1bc3d2828d43ef", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"],
     "write_lock_owner": ["27bda82705030a47", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"]
   },
   "bin/dots-sync-dirty.py": {

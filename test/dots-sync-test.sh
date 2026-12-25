@@ -621,6 +621,43 @@ set -e
 [[ $(<"$ignored_diverged/local.env") == mine ]] || assertion_failed 'a rebase overwrote an ignored local file'
 [[ $ignored_status -ne 0 && "$ignored_output" == *local.env* ]] || assertion_failed 'sync did not name the file in the way'
 
+# A rebase also writes over an ignored file a local commit untracked, one standing where upstream needs a folder,
+# and everything ignored under a folder upstream turns into a file. Each stops the sync, naming the file.
+# $1 name, $2 the file in the way, $3 base commit, $4 upstream change, $5 local change, $6 ignorecase
+diverged_case() {
+  local name=$1 kept=$2 repo external output status=0
+  repo=$(setup_repo "$name")
+  (cd "$repo" && eval "$3" && git add -A && git commit -qm base --allow-empty && git push -q)
+  external="$tmpdir/$name-external"
+  git clone -q "$tmpdir/$name.git" "$external"
+  git -C "$external" config user.email test@example.com
+  git -C "$external" config user.name test
+  (cd "$external" && eval "$4" && git add -A && git commit -qm upstream && git push -q)
+  (cd "$repo" && eval "$5" && git commit -qm 'local work' --allow-empty)
+  [[ -z "${6:-}" ]] || git -C "$repo" config core.ignorecase true
+  printf '*.ign\n%s\n' "$kept" >> "$repo/.git/info/exclude"
+  mkdir -p "$repo/$(dirname -- "$kept")"
+  printf 'mine\n' > "$repo/$kept"
+  output=$(DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/$name-state" DOTS_REPO="$tmpdir/missing-dots" \
+    NOTES_REPO="$repo" "$script" --quiet 2>&1) || status=$?
+  [[ -f "$repo/$kept" && $(<"$repo/$kept") == mine ]] || assertion_failed "$name: sync overwrote $kept"
+  [[ $status -ne 0 && "$output" == *"$kept"* ]] || assertion_failed "$name: sync did not stop and name $kept: $output"
+}
+diverged_case untracked local.env 'echo base > local.env' 'echo upstream >> local.env' 'git rm -q --cached local.env'
+diverged_case replayed local.env : 'echo u > other' \
+  'echo mine > local.env && git add local.env && git commit -qm add && git rm -q --cached local.env'
+diverged_case modified f.env 'echo base > f.env' 'git rm -q f.env' \
+  'echo mod >> f.env && git commit -qam mod && git rm -q --cached f.env'
+# log.showSignature prints into the log output, next to the paths of a signed commit.
+ssh-keygen -q -t ed25519 -N '' -f "$tmpdir/signing-key"
+diverged_case signed local.env : 'echo u > other' \
+  'git config gpg.format ssh && git config user.signingkey "$tmpdir/signing-key.pub" && git config log.showSignature true &&
+   echo mine > local.env && git add local.env && git commit -qS -m add && git rm -q --cached local.env'
+diverged_case parent cache : 'mkdir cache && echo u > cache/file' :
+diverged_case folder conf/secret.ign 'mkdir conf && echo t > conf/tracked' 'rm -r conf && echo file > conf' :
+diverged_case parent-case Cache : 'mkdir cache && echo u > cache/file' : icase
+diverged_case folder-case conf/secret.ign 'mkdir conf && echo t > conf/tracked' 'rm -r conf && echo file > Conf' : icase
+
 # Where names differ only in case one file, a case-only rename is the tracked file, not a local one in the way.
 # A link stands in for the second spelling a case-insensitive filesystem would answer to.
 renamed=$(setup_repo renamed)

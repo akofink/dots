@@ -35,7 +35,7 @@ NEEDS = {
     "board-links-test.sh": ("envsubst", "jq"),
     "codex-rules-test.sh": ("codex", "jq", "node"),
     "dots-sync-dirty-test.py": ("ssh-keygen",),
-    "dots-sync-test.sh": ("rg",),
+    "dots-sync-test.sh": ("rg", "ssh-keygen"),
     "git-credential-config-test.sh": ("envsubst",),
     "llm-skills-test.sh": ("envsubst", "jq", "rg"),
     "retire-llm-routes-test.py": ("envsubst", "jq"),

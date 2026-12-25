@@ -492,18 +492,42 @@ sync_repo() {
     # or behind its upstream only fast-forwards (ahead, nothing changes), and only one that diverged is
     # rebased, with --rebase-merges. Naming no upstream keeps the rebase on --fork-point, as pull --rebase was.
     # A rebase or merge overwrites an ignored file that upstream starts tracking, so look first. A failed look
-    # counts as a file in the way.
+    # counts as a file in the way. The paths it writes are those upstream has and HEAD lacks (a local commit may
+    # have untracked one) and those any replayed commit adds or changes. Each can take an untracked file at its own name,
+    # everything untracked under a folder of that name, or an untracked file where it needs a folder.
+    written_paths() {
+      git -C "$repo" diff -z --name-only --no-renames --diff-filter=A HEAD "$1" &&
+        git -C "$repo" log -z -m --no-show-signature --pretty=format: --name-only --no-renames --diff-filter=d "$1..HEAD"
+    }
     local_file_in_the_way() {
-      local path magic=literal
-      # Where the filesystem folds case, a path that differs only in case from a tracked one is that file.
-      [[ $(git -C "$repo" config --bool core.ignorecase) == true ]] && magic=icase,literal
-      git -C "$repo" diff --name-only --no-renames --diff-filter=A "HEAD...$1" >/dev/null || return 0
+      local path at rest found depth magic=literal fold
+      # Where the filesystem folds case, a path that differs only in case from a tracked one is that file,
+      # and git matches the other spelling of an untracked one.
+      fold=$(git -C "$repo" config --bool core.ignorecase)
+      [[ $fold == true ]] && magic=icase,literal
+      written_paths "$1" >/dev/null || return 0
       while IFS= read -r -d "" path; do
-        [[ -e $repo/$path || -L $repo/$path ]] || continue
-        git -C "$repo" ls-files --error-unmatch -- ":($magic)$path" >/dev/null 2>&1 && continue
-        printf "Not integrating upstream into %s: %s is untracked there and upstream now tracks it; move it, then sync again\n" "$repo" "$path" >&2
-        return 0
-      done < <(git -C "$repo" diff -z --name-only --no-renames --diff-filter=A "HEAD...$1")
+        [[ -n $path ]] || continue
+        at=$path
+        while :; do
+          # A real folder above the path is not in the way, and listing it would walk everything it holds.
+          if [[ $at != "$path" && -d $repo/$at && ! -L $repo/$at ]]; then
+            :
+          elif [[ $fold == true || -e $repo/$at || -L $repo/$at ]]; then
+            git -C "$repo" ls-files -z --others -- ":($magic)$at" >/dev/null || return 0
+            depth=${at//[!\/]/}
+            while IFS= read -r -d "" found; do
+              # Above the path itself only a file there is in the way, not what its folder holds.
+              rest=${found//[!\/]/}
+              [[ $at == "$path" || ${#rest} -eq ${#depth} ]] || continue
+              printf "Not integrating upstream into %s: %s is untracked there and upstream needs its place; move it, then sync again\n" "$repo" "$found" >&2
+              return 0
+            done < <(git -C "$repo" ls-files -z --others -- ":($magic)$at")
+          fi
+          [[ $at == */* ]] || break
+          at=${at%/*}
+        done
+      done < <(written_paths "$1")
       return 1
     }
     pull() {
