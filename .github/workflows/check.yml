@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -16,3 +19,33 @@ jobs:
           npm install -g @openai/codex@0.173.0
       - name: Verify (same target as the pre-commit hook)
         run: make verify
+
+  # In three parts, each on its own runner: the whole takes one of them a quarter of an hour.
+  verify-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          brew install coreutils gettext ripgrep shellcheck tmux
+          npm install -g @openai/codex@0.173.0
+      # The system's own tools come first, as on a fresh Mac: /bin/bash 3.2, BSD sed, stat and find.
+      - name: Verify (same target as the pre-commit hook)
+        env:
+          TEST_TIMEOUT: 300
+          TEST_SPLIT: ${{ matrix.part }}/3
+        run: PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" make verify
+      # Those two tests need tomllib, which the system's Python 3.9 has not got.
+      - name: Codex config tests with a newer Python
+        if: always() && matrix.part == 1
+        run: |
+          mkdir "$RUNNER_TEMP/python"
+          ln -s "$(brew --prefix)/bin/python3" "$RUNNER_TEMP/python/python3"
+          export PATH="$RUNNER_TEMP/python:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+          python3 test/codex-hooks-state-test.py
+          python3 test/retire-llm-routes-test.py
