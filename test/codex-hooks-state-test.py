@@ -6,8 +6,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # macOS's own python3 is 3.9
+    print("codex-hooks-state-test: skipped, tomllib needs Python 3.11+")
+    sys.exit(0)
 
 ROOT = Path(__file__).resolve().parent.parent
 

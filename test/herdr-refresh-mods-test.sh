@@ -6,7 +6,8 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=test/assert.sh
 source "$repo/test/assert.sh"
-tmp=$(mktemp -d)
+# The real path: macOS keeps mktemp's folder behind a /var symlink, and the tool prints resolved paths.
+tmp=$(cd -- "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
 src=$tmp/src

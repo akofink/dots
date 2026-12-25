@@ -6,7 +6,7 @@ Git hook variables and live sync state cannot reach a test, on a laptop or in CI
 are picked up by name. A run niceness-floors itself and takes its turn under bin/take-turn, so suites on one machine,
 this one or the notes runner, do not run side by side. After TAKE_TURN_WAIT (60) seconds it stops
 waiting and runs at 2 workers. TEST_JOBS overrides the worker count, which otherwise follows the cores free at the start
-(see worker_count).
+(see worker_count). TEST_SPLIT=2/3 runs the second of three parts, so that separate machines can share a run.
 """
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
@@ -54,7 +54,8 @@ NEEDS = {
     "zshrc-autosync-test.py": ("zsh",),
 }
 INHERITED = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELLCHECK_JOBS")
-TIMEOUT = 150
+# Per job. A slow runner raises it: GitHub's macOS one takes about six times as long as its Ubuntu one.
+TIMEOUT = int(os.environ.get("TEST_TIMEOUT") or 150)
 
 
 def not_run_tests(which=shutil.which, ci=None):
@@ -125,6 +126,16 @@ def jobs(not_run):
         names = test_names(path)
         for shard in range(min(count, len(names))):
             yield f"{path.name}[{shard + 1}]", command + names[shard::count]
+
+
+def split(queue, part_of):
+    """The jobs of one part, given as PART/COUNT: every job is in exactly one part. All of them without it."""
+    if not part_of:
+        return queue
+    part, count = (int(number) for number in part_of.split("/"))
+    if not 1 <= part <= count:
+        sys.exit(f"test/run.py: TEST_SPLIT={part_of} is not a part of {count}")
+    return queue[part - 1::count]
 
 
 def run(base, search_path, number, name, command):
@@ -214,7 +225,7 @@ def main():
     try:
         not_run = not_run_tests()
         search_path = tool_path(base)
-        queue = list(jobs(not_run))
+        queue = split(list(jobs(not_run)), os.environ.get("TEST_SPLIT"))
         workers = worker_count()
         with ThreadPoolExecutor(workers) as pool:
             results = pool.map(lambda item: run(base, search_path, item[0], *item[1]), enumerate(queue))

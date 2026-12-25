@@ -2,6 +2,7 @@
 """notes-task lifecycle against disposable signed clones and fake akagent/tmux."""
 import ast
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -992,10 +993,18 @@ sys.exit(1 if held else 0)
         home.mkdir()
         env = {**self.env, "DOTS_REPO": str(TOOL.parents[1]), "HOME": str(home), "MACHINE_CLASS": "work",
                "DOTS_SYNC_NOTES_ONLY": "1", "DOTS_SYNC_GUIDANCE_MARKER": "1", "NOTES_TASK_ENABLE_PRUNE": "1"}
-        result = subprocess.run([str(TOOL.parent / "dots-sync.sh"), "--quiet"], env=env,
-                                text=True, capture_output=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("prune incomplete", result.stderr)
+        sync = subprocess.Popen([str(TOOL.parent / "dots-sync.sh"), "--quiet"], env=env, start_new_session=True,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout, stderr = sync.communicate(timeout=60)
+        # The sync leaves an expiry running that writes below self.root: let it end before the cleanup.
+        for _ in range(600):
+            try:
+                os.killpg(sync.pid, 0)
+            except OSError:
+                break
+            time.sleep(0.1)
+        self.assertEqual(sync.returncode, 0, stdout + stderr)
+        self.assertNotIn("prune incomplete", stderr)
         self.assertTrue(held.is_dir())
         self.assertFalse(idle.exists())
         self.assertIn("docs/held", self.branches())
@@ -1733,7 +1742,7 @@ while [ ! -e "$FAKE_PAUSE_RELEASE" ] && [ "$n" -lt 1200 ]; do sleep 0.05; n=$((n
                                env=self.env, capture_output=True, text=True)
         self.assertEqual(after.returncode, 0, f"the lock is freed once the writer exits: {after.stderr}")
 
-    @unittest.skipUnless(shutil.which("timeout"), "needs timeout(1), which runs the fetch in its own group")
+    @unittest.skipUnless(shutil.which("timeout") or shutil.which("gtimeout"), "needs timeout(1) or gtimeout, which runs the fetch in its own group")
     def test_a_killed_dirty_sync_keeps_the_fetch_lock_until_its_fetch_exits(self):
         # The bug fixed: killing a sync freed the notes fetch lock while the Git it started still wrote. The Git a
         # dirty-checkout sync starts must hold the lock too.
@@ -1999,6 +2008,12 @@ os.execv({real_git!r}, [{real_git!r}, *args])
     def test_guidance_conflict_with_a_non_utf8_name_aborts_and_stops(self):
         # Only origin has the name, so publish reaches the rebase: a task edit of a file origin renamed.
         old, new = "agents/skills/x/a.md", os.fsdecode(b"agents/skills/x/\xff.md")
+        try:
+            (self.root / os.path.basename(new)).touch()
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest("this filesystem (macOS APFS) refuses a name that is not UTF-8")
         body = "".join(f"line {number}\n" for number in range(10))
         (self.notes / old).parent.mkdir(parents=True)
         (self.notes / old).write_text(body)
@@ -3729,17 +3744,22 @@ sys.stdin.read()
     SAVED = "saved!\n"  # as long as the "report\n" it saves over, so a mapping can hold it
     # Holds a file open, or only mapped, until its input ends; then saves through it or just exits.
     SAVER = f"""
-import mmap, sys
+import ctypes, mmap, sys
 path, how, save = sys.argv[1], sys.argv[2], sys.argv[3] == "save"
 handle = open(path, "r+b")
 if how == "mmap":
-    mapping = mmap.mmap(handle.fileno(), 0, trackfd=False)  # no descriptor of its own: the mapping alone holds it
+    # libc's mmap: Python's keeps a descriptor of its own (trackfd=False needs 3.13), and here the
+    # mapping alone must hold the file.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    mapping = libc.mmap(None, {len(SAVED)}, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED, handle.fileno(), 0)
+    assert mapping != ctypes.c_void_p(-1).value, ctypes.get_errno()
     handle.close()
 print("ready", flush=True)
 sys.stdin.read()
 if save and how == "mmap":
-    mapping[:{len(SAVED)}] = {SAVED.encode()!r}
-    mapping.flush()
+    ctypes.memmove(mapping, {SAVED.encode()!r}, {len(SAVED)})
 elif save:
     handle.write({SAVED.encode()!r})
     handle.flush()
@@ -4647,7 +4667,8 @@ scope["rename_no_replace"] = tagged
             (tmp / name).symlink_to(text)
         self.assertIn("reclaim 1 of 1", self.tool("reclaim", "--verbose").stdout)
         self.assertFalse(path.exists())
-        [copy] = [c for c in (self.notes / "tmp" / "own-links").glob("*/tmp/file")]
+        # Globbed by folder: before 3.12, glob drops a literal name whose link leads nowhere.
+        [copy] = [c / "file" for c in (self.notes / "tmp" / "own-links").glob("*/tmp") if (c / "file").is_symlink()]
         self.assertEqual({name: os.readlink(copy.parent / name) for name in links}, links)
         self.assertEqual(outside.read_text(), "not this checkout's")
 

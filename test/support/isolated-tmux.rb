@@ -41,10 +41,10 @@ class IsolatedTmux
   def processes
     out, _, status = bounded("ps", "-axo", "pid=,ppid=,command=")
     raise "cannot inspect isolated processes" unless status.success?
-    out.lines.filter_map do |line|
+    out.lines.map do |line| # no filter_map: macOS's own Ruby is 2.6
       pid, ppid, command = line.strip.split(/\s+/, 3)
       [pid.to_i, ppid.to_i, command] if command
-    end
+    end.compact
   end
 
   def helper?(command)

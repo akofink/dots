@@ -37,6 +37,19 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual([name for name in run.NEEDS if not (run.TEST / name).is_file()], [])
 
 
+class SplitTest(unittest.TestCase):
+    def test_every_job_is_in_exactly_one_part(self):
+        queue = list(range(11))
+        parts = [run.split(queue, f"{part}/3") for part in (1, 2, 3)]
+        self.assertEqual(sorted(sum(parts, [])), queue)
+        self.assertEqual(run.split(queue, None), queue)
+
+    def test_a_part_outside_the_count_fails(self):
+        for part_of in ("0/3", "4/3"):
+            with self.subTest(part_of=part_of), self.assertRaisesRegex(SystemExit, "TEST_SPLIT"):
+                run.split([1], part_of)
+
+
 class WorkerCountTest(unittest.TestCase):
     def test_a_work_machine_runs_three_at_once_however_many_cpus_it_has(self):
         for cpus in (2, 12, 64):

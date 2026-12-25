@@ -119,7 +119,10 @@ run HOME="$cloud_home" DOTS_REAL_HOME="$cloud_home" REPOS_SETUP_COMPLETE=1 bash 
 new_home="$tmp/new-home"
 mkdir -p "$new_home" "$tmp/downloads"
 cp "$repo_root/bootstrap.sh" "$tmp/downloads/"
-allowed 'first bootstrap' HOME="$new_home" DOTS_REAL_HOME="$new_home" bash "$tmp/downloads/bootstrap.sh"
+# On macOS setup puts an installed Homebrew ahead of the stubs, by its full path. A function still
+# wins over that, so a developer's Mac installs nothing here.
+printf 'brew() { printf "brew %%s\\n" "$*" >> "%s"; return 1; }\n' "$calls" > "$tmp/brew-stub.sh"
+allowed 'first bootstrap' HOME="$new_home" DOTS_REAL_HOME="$new_home" BASH_ENV="$tmp/brew-stub.sh" bash "$tmp/downloads/bootstrap.sh"
 [[ -s "$calls" ]] || assertion_failed "first bootstrap did not reach package setup: $output"
 
 printf 'setup runs from a fixture stay out of the real home\n'

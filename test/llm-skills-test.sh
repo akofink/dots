@@ -354,7 +354,7 @@ test "$(jq -c "$notices" "$settings")" = '["startup|clear"]'
 
 # The time line is one line of US Eastern; it and the pending-inbox notice stay off in cloud sessions.
 command=$(jq -er '[.hooks.UserPromptSubmit[].hooks[].command | select(contains("Current time"))] | if length == 1 then .[0] else error("expected one hook") end' "$settings")
-env -u CLAUDE_CODE_REMOTE sh -c "$command" | grep -Eqx 'Current time: [A-Z][a-z]{2} [A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4} [0-9]{1,2}:[0-9]{2} [AP]M E[SD]T \(US Eastern\)'
+env -u CLAUDE_CODE_REMOTE sh -c "$command" | grep -Ex 'Current time: [A-Z][a-z]{2} [A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4} [0-9]{1,2}:[0-9]{2} [AP]M E[SD]T \(US Eastern\)' >/dev/null
 test -z "$(CLAUDE_CODE_REMOTE=true sh -c "$command")"
 command=$(jq -er '[.hooks.PostToolUse[].hooks[].command | select(contains("/inbox-pending-notice"))] | if length == 1 then .[0] else error("expected one hook") end' "$settings")
 mkdir -p "$tmpdir/pending-home/.claude/skills/agent-orchestrator/scripts"

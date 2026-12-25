@@ -40,7 +40,20 @@ run() {
   shift 4
   rm -f "$tmp/calls"
   : > "$tmp/calls"
-  local driver='import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))'
+  # Not pty.spawn: before Python 3.12 it waits forever on macOS once the child is gone.
+  local driver='import os, pty, sys
+pid, fd = pty.fork()
+if not pid:
+    os.execvp(sys.argv[1], sys.argv[1:])
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:  # Linux reports the closed terminal this way
+        break
+    if not data:
+        break
+    os.write(1, data)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))'
   [[ $terminal == tty ]] ||
     driver='import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode)'
   output=$("$python" -I -c "$driver" env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp" CALLS="$tmp/calls" \

@@ -291,6 +291,8 @@ EOF
   [[ $(<"$tmpdir/hang-env") == '0 never' ]] ||
     assertion_failed 'the hung pull ran with credential prompts enabled'
   [[ ! -e "$tmpdir/hang-state/dots-sync/lock" ]] || assertion_failed 'the hung pull left the sync lock behind'
+else
+  printf 'dots-sync-test: skipped the hung pull case (no timeout or gtimeout)\n'
 fi
 
 lock_state="$tmpdir/lock-tests"
@@ -659,7 +661,7 @@ diverged_case parent-case Cache : 'mkdir cache && echo u > cache/file' : icase
 diverged_case folder-case conf/secret.ign 'mkdir conf && echo t > conf/tracked' 'rm -r conf && echo file > Conf' : icase
 
 # Where names differ only in case one file, a case-only rename is the tracked file, not a local one in the way.
-# A link stands in for the second spelling a case-insensitive filesystem would answer to.
+# Elsewhere a link stands in for the second spelling a case-insensitive filesystem answers to.
 renamed=$(setup_repo renamed)
 git clone "$tmpdir/renamed.git" "$tmpdir/renamed-external" >/dev/null 2>&1
 git -C "$tmpdir/renamed-external" config user.email test@example.com
@@ -670,7 +672,7 @@ git -C "$tmpdir/renamed-external" push >/dev/null
 git -C "$renamed" commit --allow-empty -m 'local work' >/dev/null
 git -C "$renamed" config core.ignorecase true
 printf 'readme\n' >> "$renamed/.git/info/exclude"
-ln -s README "$renamed/readme"
+[[ -e "$renamed/readme" ]] || ln -s README "$renamed/readme"
 renamed_output=$(DOTS_SYNC_NOTES_ONLY=1 XDG_STATE_HOME="$tmpdir/renamed-state" DOTS_REPO="$tmpdir/missing-dots" \
   NOTES_REPO="$renamed" "$script" --quiet 2>&1) ||
   assertion_failed "sync refused a case-only rename: $renamed_output"
