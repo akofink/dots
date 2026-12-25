@@ -795,6 +795,58 @@ sys.exit(1 if held else 0)
             self.tool("publish", task_id)
             self.assertIn(report, self.remote_files())
 
+    def commit_all(self, worktree, message="more work"):
+        self.git(worktree, "add", "--all")
+        self.git(worktree, "commit", "--quiet", "-m", message)
+
+    def push_from_operator(self, name, content="theirs\n"):
+        self.git(self.operator_notes, "pull", "--quiet", "--rebase")
+        (self.operator_notes / name).write_text(content)
+        self.commit_all(self.operator_notes, "another task")
+        self.git(self.operator_notes, "push", "--quiet")
+
+    def test_publish_holds_an_outside_path_that_a_later_commit_removed(self):
+        worktree = self.dispatched("child-1", self.REPORT)
+        (worktree / "added then removed.md").write_text("text\n")
+        self.commit_all(worktree)
+        (worktree / "added then removed.md").unlink()
+        self.commit_all(worktree)
+        before = self.git(self.notes, "rev-parse", "main")
+        result = self.tool("publish", "child-1", ok=False)
+        self.assertIn("\n  added then removed.md\n", result.stderr)
+        self.assertNotIn(self.REPORT, result.stderr)
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), before)
+        self.tool("publish", "child-1", "--allow-path", "added then removed.md")
+        self.assertIn(self.REPORT, self.remote_files())
+
+    def test_publish_passes_a_file_moved_within_the_tasks_folder(self):
+        worktree = self.dispatched("child-1", self.REPORT)
+        self.git(worktree, "mv", self.REPORT, self.REPORT.replace("report", "final"))
+        self.commit_all(worktree)
+        self.tool("publish", "child-1")
+        self.assertIn(self.REPORT.replace("report", "final"), self.remote_files())
+
+    def test_publish_does_not_hold_paths_that_a_merge_from_main_brought_in(self):
+        worktree = self.dispatched("child-1", self.REPORT)
+        self.push_from_operator("theirs.md")
+        self.git(worktree, "fetch", "--quiet", "origin")
+        self.git(worktree, "merge", "--quiet", "--no-edit", "origin/main")
+        # The merge itself stays refused; only the path check must not count main's files against the task.
+        result = self.tool("publish", "child-1", ok=False)
+        self.assertIn("contains an unpublished merge", result.stderr)
+        self.assertNotIn("theirs.md", result.stderr)
+
+    def test_publish_holds_an_outside_path_that_a_merge_resolution_changed_and_a_later_commit_restored(self):
+        worktree = self.dispatched("child-1", self.REPORT)
+        self.push_from_operator("theirs.md")
+        self.git(worktree, "fetch", "--quiet", "origin")
+        self.git(worktree, "merge", "--quiet", "--no-commit", "origin/main")
+        (worktree / "theirs.md").write_text("resolved differently\n")
+        self.commit_all(worktree, "merge")
+        (worktree / "theirs.md").write_text("theirs\n")
+        self.commit_all(worktree)
+        self.assertIn("\n  theirs.md\n", self.tool("publish", "child-1", ok=False).stderr)
+
     def test_publish_does_not_check_a_task_without_a_dispatch_directory(self):
         self.dispatched("child-1", "shared.md")
         self.tool("publish", "child-1")

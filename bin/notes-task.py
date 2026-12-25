@@ -11,7 +11,8 @@ Agents call this instead of running git worktree or git branch in the notes repo
                                  refuses first if a commit it would push is a park checkpoint, or adds a
                                  likely credential or raw dump. For a dispatched task (akagent records its
                                  parent) with a dispatch directory, also refuses when check-output-paths holds
-                                 a committed path; --allow-path <path> (repeatable) passes an authorized one
+                                 a committed path, or any commit changes such a path even if a later one
+                                 puts it back; --allow-path <path> (repeatable) passes an authorized one
   notes-task prune [--dry-run]   remove the task worktrees and branches that origin already holds
                                  (syncdots runs this)
   notes-task retired [--json]   read-only list of recovery checkouts with age and size
@@ -1191,6 +1192,21 @@ def has_dispatch_directory(task_id, branch):
     return False
 
 
+def committed_paths(branch):
+    """Every path that a commit of `branch` on neither main changes, including one a later commit puts back.
+
+    A merge lists only what its resolution made different from every parent, not what it brought in."""
+    listed = git("log", "-c", "--name-only", "--no-renames", "-z", "--format=", branch,
+                 "--not", "origin/main", "main", "--", raw=True, errors="surrogateescape")
+    return {name.lstrip("\n") for name in listed.split("\0")} - {""}
+
+
+def assigned_output(name, task_id):
+    """check-output-paths' own rule: under dated/<yyyy>/<mm>/dispatches/<host>/<task>/."""
+    parts = PurePosixPath(name).parts
+    return len(parts) >= 7 and parts[0] == "dated" and parts[3] == "dispatches" and parts[5] == task_id
+
+
 def require_assigned_outputs(branch, path, publisher, allowed):
     """Run the output check for a dispatched task, so that a hold stops publication however the caller chains it."""
     task_id, parent = publisher
@@ -1203,20 +1219,25 @@ def require_assigned_outputs(branch, path, publisher, allowed):
     for allowed_path in allowed:
         command += ["--allow-path", allowed_path]
     result = subprocess.run(command, cwd=path, capture_output=True, text=True, timeout=GIT_TIMEOUT)
-    if result.returncode == 0:
-        return
     try:
         report = json.loads(result.stdout)
     except json.JSONDecodeError:
         report = {}
-    held = report.get("unassigned_paths")
-    if result.returncode != 1 or not held:
+    held = report.get("unassigned_paths") or []
+    if result.returncode != 0 and (result.returncode != 1 or not held):
         raise SystemExit(f"notes-task: nothing was published. check-output-paths could not check {task_id}: "
                          f"{report.get('error') or result.stderr.strip()}")
+    # It compares only the two ends, and history also keeps what a commit in between changed.
+    earlier = sorted(name for name in committed_paths(branch) - set(allowed) - set(held)
+                     if not assigned_output(name, task_id))
+    held = [*held, *earlier]
+    if not held:
+        return
     listed = "".join(f"\n  {name}" for name in held)
     raise SystemExit(
         f"notes-task: nothing was published. check-output-paths holds these paths, which are outside {task_id}'s "
         f"dispatch directory:{listed}\n"
+        "Every commit counts: one that undoes an earlier change does not take it out of history.\n"
         "If your assignment explicitly authorizes a path, publish again with --allow-path <path>, once per exact "
         f"path. Otherwise keep the commits, publish nothing and ask your launcher ({parent}).")
 
