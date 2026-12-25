@@ -167,7 +167,8 @@ def advance(repo, branch, old, new, remote, remote_ref, outgoing=True):
                 os.replace(lock, recovery)
                 print(f"Remote push succeeded but checkout needs inspection; candidate index retained at {recovery}",
                       file=sys.stderr)
-            elif created:
+            elif created and not success:
+                # After a success the lock became the index; a lock there now is another Git's.
                 lock.unlink(missing_ok=True)
 
 

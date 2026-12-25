@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Real disposable clones, signing, conflicts, and concurrent Git mutations."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HELPER = Path(__file__).resolve().parents[1] / "bin/dots-sync-dirty.py"
 
@@ -216,6 +218,22 @@ class DirtySyncTest(unittest.TestCase):
                                 env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(lock.read_text(), "someone else's lock")
+
+    def test_index_lock_taken_after_the_replace_is_not_removed(self):
+        spec = importlib.util.spec_from_file_location("dots_sync_dirty", HELPER)
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        head = self.g(self.repo, "rev-parse", "HEAD").decode().strip()
+        lock = self.repo / ".git/index.lock"
+        real_replace = os.replace
+
+        def replace_then_lock(source, target):
+            real_replace(source, target)
+            lock.write_text("another git's lock")
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(os, "replace", replace_then_lock):
+            helper.advance(self.repo, "refs/heads/main", head, head, "origin", "refs/heads/main", outgoing=False)
+        self.assertEqual(lock.read_text(), "another git's lock")
 
     def test_existing_branch_lock_preserved_and_index_lock_released(self):
         self.diverge()
