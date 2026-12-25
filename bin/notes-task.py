@@ -2804,8 +2804,6 @@ ONLY_COPY_WORDS = r"cop(y|ies)|only|nowhere"
 NETWORK_REMOTE = re.compile(r"(?:(?:https|ssh|git)://(?:[^/@\s]+@)?|[\w.-]+@)([\w-]+(?:\.[\w-]+)+)[:/]\S+")
 MADE_UP_HOST = re.compile(r"(.*\.)?(example\.(com|org|net)|invalid|test|example|localhost|local|127\.0\.0\.1)")
 EXPIRE_BUDGET = float(os.environ.get("NOTES_TASK_EXPIRE_BUDGET", "120"))
-# Expiry removes nothing until its background form has been read in full. Its tests turn it on.
-EXPIRY_ON = os.environ.get("NOTES_TASK_EXPIRY") == "on"
 EXPIRING = ".notes-task-expiring"
 UNFINISHED = "its akagent task did not finish with its delivery succeeded"
 
@@ -3481,10 +3479,6 @@ def expire_run(owned, repos, dry_run, verbose):
     """
     if dry_run:
         return expire_folders(owned, repos, dry_run, verbose)
-    if not EXPIRY_ON:
-        print("notes-task: nothing expired: expiry is switched off until its code has been read in full",
-              file=sys.stderr)
-        return
     try:
         only = publisher_lock(PUBLISH_LOCK.with_name("expire.lock"), phase="expire")
     except SystemExit:
