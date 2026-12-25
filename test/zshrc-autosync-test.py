@@ -91,7 +91,9 @@ sys.exit(result.returncode)
 from pathlib import Path
 if sys.argv[1] == 'with-fetch-lock':
     sys.exit(subprocess.run(sys.argv[sys.argv.index('--') + 1:]).returncode)
-assert sys.argv[1:] == ['prune']
+if sys.argv[1:] == ['expire']:
+    sys.exit(0)
+assert sys.argv[1:] == ['prune', '--no-expire']
 Path(os.environ['TEST_HOME'], 'pruned').write_text('fake cleanup only')
 ''')
         self.executable(self.dots / "setup/llm.sh", '''#!/bin/bash

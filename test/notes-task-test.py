@@ -192,7 +192,7 @@ subprocess.check_call(["git", "-C", repo, "push", "--quiet"])
 
     def tool(self, *args, ok=True, enable_prune=True):
         env = dict(self.env)
-        if args and args[0] in ("prune", "reclaim"):
+        if args and args[0] in ("prune", "reclaim", "expire"):
             env["NOTES_REPO"] = str(self.notes)
             if not enable_prune and "--dry-run" not in args:
                 env["NOTES_TASK_ENABLE_PRUNE"] = "0"
@@ -1175,7 +1175,7 @@ sys.exit(1 if held else 0)
         self.assertEqual((self.operator_notes / "clash.md").read_text(), "only copy\n")
         self.assertIn(f"left at {before}", self.refresh_lines(result)[0])
 
-    def test_publish_does_not_wait_for_a_held_fetch_lock_to_refresh(self):
+    def test_publish_does_not_wait_long_for_a_held_fetch_lock_to_refresh(self):
         # The sync stand-in leaves a process holding fetch.lock, as a syncdots started meanwhile would.
         self.open_and_commit("contended")
         before = self.primary_head()
@@ -1203,12 +1203,54 @@ if sys.argv[1:] != ["--help"]:
         self.env["SYNCDOTS_BIN"] = str(holding_sync)
         started = time.monotonic()
         result = self.tool("publish", "contended")
-        self.assertLess(time.monotonic() - started, 30, "it must not wait for the holder")
+        self.assertLess(time.monotonic() - started, 30, "it must not wait out the holder")
         self.assertIn("published docs/contended", result.stdout)
         self.assertEqual(self.primary_head(), before)
         lines = self.refresh_lines(result)
         self.assertEqual(len(lines), 1, result.stdout + result.stderr)
         self.assertIn("fetch.lock is held", lines[0])
+
+    def test_publish_waits_out_another_commands_short_fetch_to_refresh(self):
+        # The sync stand-in leaves a process holding fetch.lock for a moment, as the expiry it starts would.
+        self.open_and_commit("brief")
+        before = self.primary_head()
+        ready = self.root / "lock-held"
+        keeper = self.root / "bin/keep-lock"
+        self.fake(keeper, f"""
+import fcntl, pathlib, time
+held = open({str(self.root / "state/notes-task/fetch.lock")!r}, "a")
+fcntl.flock(held, fcntl.LOCK_EX)
+pathlib.Path({str(ready)!r}).touch()
+time.sleep(1)
+""")
+        holding_sync = self.root / "bin/holding-sync"
+        self.fake(holding_sync, f"""
+import os, subprocess, sys, time
+subprocess.check_call([{str(self.root / "bin/syncdots")!r}, *sys.argv[1:]])
+if sys.argv[1:] != ["--help"]:
+    subprocess.Popen([{str(keeper)!r}], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while not os.path.exists({str(ready)!r}):
+        time.sleep(0.01)
+""")
+        self.env["SYNCDOTS_BIN"] = str(holding_sync)
+        result = self.tool("publish", "brief")
+        self.assertNotEqual(self.primary_head(), before, result.stderr)
+
+    @deletes
+    def test_a_leftover_expiry_folder_does_not_hold_up_looking(self):
+        self.retention_setup([self.finished("due")], reports=["due"])
+        folder = self.leftovers_of("due")
+        (self.notes / "tmp" / ".notes-task-expiring").mkdir()
+        self.env["NOTES_TASK_FETCH_WAIT"] = "0"
+        state = self.root / "state" / "notes-task"
+        with open(state / "retirement.lock", "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertIn("1 listed to go next run", self.tool("expire").stdout)
+            (self.notes / "tmp" / ".notes-task-expiring" / "stopped.verified").mkdir()
+            waits = self.tool("expire")
+            self.assertIn("files wait for the next run", waits.stderr)
+            self.assertIn("expiry stopped, the rest wait", waits.stderr)
+        self.assertTrue(folder.exists())
 
     def meddling_git(self, when, script):
         """Put a git on PATH that runs shell `script` in the primary clone just before Git's `when` command there."""
@@ -4762,6 +4804,145 @@ scope["rename_no_replace"] = tagged
         """The run that lists a folder and the next, which removes it."""
         return "".join(self.tool("prune", "--verbose", *flags).stdout for _ in range(2))
 
+    def lock_held(self, name):
+        with open(self.root / "state" / "notes-task" / name, "a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            return False
+
+    def due_for_removal(self, name="due"):
+        """A finished task's folder that one `expire` run has listed."""
+        self.retention_setup([self.finished(name)], reports=[name])
+        folder = self.leftovers_of(name)
+        self.assertIn("1 listed to go next run", self.tool("expire").stdout)
+        self.assertTrue(folder.exists())
+        return folder
+
+    @deletes
+    def test_prune_without_expiry_leaves_it_to_expire(self):
+        folder = self.due_for_removal()
+        self.assertNotIn("expired", self.tool("prune", "--no-expire").stdout)
+        self.assertTrue(folder.exists())
+        self.assertIn("expired 1 folders", self.tool("expire").stdout)
+        self.assertFalse(folder.exists())
+
+    @deletes
+    def test_expiry_looks_without_retirement_lock_and_removes_only_with_it(self):
+        self.retention_setup([self.finished("due")], reports=["due"])
+        folder = self.leftovers_of("due")
+        self.env["NOTES_TASK_FETCH_WAIT"] = "0"  # how long a removal waits for retirement.lock
+        state = self.root / "state" / "notes-task"
+        with open(state / "retirement.lock", "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertIn("1 listed to go next run", self.tool("expire").stdout)
+            blocked = self.tool("expire")
+            self.assertIn("expiry stopped, the rest wait", blocked.stderr)
+            self.assertIn("expired 0 folders", blocked.stdout)
+            self.assertTrue(folder.exists())
+        self.assertIn("expired 1 folders", self.tool("expire").stdout)
+        self.assertFalse(folder.exists())
+
+    @deletes
+    def test_expiry_holds_retirement_lock_while_it_removes(self):
+        folder = self.due_for_removal()
+        seen = self.root / "held"
+        result = self.killed_reclaim(folder, f"""
+import fcntl
+def held(name):
+    with open({str(self.root / "state" / "notes-task")!r} + "/" + name, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return name
+    return "free " + name
+def watched(real, stage):
+    def run(*args, **kwargs):
+        with open({str(seen)!r}, "a") as log:
+            log.write(stage + " " + held("retirement.lock") + " " + held("expire.lock") + "\\n")
+        return real(*args, **kwargs)
+    return run
+scope["judge_tree"] = watched(scope["judge_tree"], "judge")
+scope["remove_units"] = watched(scope["remove_units"], "remove")
+""", command="expire")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen.read_text().splitlines(), [
+            "judge free retirement.lock expire.lock",
+            "judge retirement.lock expire.lock",
+            "remove retirement.lock expire.lock"])
+        self.assertFalse(folder.exists())
+
+    @deletes
+    def test_expiry_judges_again_what_changed_before_it_took_the_lock(self):
+        folder = self.due_for_removal()
+        result = self.killed_reclaim(folder, f"""
+real = scope["removal_lock"]
+def late():
+    (scope["Path"]({str(folder)!r}) / "late.txt").write_text("late")
+    return real()
+scope["removal_lock"] = late
+""", command="expire")
+        self.assertIn("expired 0 folders", result.stdout, result.stderr)
+        self.assertEqual((folder / "late.txt").read_text(), "late")
+
+    @deletes
+    def test_expiry_reads_the_task_again_under_the_lock(self):
+        folder = self.due_for_removal()
+        result = self.killed_reclaim(folder, f"""
+real = scope["removal_lock"]
+def reopened():
+    scope["Path"]({str(self.tasks)!r}).write_text(
+        '{{"tasks": [{{"id": "due", "status": "active", "executions": [{{"status": "active"}}]}}]}}')
+    return real()
+scope["removal_lock"] = reopened
+""", command="expire")
+        self.assertIn("expired 0 folders", result.stdout, result.stderr)
+        self.assertTrue((folder / "run" / "rows.jsonl").exists())
+
+    @deletes
+    def test_expiry_keeps_a_retired_checkout_opened_before_it_took_the_lock(self):
+        path = self.retired_with_work("taken", ["taken"])
+        tmp = path / "tmp"
+        self.tool("expire")
+        back = self.wt_root / "taken"
+        result = self.killed_reclaim(tmp, f"""
+real = scope["expire_locked"]
+def opened(tree, *args):
+    if str(tree) == {str(tmp)!r}:
+        scope["subprocess"].run(["git", "-C", {str(self.notes)!r}, "worktree", "move",
+                                 {str(path)!r}, {str(back)!r}], check=True)
+    return real(tree, *args)
+scope["expire_locked"] = opened
+""", command="expire")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"keep {tmp}: it changed while it was being looked at", result.stdout)
+        self.assertTrue((back / "tmp" / "shot.txt").exists(), result.stdout)
+
+    def test_a_second_expiry_leaves_the_first_alone(self):
+        self.retention_setup([self.finished("due")], reports=["due"])
+        folder = self.leftovers_of("due")
+        state = self.root / "state" / "notes-task"
+        with open(state / "expire.lock", "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertIn("another expiry is running", self.tool("expire").stdout)
+        self.assertTrue(folder.exists())
+        self.assertFalse((state / "expiry-state.json").exists())
+
+    @deletes
+    def test_expiry_removes_nothing_when_a_clone_cannot_be_fetched(self):
+        folder = self.due_for_removal()
+        self.git(self.notes, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        result = self.tool("expire", ok=False)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("nothing expired", result.stderr)
+        self.assertTrue(folder.exists())
+
+    def test_expiry_is_off_when_pruning_is(self):
+        self.env["NOTES_TASK_ENABLE_PRUNE"] = "0"
+        self.assertIn("expiry off", self.tool("expire").stdout)
+
     @deletes
     def test_expiry_removes_a_finished_reported_tasks_folders_in_both_clones(self):
         self.retention_setup([self.finished("done-a")], reports=["done-a"])
@@ -5189,6 +5370,7 @@ scope["remove_tree"] = stop
         (path / "tmp" / "wt" / ".git").write_text(f"gitdir: {old}/app/.git/worktrees/wt\n")
         (app / ".git" / "worktrees" / "wt" / "gitdir").write_text(f"{old}/wt/.git\n")
         out = self.expire()
+        out += self.tool("prune").stdout  # reclaim runs before expiry, so the next run frees the checkout
         self.assertIn(f"expire {path / 'tmp'}", out)
         self.assertIn("reclaim 1 of 1", out)
         self.assertFalse(path.exists(), out)
@@ -5235,7 +5417,8 @@ scope["remove_tree"] = stop
         self.env["NOTES_TASK_ARCHIVE_MAX_BYTES"] = "2048"
         # the listing run leaves it, and reclaim cannot archive that much
         self.assertIn("1 listed to go next run", self.tool("prune", ok=False).stdout)
-        out = self.tool("prune").stdout
+        self.assertIn("expired 1 folders", self.tool("prune", ok=False).stdout)
+        out = self.tool("prune").stdout  # reclaim runs before expiry, so this run frees the checkout
         self.assertFalse(path.exists(), out)
         self.assertEqual(list((self.wt_root / ".notes-task-retired").glob("*/heavy")), [], out)
         self.assertFalse((self.notes / "tmp" / "heavy").exists(), out)

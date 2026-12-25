@@ -631,6 +631,7 @@ sweep_session_scratch() {
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.
 notes_task="$dots_repo/bin/notes-task.py"
+expire=0
 if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; then
   phase_begin prune
   if [[ "$no_prune" -eq 1 ]]; then
@@ -644,11 +645,12 @@ if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; t
     printf 'notes-task: pruning held (NOTES_TASK_ENABLE_PRUNE must be 0 or 1)\n' >&2
     phase_end held
   else
+    expire=1
     # Stdout is reserved for the sync result; retained leftovers and errors stay on stderr.
     if [[ $quiet -eq 1 ]]; then
-      NOTES_REPO="$notes_repo" python3 "$notes_task" prune >/dev/null
+      NOTES_REPO="$notes_repo" python3 "$notes_task" prune --no-expire >/dev/null
     else
-      NOTES_REPO="$notes_repo" python3 "$notes_task" prune >&2
+      NOTES_REPO="$notes_repo" python3 "$notes_task" prune --no-expire >&2
     fi
     prune_status=$?
     if (( prune_status != 0 )); then
@@ -689,6 +691,12 @@ elif (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 ]]; t
   warmup=started
   warmup_log="$state_dir/warmup.log"
   nohup "$dots_repo/bin/dots-sync.sh" --warmup-child >> "$warmup_log" 2>&1 </dev/null &
+fi
+
+# Retention expiry takes minutes, and `notes-task publish` waits for this sync while holding its lock: it runs
+# on its own, after this one. It keeps two expiry runs apart itself and logs each removal to retention.log.
+if (( expire )); then
+  NOTES_REPO="$notes_repo" nohup python3 "$notes_task" expire >> "$state_dir/expire.log" 2>&1 </dev/null &
 fi
 
 result=ok

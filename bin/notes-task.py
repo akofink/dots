@@ -13,8 +13,11 @@ Agents call this instead of running git worktree or git branch in the notes repo
                                  parent) with a dispatch directory, also refuses when check-output-paths holds
                                  a committed path, or any commit changes such a path even if a later one
                                  puts it back; --allow-path <path> (repeatable) passes an authorized one
-  notes-task prune [--dry-run]   remove the task worktrees and branches that origin already holds
-                                 (syncdots runs this)
+  notes-task prune [--dry-run] [--no-expire]
+                                 remove the task worktrees and branches that origin already holds, then expire
+                                 unless --no-expire (syncdots runs it with that)
+  notes-task expire [--dry-run]  remove what finished tasks left in tmp/ folders (syncdots starts it in the
+                                 background, outside its own lock)
   notes-task retired [--json]   read-only list of recovery checkouts with age and size
   notes-task reclaim [--dry-run]
                                  delete recovery checkouts that Git can rebuild (prune runs this)
@@ -154,6 +157,7 @@ TERMINAL_STATUS = {"finished", "failed", "stopped"}
 TERMINAL_DISPOSITION = "terminal"
 LOCK_WAIT = float(os.environ.get("NOTES_TASK_LOCK_WAIT", "420"))
 FETCH_WAIT = float(os.environ.get("NOTES_TASK_FETCH_WAIT", "20"))  # cap for prune and reclaim, see cleanup_fetch_wait
+REFRESH_WAIT = 5.0  # publish's refresh of the primary clone, which runs with no other lock held
 LOCK_POLL = 0.2
 LOCK_POLL_MAX = 5.0
 LOCK_REPORT_INTERVAL = 30.0
@@ -1335,14 +1339,14 @@ def announce_guidance(repo, old, new):
 def refresh_primary_clone(repo):
     """Fast-forward the clone that skills and scripts are read from, after a publication through another one.
 
-    Best effort: it never waits for fetch.lock, never does more than a fast-forward, and nothing here changes
-    the publication's result. Prints one line either way."""
+    Best effort: it waits for fetch.lock only as long as another command's fetch takes (REFRESH_WAIT), never
+    does more than a fast-forward, and nothing here changes the publication's result. Prints one line either way."""
     if not (repo / ".git").exists():
         return
     note, warning = None, None
     try:
         try:
-            descriptor = publisher_lock(FETCH_LOCK, 0, "publish-refresh")
+            descriptor = publisher_lock(FETCH_LOCK, REFRESH_WAIT, "publish-refresh")
         except SystemExit:
             note = f"fetch.lock is held ({describe_holder(FETCH_LOCK)})"
         else:
@@ -3331,6 +3335,10 @@ class ExpiryMemory:
         self.items.setdefault(key, {})["turn"] = 1 + max((self.turn(k) for k in self.items), default=0)
         self.save()
 
+    def give_back(self, key, turn):
+        self.items.setdefault(key, {})["turn"] = turn
+        self.save()
+
     def first_listing(self, key, reason):
         item = self.items.setdefault(key, {})
         if item.get("kept") == reason:
@@ -3442,12 +3450,47 @@ def printable(text):
     return text.encode(errors="backslashreplace").decode()
 
 
+def removal_lock():
+    """retirement.lock for one expiry removal: no other removal, `open` or publication runs beside it."""
+    return publisher_lock(PUBLISH_LOCK.with_name("retirement.lock"), FETCH_WAIT, "expire")
+
+
+def expire_locked(tree, name, repo, listed, repos):
+    """Judge `tree` again from the start and remove what that proves. The caller holds retirement.lock.
+
+    Nothing learned before the lock is used: the registration, origin's parked refs, ownership, the task and the
+    keep list are all read again.
+    """
+    current = {str(found[0]): found for found in expiry_candidates([repo])}.get(str(tree))
+    if current is None:
+        raise Hold("it changed while it was being looked at")
+    remote_parked_refs()
+    return expire_one(tree, name, current[3], Finished(strict_ownership(), repos), listed, False)
+
+
 def expire_run(owned, repos, dry_run, verbose):
     """Remove what finished tasks left in the notes clones' tmp/ and in retired checkouts' tmp/.
 
     A folder goes only when an earlier run on this machine recorded that it would: the first run that finds one
     only lists it. A record that cannot be read or written therefore leaves everything listed and nothing gone.
+
+    The caller holds no other lock. Looking is slow and removes nothing, so it runs under expire.lock alone, which
+    keeps two expiry runs apart; each removal also takes retirement.lock and judges its folder again under it.
     """
+    if dry_run:
+        return expire_folders(owned, repos, dry_run, verbose)
+    try:
+        only = publisher_lock(PUBLISH_LOCK.with_name("expire.lock"), phase="expire")
+    except SystemExit:
+        print("notes-task: nothing expired: another expiry is running")
+        return
+    try:
+        expire_folders(owned, repos, dry_run, verbose)
+    finally:
+        release_publisher_lock(only)
+
+
+def expire_folders(owned, repos, dry_run, verbose):
     global NOTES, PRUNE_DEADLINE
     original, PRUNE_DEADLINE = NOTES, time.monotonic() + EXPIRE_BUDGET
     memory, finished = ExpiryMemory(writes=not dry_run), Finished(owned, repos)
@@ -3463,18 +3506,45 @@ def expire_run(owned, repos, dry_run, verbose):
         except (Hold, SystemExit) as hold:
             print(f"notes-task: nothing expired: {hold}", file=sys.stderr)
             return
-        finish_stopped(repos, memory, dry_run)
+        if dry_run:
+            finish_stopped(repos, memory, dry_run)
+        elif any(any(base.iterdir()) for base in (folder / EXPIRING for folder in
+                                                 [ROOT, *(repo / "tmp" for repo in repos)]) if base.is_dir()):
+            try:
+                lock = removal_lock()
+            except SystemExit as error:
+                print(f"notes-task: a stopped run's files wait for the next run: {error}", file=sys.stderr)
+            else:
+                try:
+                    finish_stopped(repos, memory, dry_run)
+                finally:
+                    release_publisher_lock(lock)
         candidates = sorted(found, key=lambda c: (memory.turn(str(c[0])), str(c[0])))
         for tree, name, repo, entry in candidates:
             if over_budget():
                 late = True
                 break
             NOTES, key = repo, str(tree)
+            turn = memory.turn(key)
             memory.take_turn(key)
             problems, reason = {}, None
             try:
-                size, digest, problems, proof, listing = expire_one(tree, name, entry, finished, memory.listed(key),
-                                                                    dry_run)
+                recorded = memory.listed(key)
+                judged = expire_one(tree, name, entry, finished, recorded, True)  # removes nothing
+                if not dry_run and judged[1] is not None and judged[1] == recorded:
+                    try:
+                        lock = removal_lock()
+                    except SystemExit as error:
+                        memory.give_back(key, turn)
+                        print(f"notes-task: expiry stopped, the rest wait: {error}", file=sys.stderr)
+                        break
+                    try:
+                        # A second judgement: the hard stop allows this one as long as the first had.
+                        signal.setitimer(signal.ITIMER_REAL, max(EXPIRE_BUDGET, 0) + HARD_STOP_SLACK)
+                        judged = expire_locked(tree, name, repo, recorded, finished.repos)
+                    finally:
+                        release_publisher_lock(lock)
+                size, digest, problems, proof, listing = judged
             except (SystemExit, Exception) as error:  # one folder's trouble must not stop the pass
                 reason = str(error) or type(error).__name__
             else:
@@ -4398,10 +4468,50 @@ def under_hard_stop(name, budget, run):
 
 
 def cmd_prune(args):
-    return under_hard_stop("prune", PRUNE_BUDGET, partial(prune_run, args))
+    fetched = []  # prune_run adds (ownership, clones) once every clone was brought up to date
+    real = not args.dry_run and prune_switch() is None
+    with retirement_lock(phase="prune") if real else nullcontext():
+        status = under_hard_stop("prune", PRUNE_BUDGET, partial(prune_run, args, fetched))
+    if fetched and not args.no_expire:  # a clone that could not be fetched may hold an old keep list
+        under_hard_stop("expiry", EXPIRE_BUDGET, partial(expire_run, *fetched[0], args.dry_run, args.verbose))
+    return status
 
 
-def prune_run(args):
+def cmd_expire(args):
+    off = None if args.dry_run else prune_switch()
+    if off:
+        print(f"notes-task: expiry {off}")
+        return 0
+    repos = prune_repos()
+    if repos is None:
+        print("notes-task: unknown NOTES_TASK_PRUNE_REPOS value (only 'agent' is supported); expiry held",
+              file=sys.stderr)
+        return 1
+    clear_git_overrides()
+
+    def run():
+        global NOTES
+        original = NOTES
+        try:
+            for repo in repos:
+                NOTES = repo
+                try:
+                    if not args.dry_run:
+                        with fetch_lock("expire", FETCH_WAIT):
+                            git("fetch", "--quiet", "origin")
+                    remote_parked_refs()
+                except SystemExit as error:  # it may hold an old keep list
+                    print(f"notes-task: nothing expired: {repo.name}: {error}", file=sys.stderr)
+                    return 1
+        finally:
+            NOTES = original
+        expire_run(strict_ownership(), repos, args.dry_run, args.verbose)
+        return 0
+
+    return under_hard_stop("expiry", EXPIRE_BUDGET, run)
+
+
+def prune_run(args, fetched):
     global NOTES, PRUNE_DEADLINE
     off = None if args.dry_run else prune_switch()
     if off:
@@ -4469,13 +4579,9 @@ def prune_run(args):
           f"{f' ({reasons})' if reasons else ''}; {stats['failed']} failed"
           f"{' (dry run: nothing changed); origin/main as of last fetch' if args.dry_run else ''}"
           f"{'; stopped early: prune time budget exhausted' if stats.get('budget') else ''}")
-    signal.setitimer(signal.ITIMER_REAL, max(EXPIRE_BUDGET, 0) + HARD_STOP_SLACK)  # expiry has its own allowance
     clear_git_overrides()
-    if len(pruned) == len(repos):  # a clone that could not be fetched may hold an old keep list
-        try:
-            expire_run(owned, repos, args.dry_run, args.verbose)
-        except HardStop:  # reclaim and the branches still get their turn; the folder went to the back of the line
-            print("notes-task: expiry exceeded its hard time limit; stopped, the rest wait", file=sys.stderr)
+    if len(pruned) == len(repos):
+        fetched.append((owned, repos))
     signal.setitimer(signal.ITIMER_REAL, max(RECLAIM_BUDGET, 0) + HARD_STOP_SLACK)
     freed = {}
     failed |= reclaim_run(owned, repos, args.dry_run, args.verbose, freed)
@@ -4629,7 +4735,12 @@ def main():
                        "--dry-run previews without changing anything.")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--verbose", action="store_true")
+    p.add_argument("--no-expire", action="store_true", help="leave retention expiry to `expire`")
     p.add_argument("--idle-hours", type=float, help=argparse.SUPPRESS)  # no idle window; accepted for old callers
+    p = sub.add_parser("expire", description="Removes what finished tasks left in tmp/ folders, holding "
+                       "retirement.lock only while it removes one (off with NOTES_TASK_ENABLE_PRUNE=0)")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--verbose", action="store_true")
     p = sub.add_parser("inventory", help="Read-only structured retention inventory using local refs")
     p.add_argument("--task-id", action="append", default=[])
     p.add_argument("--idle-hours", type=float, help=argparse.SUPPRESS)
@@ -4665,11 +4776,10 @@ def main():
         finally:
             release_publisher_lock(descriptor)
     if (args.command == "park" and not args.dry_run) or (
-            args.command in ("prune", "reclaim") and not args.dry_run
-            and prune_switch() is None):
+            args.command == "reclaim" and not args.dry_run and prune_switch() is None):
         with retirement_lock(phase=args.command):
-            return {"park": cmd_park, "prune": cmd_prune, "reclaim": cmd_reclaim}[args.command](args)
-    return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune,
+            return {"park": cmd_park, "reclaim": cmd_reclaim}[args.command](args)
+    return {"open": cmd_open, "publish": cmd_publish, "prune": cmd_prune, "expire": cmd_expire,
             "inventory": cmd_inventory, "park": cmd_park, "retired": cmd_retired,
             "reclaim": cmd_reclaim, "with-fetch-lock": cmd_with_fetch_lock}[args.command](args)
 

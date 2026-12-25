@@ -179,10 +179,24 @@ mkdir -p "$dots_repo/bin"
 cat > "$dots_repo/bin/notes-task.py" <<'EOF'
 import os, sys
 from pathlib import Path
-assert sys.argv[1:] == ['prune']
-Path(os.environ['PRUNE_LOG_FILE']).write_text('pruned')
+if sys.argv[1:] == ['expire']:
+    log = os.environ['PRUNE_LOG_FILE'] + '.expire'
+    Path(log + '.part').write_text('expired')
+    os.replace(log + '.part', log)
+else:
+    assert sys.argv[1:] == ['prune', '--no-expire']
+    Path(os.environ['PRUNE_LOG_FILE']).write_text('pruned')
 EOF
 prune_log="$tmpdir/prune.log"
+# The sync starts expiry in the background and does not wait for it.
+wait_for_expiry() {
+  local tries
+  for ((tries = 0; tries < 100; tries++)); do
+    [[ -e "$prune_log.expire" ]] && break
+    sleep 0.1
+  done
+  [[ -e "$prune_log.expire" && $(<"$prune_log.expire") == expired ]]
+}
 for order in '--quiet --no-prune' '--no-prune --quiet'; do
   # Intentional splitting: test both orders of these two fixed flags.
   # shellcheck disable=SC2086
@@ -191,6 +205,7 @@ for order in '--quiet --no-prune' '--no-prune --quiet'; do
   [[ "$skip_output" == *'pruning skipped (--no-prune)'* ]] ||
     assertion_failed 'the preservation flag was not reported'
   [[ ! -e "$prune_log" ]] || assertion_failed 'the preservation flag allowed pruning'
+  [[ ! -e "$tmpdir/preserve-state/dots-sync/expire.log" ]] || assertion_failed 'the preservation flag allowed expiry'
 done
 off_output=$(NOTES_TASK_ENABLE_PRUNE=0 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
   XDG_STATE_HOME="$tmpdir/off-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet 2>&1)
@@ -206,7 +221,11 @@ held_output=$(NOTES_TASK_ENABLE_PRUNE=false PRUNE_LOG_FILE="$prune_log" DOTS_SYN
 PRUNE_LOG_FILE="$prune_log" DOTS_SYNC_NOTES_ONLY=1 \
   XDG_STATE_HOME="$tmpdir/default-prune-state" DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --quiet
 [[ $(<"$prune_log") == pruned ]] || assertion_failed 'pruning did not run by default'
-rm "$prune_log"
+wait_for_expiry || assertion_failed 'a sync that pruned did not start expiry'
+rm "$prune_log" "$prune_log.expire"
+for state in off-state held-state; do
+  [[ ! -e "$tmpdir/$state/dots-sync/expire.log" ]] || assertion_failed 'expiry started while pruning was off or held'
+done
 PRUNE_LOG_FILE="$prune_log" XDG_STATE_HOME="$tmpdir/full-preserve-state" \
   DOTS_REPO="$dots_repo" NOTES_REPO="$notes_repo" "$script" --no-prune --quiet
 [[ ! -e "$prune_log" ]] || assertion_failed 'the preservation flag allowed pruning in a full sync'
@@ -550,7 +569,9 @@ notes_task_stand_in() {
   cat <<'EOF'
 import os, sys
 from pathlib import Path
-assert sys.argv[1:] == ['prune']
+if sys.argv[1:] == ['expire']:
+    sys.exit(0)
+assert sys.argv[1:] == ['prune', '--no-expire']
 Path(os.environ['PRUNE_LOG_FILE']).write_text('pruned')
 EOF
 }
