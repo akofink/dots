@@ -26,6 +26,12 @@ if [ -d /opt/homebrew/opt/zsh/share/zsh/functions ]; then
   fpath+=(/opt/homebrew/opt/zsh/share/zsh/functions)
 fi
 
+# In an agent's shell an unmatched glob reaches the command as written. By default zsh skips the
+# command, and a later `;` or pipe still reports success. Interactive shells and scripts keep that.
+if [[ ! -o interactive && -n "${ZSH_EXECUTION_STRING:-}" && -n "${CLAUDECODE:-}${CODEX_THREAD_ID:-}" ]]; then
+  unsetopt nomatch
+fi
+
 export EDITOR=vim
 
 # Playwright's install and uninstall otherwise delete cached browsers that other checkouts still use.

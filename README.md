@@ -43,6 +43,7 @@ chmod 600 ~/.config/dots/machine.env
 ```
 
 The managed `.zshenv` always exports `MACHINE_CLASS` for ordinary zsh, tmux, and agent shells.
+In Claude Code and Codex `zsh -c` shells it also turns `nomatch` off, so an unmatched glob reaches the command instead of skipping it.
 It sources this file when present, then defaults to `work` on Jamf-managed hosts and `personal` elsewhere.
 Shell setup also exports `PLAYWRIGHT_SKIP_BROWSER_GC=1`: in `.zshenv`, and appended to `~/.bashrc` and `~/.profile`
 by the `zsh` setup module, so a Playwright install cannot delete browsers another checkout uses.

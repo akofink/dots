@@ -22,6 +22,7 @@ class PolicyTest(unittest.TestCase):
     def test_missing_tool_outside_ci_names_only_its_tests(self):
         skipped = run.not_run_tests(without("zsh", "codex"), ci="")
         self.assertEqual(skipped, {"codex-rules-test.sh": ["codex"], "machine-class-test.sh": ["zsh"],
+                                   "zshenv-agent-glob-test.sh": ["zsh"],
                                    "zshenv-nvm-default-test.sh": ["zsh"], "zshrc-autosync-test.py": ["zsh"]})
 
     def test_missing_tool_in_ci_fails(self):

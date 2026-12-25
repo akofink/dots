@@ -50,6 +50,7 @@ NEEDS = {
     "tmuxinator-ai-reentrancy-test.rb": ("ruby", "tmux"),
     "tmuxinator-ai-test.rb": ("ruby",),
     "zshenv-nvm-default-test.sh": ("zsh",),
+    "zshenv-agent-glob-test.sh": ("zsh",),
     "zshrc-autosync-test.py": ("zsh",),
 }
 INHERITED = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELLCHECK_JOBS")
