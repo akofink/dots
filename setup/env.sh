@@ -132,7 +132,8 @@ then
   TMUX_BUILD_DEPS=(autoconf automake bison gcc jemalloc libevent ncurses pkgconf utf8proc)
   # shellcheck disable=SC2034
   RUBY_BUILD_DEPS=(libyaml)
-  PKG_LIST=(make ripgrep)
+  # coreutils has gtimeout: macOS has no timeout(1), and syncdots bounds its network commands with it.
+  PKG_LIST=(make ripgrep coreutils)
   if [[ -n "$ENVSUBST_PKG" ]]; then
     PKG_LIST+=("$ENVSUBST_PKG")
   fi
