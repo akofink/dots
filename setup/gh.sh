@@ -7,21 +7,64 @@ dots_install_gh() {
   if [[ -x "$HOME/.local/bin/gh" ]]; then
     export PATH="$HOME/.local/bin:$PATH"
   fi
+  if ! command -v gh >/dev/null 2>&1; then
+    local package=gh
+    if command -v apk >/dev/null 2>&1; then
+      package=github-cli
+    fi
+    "${PKG_INSTALL[@]}" "$package" || warn "The package manager could not install $package"
+  fi
+  # Some distributions do not package it (Amazon Linux), or package one too old (Ubuntu).
+  # Elsewhere (Homebrew) the package manager keeps it current.
   if command -v gh >/dev/null 2>&1; then
-    return 0
+    [[ "$PLATFORM" == "Linux" ]] && dots_gh_outdated || return 0
   fi
+  if [[ "$PLATFORM" == "Linux" ]] && command -v apt-get >/dev/null 2>&1 &&
+    { ((${#SUDO[@]} == 0)) || command -v "${SUDO[0]}" >/dev/null 2>&1; }; then
+    dots_install_gh_apt || warn "Unable to install gh from GitHub's apt repository"
+    hash -r
+    if command -v gh >/dev/null 2>&1 && ! dots_gh_outdated; then
+      return 0
+    fi
+  fi
+  dots_install_gh_release
+}
 
-  local package=gh
-  if command -v apk >/dev/null 2>&1; then
-    package=github-cli
-  fi
-  "${PKG_INSTALL[@]}" "$package" || warn "The package manager could not install $package"
-  if command -v gh >/dev/null 2>&1; then
-    return 0
-  fi
+# GitHub's apt repository, set up as https://github.com/cli/cli/blob/trunk/docs/install_linux.md
+# describes, so that gh stays one package that updates with the system.
+dots_install_gh_apt() {
+  local apt_dir=${DOTS_APT_DIR:-/etc/apt} keyring tmp_dir status=0
+  # The SHA256 those docs publish for the keyring. A reissued one fails here until updated.
+  local sha256=6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b
+  keyring="$apt_dir/keyrings/githubcli-archive-keyring.gpg"
+  tmp_dir=$(mktemp -d) || fatal "Failed to create a temporary gh directory"
+  {
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o "$tmp_dir/keyring.gpg" &&
+      echo "$sha256  $tmp_dir/keyring.gpg" | sha256sum -c - >/dev/null &&
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=$keyring] https://cli.github.com/packages stable main" >"$tmp_dir/list" &&
+      # Above 500, the default, and Ubuntu Pro's 510 for its own, older gh.
+      printf 'Package: gh\nPin: origin cli.github.com\nPin-Priority: 600\n' >"$tmp_dir/pin" &&
+      "${SUDO[@]}" install -D -m 0644 "$tmp_dir/keyring.gpg" "$keyring" &&
+      "${SUDO[@]}" install -D -m 0644 "$tmp_dir/list" "$apt_dir/sources.list.d/github-cli.list" &&
+      "${SUDO[@]}" install -D -m 0644 "$tmp_dir/pin" "$apt_dir/preferences.d/github-cli" &&
+      "${SUDO[@]}" apt-get update &&
+      "${SUDO[@]}" apt-get install -y gh
+  } || status=1
+  rm -rf "$tmp_dir"
+  return "$status"
+}
 
-  # Some distributions (Amazon Linux, older Ubuntu and Debian) do not package it.
-  local version=2.108.0 arch='' name tmp_dir
+# Older than 2.82.1, the first to have both `gh pr checks --json` (2.50.0) and a `gh pr edit`
+# that survives the end of classic projects. An unreadable version counts as current.
+dots_gh_outdated() {
+  [[ "$(gh --version 2>/dev/null)" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+  local major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+  ((major < 2 || (major == 2 && (minor < 82 || (minor == 82 && patch < 1)))))
+}
+
+# Install the pinned upstream release for this user, checked against its checksums file.
+dots_install_gh_release() {
+  local version=2.108.0 arch='' name url tmp_dir staged
   case "$(uname -m)" in
     x86_64) arch=amd64 ;;
     aarch64 | arm64) arch=arm64 ;;
@@ -31,16 +74,22 @@ dots_install_gh() {
     return 0
   fi
   name="gh_${version}_linux_${arch}"
+  url="https://github.com/cli/cli/releases/download/v${version}"
   tmp_dir=$(mktemp -d) || fatal "Failed to create a temporary gh directory"
-  if curl -fsSL "https://github.com/cli/cli/releases/download/v${version}/${name}.tar.gz" -o "$tmp_dir/$name.tar.gz" &&
+  # Renamed into place, so a gh that is running or starting never sees a partial file.
+  staged="$HOME/.local/bin/.gh.$$"
+  if curl -fsSL "$url/$name.tar.gz" -o "$tmp_dir/$name.tar.gz" &&
+    curl -fsSL "$url/gh_${version}_checksums.txt" -o "$tmp_dir/checksums.txt" &&
+    (cd "$tmp_dir" && grep " $name.tar.gz\$" checksums.txt | sha256sum -c - >/dev/null) &&
     tar -xzf "$tmp_dir/$name.tar.gz" -C "$tmp_dir" &&
     mkdir -p "$HOME/.local/bin" &&
-    install -m 0755 "$tmp_dir/$name/bin/gh" "$HOME/.local/bin/gh"; then
+    install -m 0755 "$tmp_dir/$name/bin/gh" "$staged" &&
+    mv -f "$staged" "$HOME/.local/bin/gh"; then
     export PATH="$HOME/.local/bin:$PATH"
   else
-    warn "Unable to install gh; see https://github.com/cli/cli#installation"
+    warn "Unable to install gh $version; see https://github.com/cli/cli#installation"
   fi
-  rm -rf "$tmp_dir"
+  rm -rf "$tmp_dir" "$staged"
 }
 
 # Never fatal: Git may have another way in, and reports its own failure if not.

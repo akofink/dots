@@ -377,7 +377,9 @@ clones it from `NOTES_REPO_URL` (`https://github.com/akofink/notes.git` by defau
 when `NOTES_REPO` is missing:
 
 `setup/repos.sh` first installs `gh` when it is missing (from the
-package manager, or a pinned release into `~/.local/bin` on Linux where it is not packaged). Before
+package manager). On Linux, where it is older than 2.82.1, an apt host with sudo gets GitHub's apt
+repository (pinned above the distribution's package); elsewhere, or where `gh` is not packaged, a
+pinned, checksum-verified release goes into `~/.local/bin`. Before
 cloning notes from GitHub, it runs `gh auth login` if `gh` is not signed in; without a terminal it
 prints that command instead. With no browser, open <https://github.com/login/device> on any device
 and enter the code shown.

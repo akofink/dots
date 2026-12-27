@@ -10,47 +10,84 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bash_bin=$(command -v bash)
 
-# A release archive shaped like the real one.
+# A release archive shaped like the real one, and the packaged gh of a given version.
 mkdir -p "$tmp/release/gh_fixture/bin"
-printf '#!/bin/sh\n' > "$tmp/release/gh_fixture/bin/gh"
+printf '#!/bin/sh\necho "gh version 2.108.0 (fixture)"\n' > "$tmp/release/gh_fixture/bin/gh"
 
-# install_case <name> <package manager result: ok|fail> [apk]
+# install_case <name> <package manager result: ok|fail> [apk] [packaged version] [checksum: good|bad] [platform]
 install_case() {
   local name=$1 result=$2 bin="$tmp/$1/bin" home="$tmp/$1/home" tool
   mkdir -p "$bin" "$home"
-  for tool in mktemp mkdir rm install chmod cp tar gzip; do
+  for tool in mktemp mkdir rm mv install chmod cp tar gzip grep sha256sum; do
     ln -s "$(command -v "$tool")" "$bin/$tool"
   done
   printf '#!/bin/sh\necho x86_64\n' > "$bin/uname"
+  printf '#!/bin/sh\necho "gh version %s (packaged)"\n' "${4:-2.108.0}" > "$tmp/$name/packaged-gh"
   cat > "$bin/pkg" <<STUB
 #!/bin/sh
 echo "\$*" >> "$tmp/$name/packages"
 [ $result = ok ] || exit 1
-cp "$tmp/release/gh_fixture/bin/gh" "$bin/gh"
+cp "$tmp/$name/packaged-gh" "$bin/gh"
 chmod +x "$bin/gh"
 STUB
   cat > "$bin/curl" <<STUB
 #!/bin/sh
 # curl -fsSL <url> -o <file>
 url=\$2
-archive=\${url##*/}
-mkdir -p "$tmp/$name/pack/\${archive%.tar.gz}/bin"
-cp "$tmp/release/gh_fixture/bin/gh" "$tmp/$name/pack/\${archive%.tar.gz}/bin/gh"
-tar -czf "\$4" -C "$tmp/$name/pack" "\${archive%.tar.gz}"
+file=\${url##*/}
+case \$file in
+  *.gpg) echo "${APT_KEYRING:-}" > "\$4" ;;
+  *_checksums.txt)
+    version=\${file%_checksums.txt}
+    cd "$tmp/$name/pack" || exit 1
+    if [ ${5:-good} = good ]; then
+      "$(command -v sha256sum)" "\${version}"_linux_amd64.tar.gz > "\$4"
+    else
+      printf '%064d  %s\\n' 0 "\${version}_linux_amd64.tar.gz" > "\$4"
+    fi
+    ;;
+  *)
+    mkdir -p "$tmp/$name/pack/\${file%.tar.gz}/bin"
+    cp "$tmp/release/gh_fixture/bin/gh" "$tmp/$name/pack/\${file%.tar.gz}/bin/gh"
+    tar -czf "$tmp/$name/pack/\$file" -C "$tmp/$name/pack" "\${file%.tar.gz}"
+    cp "$tmp/$name/pack/\$file" "\$4"
+    ;;
+esac
 STUB
   chmod +x "$bin/uname" "$bin/pkg" "$bin/curl"
   if [[ ${3:-} == apk ]]; then
     printf '#!/bin/sh\n' > "$bin/apk"
     chmod +x "$bin/apk"
   fi
+  if [[ -n ${APT_KEYRING:-} ]]; then
+    printf '#!/bin/sh\necho amd64\n' > "$bin/dpkg"
+    # apt-get install puts the repository's gh in place of the packaged one.
+    cat > "$bin/apt-get" <<STUB
+#!/bin/sh
+echo "\$*" >> "$tmp/$name/apt"
+[ "\$1" != install ] || cp "$tmp/release/gh_fixture/bin/gh" "$bin/gh"
+STUB
+    # The real keyring is not here: its pinned hash matches the file that says "good".
+    rm "$bin/sha256sum"
+    cat > "$bin/sha256sum" <<STUB
+#!/bin/sh
+read -r sum file
+case \$sum in
+  6084d5d7*) [ "\$(cat "\$file")" = good ] ;;
+  *) echo "\$sum  \$file" | "$(command -v sha256sum)" -c - ;;
+esac
+STUB
+    chmod +x "$bin/dpkg" "$bin/apt-get" "$bin/sha256sum"
+    ln -s "$(command -v cat)" "$bin/cat"
+  fi
   # shellcheck disable=SC2016 # expanded by the child shell
-  output=$(env -i HOME="$home" PATH="$bin" "$bash_bin" -c 'set -e
+  output=$(env -i HOME="$home" PATH="$bin" DOTS_APT_DIR="$tmp/$name/etc" "$bash_bin" -c 'set -e
     warn() { echo "$@" >&2; }
     fatal() { warn "$@"; exit 1; }
-    PKG_INSTALL=(pkg add) PLATFORM=Linux
+    PKG_INSTALL=(pkg add) PLATFORM=$2 SUDO=()
     source "$1/setup/gh.sh"
     dots_install_gh
-    command -v gh' _ "$repo_root" 2>&1) || assertion_failed "$name: gh was not installed: $output"
+    command -v gh' _ "$repo_root" "${6:-Linux}" 2>&1) || assertion_failed "$name: gh was not installed: $output"
 }
 
 install_case packaged ok
@@ -59,5 +96,27 @@ install_case alpine ok apk
 [[ "$(<"$tmp/alpine/packages")" == 'add github-cli' ]] || assertion_failed 'apk needs the github-cli package'
 install_case unpackaged fail
 [[ -x "$tmp/unpackaged/home/.local/bin/gh" ]] || assertion_failed 'the release fallback installed nothing'
+[[ ! -e "$tmp/packaged/home/.local/bin/gh" ]] || assertion_failed 'a current gh was replaced'
 
-printf 'setup/gh.sh installs gh from the package manager or a release\n'
+install_case outdated ok '' 2.46.0
+[[ "$output" == "$tmp/outdated/home/.local/bin/gh" ]] || assertion_failed "an old gh was not replaced: $output"
+install_case tampered ok '' 2.46.0 bad
+[[ "$output" == *'Unable to install gh'* && ! -e "$tmp/tampered/home/.local/bin/gh" ]] ||
+  assertion_failed "an archive with the wrong checksum was installed: $output"
+[[ -z "$(ls -A "$tmp/tampered/home/.local/bin" 2>/dev/null)" ]] || assertion_failed 'a partial gh was left'
+install_case homebrew ok '' 2.46.0 good Darwin
+[[ ! -e "$tmp/homebrew/home/.local/bin/gh" ]] || assertion_failed 'macOS got a release gh'
+
+APT_KEYRING=good install_case apt ok '' 2.46.0
+[[ "$output" == "$tmp/apt/bin/gh" && ! -e "$tmp/apt/home/.local/bin/gh" ]] ||
+  assertion_failed "apt did not replace an old gh: $output"
+[[ "$(<"$tmp/apt/apt")" == $'update\ninstall -y gh' ]] || assertion_failed "unexpected apt calls: $(<"$tmp/apt/apt")"
+[[ "$(<"$tmp/apt/etc/sources.list.d/github-cli.list")" == \
+  "deb [arch=amd64 signed-by=$tmp/apt/etc/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" ]] ||
+  assertion_failed 'wrong apt source'
+grep -qx 'Pin-Priority: 600' "$tmp/apt/etc/preferences.d/github-cli" || assertion_failed 'gh is not pinned'
+APT_KEYRING=bad install_case apt-keyring ok '' 2.46.0
+[[ ! -e "$tmp/apt-keyring/etc" && ! -e "$tmp/apt-keyring/apt" && -x "$tmp/apt-keyring/home/.local/bin/gh" ]] ||
+  assertion_failed "an unverified keyring was used, or no release fallback: $output"
+
+printf 'setup/gh.sh installs gh from the package manager, its apt repository or a release\n'
