@@ -99,7 +99,9 @@ dots_install_gh_release() {
 dots_link_gh_wsl() {
   local system_gh=${DOTS_SYSTEM_GH:-/usr/bin/gh} link="$HOME/.local/bin/gh" magic=''
   local hosts=${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml
-  [[ "$PLATFORM" == "Linux" && -n "${WSL_DISTRO_NAME:-}" && -x "$system_gh" ]] || return 0
+  # By the kernel: services and agents under WSL can lack WSL_DISTRO_NAME.
+  [[ "$PLATFORM" == "Linux" && -x "$system_gh" ]] || return 0
+  grep -qsi microsoft "${DOTS_PROC_VERSION:-/proc/version}" || return 0
   grep -qs 'oauth_token:' "$hosts" || return 0
   # A release binary that dots_install_gh_release put there stays.
   if [[ -f "$link" && ! -L "$link" ]]; then

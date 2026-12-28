@@ -119,15 +119,16 @@ APT_KEYRING=bad install_case apt-keyring ok '' 2.46.0
 [[ ! -e "$tmp/apt-keyring/etc" && ! -e "$tmp/apt-keyring/apt" && -x "$tmp/apt-keyring/home/.local/bin/gh" ]] ||
   assertion_failed "an unverified keyring was used, or no release fallback: $output"
 
-# The WSL launcher. link_case <name> <platform> <distro> <token line in hosts.yml>
+# The WSL launcher. link_case <name> <platform> <kernel version> <token line in hosts.yml>
 link_case() {
   local home="$tmp/$1/home"
   mkdir -p "$home/.config/gh" "$home/.local/bin"
   printf 'github.com:\n    %s\n' "$4" > "$home/.config/gh/hosts.yml"
   printf '#!/bin/sh\necho "bus=$DBUS_SESSION_BUS_ADDRESS args=$*"\n' > "$tmp/$1/system-gh"
   chmod +x "$tmp/$1/system-gh"
+  echo "Linux version $3" > "$tmp/$1/version"
   # shellcheck disable=SC2016 # expanded by the child shell
-  env -i HOME="$home" PATH="$PATH" WSL_DISTRO_NAME="$3" DOTS_SYSTEM_GH="$tmp/$1/system-gh" "$bash_bin" -c 'set -e
+  env -i HOME="$home" PATH="$PATH" DOTS_PROC_VERSION="$tmp/$1/version" DOTS_SYSTEM_GH="$tmp/$1/system-gh" "$bash_bin" -c 'set -e
     DOTS_REPO=$1 PLATFORM=$2
     install_symlink() { rm -f "$2"; ln -s "$1" "$2"; }
     source "$1/setup/gh.sh"
@@ -135,19 +136,19 @@ link_case() {
 }
 
 link=home/.local/bin/gh
-link_case wsl Linux Ubuntu 'oauth_token: fixture'
+link_case wsl Linux 6.18-microsoft-standard-WSL2 'oauth_token: fixture'
 [[ "$(readlink "$tmp/wsl/$link")" == "$repo_root/bin/gh-wsl" ]] || assertion_failed 'WSL got no launcher'
 [[ "$(DOTS_SYSTEM_GH="$tmp/wsl/system-gh" "$tmp/wsl/$link" pr list)" == 'bus=unix:path=/nonexistent args=pr list' ]] ||
   assertion_failed 'the launcher did not hide the keyring from the packaged gh'
-link_case mac Darwin Ubuntu 'oauth_token: fixture'
-link_case native Linux '' 'oauth_token: fixture'
-link_case keyring Linux Ubuntu 'user: fixture'
+link_case mac Darwin 6.18-microsoft-standard-WSL2 'oauth_token: fixture'
+link_case native Linux 6.18-generic 'oauth_token: fixture'
+link_case keyring Linux 6.18-microsoft-standard-WSL2 'user: fixture'
 for name in mac native keyring; do
   [[ ! -e "$tmp/$name/$link" ]] || assertion_failed "$name: got the launcher"
 done
 mkdir -p "$tmp/release-copy/home/.local/bin"
 printf 'ELF' > "$tmp/release-copy/$link"
-link_case release-copy Linux Ubuntu 'oauth_token: fixture'
+link_case release-copy Linux 6.18-microsoft-standard-WSL2 'oauth_token: fixture'
 [[ ! -L "$tmp/release-copy/$link" ]] || assertion_failed 'a release binary was replaced by the launcher'
 
 # The version check reaches the gh behind the launcher, and a release install replaces the link only.
