@@ -1,0 +1,4 @@
+#!/bin/sh
+# Linked as ~/.local/bin/gh under WSL by setup/gh.sh, for a sign-in stored in gh's hosts.yml: gh
+# otherwise waits for the desktop keyring first, which stays locked after a restart.
+DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent exec "${DOTS_SYSTEM_GH:-/usr/bin/gh}" "$@"

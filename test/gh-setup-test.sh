@@ -81,7 +81,7 @@ STUB
     ln -s "$(command -v cat)" "$bin/cat"
   fi
   # shellcheck disable=SC2016 # expanded by the child shell
-  output=$(env -i HOME="$home" PATH="$bin" DOTS_APT_DIR="$tmp/$name/etc" "$bash_bin" -c 'set -e
+  output=$(env -i HOME="$home" PATH="$bin" DOTS_APT_DIR="$tmp/$name/etc" DOTS_SYSTEM_GH="${DOTS_SYSTEM_GH:-}" "$bash_bin" -c 'set -e
     warn() { echo "$@" >&2; }
     fatal() { warn "$@"; exit 1; }
     PKG_INSTALL=(pkg add) PLATFORM=$2 SUDO=()
@@ -118,5 +118,52 @@ grep -qx 'Pin-Priority: 600' "$tmp/apt/etc/preferences.d/github-cli" || assertio
 APT_KEYRING=bad install_case apt-keyring ok '' 2.46.0
 [[ ! -e "$tmp/apt-keyring/etc" && ! -e "$tmp/apt-keyring/apt" && -x "$tmp/apt-keyring/home/.local/bin/gh" ]] ||
   assertion_failed "an unverified keyring was used, or no release fallback: $output"
+
+# The WSL launcher. link_case <name> <platform> <distro> <token line in hosts.yml>
+link_case() {
+  local home="$tmp/$1/home"
+  mkdir -p "$home/.config/gh" "$home/.local/bin"
+  printf 'github.com:\n    %s\n' "$4" > "$home/.config/gh/hosts.yml"
+  printf '#!/bin/sh\necho "bus=$DBUS_SESSION_BUS_ADDRESS args=$*"\n' > "$tmp/$1/system-gh"
+  chmod +x "$tmp/$1/system-gh"
+  # shellcheck disable=SC2016 # expanded by the child shell
+  env -i HOME="$home" PATH="$PATH" WSL_DISTRO_NAME="$3" DOTS_SYSTEM_GH="$tmp/$1/system-gh" "$bash_bin" -c 'set -e
+    DOTS_REPO=$1 PLATFORM=$2
+    install_symlink() { rm -f "$2"; ln -s "$1" "$2"; }
+    source "$1/setup/gh.sh"
+    dots_link_gh_wsl' _ "$repo_root" "$2" || assertion_failed "$1: linking failed"
+}
+
+link=home/.local/bin/gh
+link_case wsl Linux Ubuntu 'oauth_token: fixture'
+[[ "$(readlink "$tmp/wsl/$link")" == "$repo_root/bin/gh-wsl" ]] || assertion_failed 'WSL got no launcher'
+[[ "$(DOTS_SYSTEM_GH="$tmp/wsl/system-gh" "$tmp/wsl/$link" pr list)" == 'bus=unix:path=/nonexistent args=pr list' ]] ||
+  assertion_failed 'the launcher did not hide the keyring from the packaged gh'
+link_case mac Darwin Ubuntu 'oauth_token: fixture'
+link_case native Linux '' 'oauth_token: fixture'
+link_case keyring Linux Ubuntu 'user: fixture'
+for name in mac native keyring; do
+  [[ ! -e "$tmp/$name/$link" ]] || assertion_failed "$name: got the launcher"
+done
+mkdir -p "$tmp/release-copy/home/.local/bin"
+printf 'ELF' > "$tmp/release-copy/$link"
+link_case release-copy Linux Ubuntu 'oauth_token: fixture'
+[[ ! -L "$tmp/release-copy/$link" ]] || assertion_failed 'a release binary was replaced by the launcher'
+
+# The version check reaches the gh behind the launcher, and a release install replaces the link only.
+linked_home() {
+  mkdir -p "$tmp/$1/home/.local/bin"
+  ln -s "$repo_root/bin/gh-wsl" "$tmp/$1/home/.local/bin/gh"
+  printf '#!/bin/sh\necho "gh version %s (system)"\n' "$2" > "$tmp/$1.system"
+  chmod +x "$tmp/$1.system"
+}
+before=$(cksum "$repo_root/bin/gh-wsl")
+linked_home behind-current 2.108.0
+DOTS_SYSTEM_GH="$tmp/behind-current.system" install_case behind-current ok
+[[ -L "$tmp/behind-current/$link" && ! -e "$tmp/behind-current/packages" ]] || assertion_failed 'a current gh was not left'
+linked_home behind-old 2.46.0
+DOTS_SYSTEM_GH="$tmp/behind-old.system" install_case behind-old ok
+[[ -f "$tmp/behind-old/$link" && ! -L "$tmp/behind-old/$link" ]] || assertion_failed 'an old gh behind the launcher was kept'
+[[ "$(cksum "$repo_root/bin/gh-wsl")" == "$before" ]] || assertion_failed 'the release install wrote through the link'
 
 printf 'setup/gh.sh installs gh from the package manager, its apt repository or a release\n'

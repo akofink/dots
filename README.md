@@ -379,7 +379,9 @@ when `NOTES_REPO` is missing:
 `setup/repos.sh` first installs `gh` when it is missing (from the
 package manager). On Linux, where it is older than 2.82.1, an apt host with sudo gets GitHub's apt
 repository (pinned above the distribution's package); elsewhere, or where `gh` is not packaged, a
-pinned, checksum-verified release goes into `~/.local/bin`. Before
+pinned, checksum-verified release goes into `~/.local/bin`. Under WSL, when the sign-in is in gh's `hosts.yml`,
+`~/.local/bin/gh` links to `bin/gh-wsl`, which keeps the packaged `gh` from waiting for a locked
+desktop keyring. Before
 cloning notes from GitHub, it runs `gh auth login` if `gh` is not signed in; without a terminal it
 prints that command instead. With no browser, open <https://github.com/login/device> on any device
 and enter the code shown.

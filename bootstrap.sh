@@ -645,6 +645,7 @@ mkdir -p "$DEV_REPOS"
 # shellcheck source=setup/gh.sh
 source "$DOTS_REPO/setup/gh.sh"
 dots_install_gh
+dots_link_gh_wsl
 
 if is_truthy "${SETUP_NOTES_REPO:-1}" && [[ ! -d "$NOTES_REPO" ]]
 then

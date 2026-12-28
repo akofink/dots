@@ -94,6 +94,22 @@ dots_install_gh_release() {
   rm -rf "$tmp_dir" "$staged"
 }
 
+# Under WSL, put bin/gh-wsl in front of the packaged gh. Only for a sign-in already in gh's own
+# file: hiding the keyring from one kept there would sign gh out.
+dots_link_gh_wsl() {
+  local system_gh=${DOTS_SYSTEM_GH:-/usr/bin/gh} link="$HOME/.local/bin/gh" magic=''
+  local hosts=${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml
+  [[ "$PLATFORM" == "Linux" && -n "${WSL_DISTRO_NAME:-}" && -x "$system_gh" ]] || return 0
+  grep -qs 'oauth_token:' "$hosts" || return 0
+  # A release binary that dots_install_gh_release put there stays.
+  if [[ -f "$link" && ! -L "$link" ]]; then
+    IFS= read -r -n 2 magic <"$link" || true
+    [[ "$magic" == '#!' ]] || return 0
+  fi
+  install_symlink "$DOTS_REPO/bin/gh-wsl" "$link"
+  export PATH="$HOME/.local/bin:$PATH"
+}
+
 # Never fatal: Git may have another way in, and reports its own failure if not.
 dots_github_login() {
   local login=(gh auth login --hostname github.com --web)
