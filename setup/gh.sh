@@ -44,9 +44,11 @@ dots_install_gh_apt() {
       echo "deb [arch=$(dpkg --print-architecture) signed-by=$keyring] https://cli.github.com/packages stable main" >"$tmp_dir/list" &&
       # Above 500, the default, and Ubuntu Pro's 510 for its own, older gh.
       printf 'Package: gh\nPin: origin cli.github.com\nPin-Priority: 600\n' >"$tmp_dir/pin" &&
-      "${SUDO[@]}" install -D -m 0644 "$tmp_dir/keyring.gpg" "$keyring" &&
-      "${SUDO[@]}" install -D -m 0644 "$tmp_dir/list" "$apt_dir/sources.list.d/github-cli.list" &&
-      "${SUDO[@]}" install -D -m 0644 "$tmp_dir/pin" "$apt_dir/preferences.d/github-cli" &&
+      # No `install -D`: the tests run this on macOS too, where -D means something else.
+      "${SUDO[@]}" mkdir -p -m 755 "$apt_dir/keyrings" "$apt_dir/sources.list.d" "$apt_dir/preferences.d" &&
+      "${SUDO[@]}" install -m 0644 "$tmp_dir/keyring.gpg" "$keyring" &&
+      "${SUDO[@]}" install -m 0644 "$tmp_dir/list" "$apt_dir/sources.list.d/github-cli.list" &&
+      "${SUDO[@]}" install -m 0644 "$tmp_dir/pin" "$apt_dir/preferences.d/github-cli" &&
       "${SUDO[@]}" apt-get update &&
       "${SUDO[@]}" apt-get install -y gh
   } || status=1
