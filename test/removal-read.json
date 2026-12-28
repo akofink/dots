@@ -265,6 +265,10 @@
   "setup/zsh.sh": {
     "<top level>": ["0fb995b317aace64", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"]
   },
+  "setup/gh.sh": {
+    "dots_add_gh_apt_source": ["6f37b86fdeafdcfd", "independent reviewer (Claude Sonnet)", "2026-12-27"],
+    "dots_install_gh_release": ["2f87b45df65d9bb9", "independent reviewer (Claude Sonnet)", "2026-12-27"]
+  },
   "setup/pass.sh": {
     "<top level>": ["f3416fa4bb4a6bf0", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
