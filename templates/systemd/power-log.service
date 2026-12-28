@@ -1,0 +1,8 @@
+[Unit]
+Description=One sample for the power and load log
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/power-log sample
+TimeoutStartSec=90
+Nice=10

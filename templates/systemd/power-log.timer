@@ -1,0 +1,9 @@
+[Unit]
+Description=Sample the power and load log every minute
+
+[Timer]
+OnCalendar=*:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

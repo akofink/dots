@@ -369,6 +369,25 @@ notes-task open my-task
 akagent task inspect my-task
 ```
 
+#### Power and load log
+
+`setup/power-log.sh` does nothing unless the host opts in with `export DOTS_POWER_LOG=1` in
+`~/.config/dots/machine.env`. On such a Linux host it links `~/.local/bin/power-log` and enables a
+systemd user timer that samples once a minute into `${XDG_STATE_HOME:-~/.local/state}/power-log/`,
+one CSV a month (under 55 MB a year; nothing is deleted). Install or update it without the package
+step with `REPOS_SETUP_COMPLETE=1 ./setup.sh --only power-log`.
+
+```sh
+power-log report               # all samples, by day
+power-log report --since 7d    # or 12h, or 2026-01-31
+```
+
+The figures cover the processor and graphics card only, not the whole computer. Under WSL the
+processor energy comes from the Windows RAPL counter, read every 15 minutes; on native Linux from
+`/sys/class/powercap`, whose energy files many kernels let only root read, leaving those fields
+empty. Samples are taken only while the system (or WSL) is running. To turn it off, remove the
+variable and run `systemctl --user disable --now power-log.timer`.
+
 #### LLM config module
 
 `bash setup/llm.sh` renders tool configs and global agent guidance from the private notes repo
