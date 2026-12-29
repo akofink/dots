@@ -1398,6 +1398,7 @@ def cmd_publish(args):
     descriptor = publisher_lock(wait=LOCK_WAIT, phase="publish")
     try:
         require_task_worktree(args.task_id, path, branch)
+        ensure_post_buffer()
         cmd_publish_locked(branch, path, no_prune=args.no_prune, descriptor=descriptor,
                            publisher=publisher, allowed=args.allow_path)
     finally:
@@ -1405,6 +1406,18 @@ def cmd_publish(args):
     if NOTES != primary:  # a publication through the primary clone has already synced it
         sys.stdout.flush()  # a caller that times out during the refresh still gets the publication's result
         refresh_primary_clone(primary)
+
+
+POST_BUFFER = 50 * 1024 * 1024
+
+
+def ensure_post_buffer():
+    """Let the publication's push of more than git's default 1 MiB through.
+
+    Above http.postBuffer git sends the request chunked, which GitHub answered with HTTP 401. Kept in the clone's
+    own config, so the sync that pushes, and a later retry, see it; a value already set there is left alone."""
+    if not git("config", "--local", "--get", "http.postBuffer", check=False):
+        git("config", "--local", "http.postBuffer", str(POST_BUFFER), check=False)
 
 
 ARCHIVE_MAX_BYTES = int(os.environ.get("NOTES_TASK_ARCHIVE_MAX_BYTES", str(1 << 30)))

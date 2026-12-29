@@ -868,6 +868,15 @@ sys.exit(1 if held else 0)
         self.assertEqual(self.commits_on_main(self.notes, initial), [])
         self.assertEqual(self.git(self.remote, "rev-parse", "main"), tip)
 
+    def test_publish_raises_the_clones_post_buffer_before_the_sync_pushes(self):
+        self.open_and_commit("buffer")
+        self.tool("publish", "buffer")
+        self.assertEqual(self.git(self.notes, "config", "--local", "http.postBuffer"), "52428800")
+        self.git(self.notes, "config", "http.postBuffer", "104857600")
+        self.open_and_commit("buffer-kept")
+        self.tool("publish", "buffer-kept")
+        self.assertEqual(self.git(self.notes, "config", "--local", "http.postBuffer"), "104857600")
+
     def test_publish_rebases_diverged_branch_then_fast_forwards(self):
         path = self.open_and_commit("div")
         original = self.git(path, "rev-parse", "HEAD")
