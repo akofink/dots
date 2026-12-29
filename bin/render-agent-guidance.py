@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -35,6 +36,19 @@ def require_carried(notes: Path, identifier: str, skills: list[str], line: str) 
         raise ValueError(f"{identifier} is not carried word for word by skill {skills[0]}")
 
 
+def linked_skills(notes: Path, machine_class: str) -> set[str]:
+    """The notes skills setup links on this machine, asked of the selector setup uses."""
+    selector = Path(__file__).resolve().parent / "runbook-skills.py"
+    overrides = Path.home() / ".config" / "dots" / "runbooks.env"
+    done = subprocess.run(
+        [sys.executable, str(selector), str(notes / "agents" / "skills"), machine_class, str(overrides)],
+        capture_output=True, text=True, check=False,
+    )
+    if done.returncode:
+        raise ValueError(done.stderr.strip())
+    return {line[3:] for line in done.stdout.splitlines() if line.startswith("on ")}
+
+
 def render(notes: Path, machine_class: str, destination: Path) -> None:
     global_guidance = (notes / "agents" / f"global-{machine_class}.md").read_bytes()
     directions = (notes / "agents" / "directions.md").read_bytes().decode("utf-8")
@@ -45,6 +59,7 @@ def render(notes: Path, machine_class: str, destination: Path) -> None:
 
     selected = []
     seen = set()
+    linked = None
     for index, match in enumerate(entries):
         identifier = match.group(1)
         if identifier in seen:
@@ -66,7 +81,13 @@ def render(notes: Path, machine_class: str, destination: Path) -> None:
             skills = LOADED_WITH.findall(body)
             if skills:
                 require_carried(notes, identifier, skills, line)
-                continue
+                if linked is None:
+                    linked = linked_skills(notes, machine_class)
+                if skills[0] in linked:
+                    continue
+                # No session here can load that skill, so the entry stays where every session reads it.
+                print(f"warning: skill {skills[0]} is not linked on this machine; keeping {identifier} at startup",
+                      file=sys.stderr)
             selected.append(line.encode("utf-8"))
 
     preamble_end = entries[0].start() if entries else len(directions)

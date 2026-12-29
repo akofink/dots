@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The directions-delivery request requires whole, machine-scoped guidance."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -65,10 +66,12 @@ class GuidanceRenderingTest(unittest.TestCase):
                         self.assertNotIn(identifier, rendered)
                 self.assertNotIn("- scope:", rendered)
 
-    def add_carried_entry(self, skill_line, entry=None):
+    def add_carried_entry(self, skill_line, entry=None, machines=("personal", "work", "agent"), starts_off=False):
         skill = self.notes / "agents" / "skills" / "some-rules" / "SKILL.md"
         skill.parent.mkdir(parents=True, exist_ok=True)
         skill.write_text(f"---\nname: some-rules\n---\n\n{skill_line}", encoding="utf-8")
+        (skill.parent / "runbook.json").write_text(json.dumps(
+            {"id": "some-rules", "machines": list(machines), "starts_off": starts_off}), encoding="utf-8")
         with self.directions.open("a", encoding="utf-8") as directions:
             directions.write(entry or (
                 "\n## d-mov123\n\n- scope: everywhere\n- loaded-with: some-rules\n- date: 2026-01-02\n"
@@ -86,6 +89,46 @@ class GuidanceRenderingTest(unittest.TestCase):
                 self.assertNotIn("Read the result back.", rendered)
                 self.assertNotIn("loaded-with", rendered)
                 self.assertIn("`d-all123` (everywhere): Verify changes before delivery.", rendered)
+
+    def override(self, text):
+        path = self.home / ".config" / "dots" / "runbooks.env"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def assert_kept_at_startup(self, machine_class, kept):
+        result = self.run_renderer(machine_class)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = "- `d-mov123` (everywhere): Read the result back.\n"
+        self.assertEqual(line in self.output(machine_class).read_text(encoding="utf-8"), kept)
+        self.assertEqual("keeping d-mov123 at startup" in result.stderr, kept)
+
+    def test_an_entry_whose_skill_is_turned_off_stays_at_startup(self):
+        self.add_carried_entry("- `d-mov123` (everywhere): Read the result back.\n")
+        self.override("some-rules=off\n")
+        self.assert_kept_at_startup("personal", True)
+        self.override("some-rules=on\n")
+        self.assert_kept_at_startup("personal", False)
+
+    def test_an_entry_whose_skill_this_machine_does_not_link_stays_at_startup(self):
+        self.add_carried_entry("- `d-mov123` (everywhere): Read the result back.\n", machines=("work",))
+        self.assert_kept_at_startup("personal", True)
+        self.assert_kept_at_startup("work", False)
+        self.add_carried_entry("- `d-mov123` (everywhere): Read the result back.\n", entry="\n", starts_off=True)
+        self.assert_kept_at_startup("work", True)
+        self.override("some-rules=on\n")
+        self.assert_kept_at_startup("work", False)
+        (self.notes / "agents" / "skills" / "some-rules" / "runbook.json").unlink()
+        (self.home / ".config" / "dots" / "runbooks.env").unlink()
+        self.assert_kept_at_startup("work", True)
+
+    def test_an_unreadable_override_file_preserves_previous_output(self):
+        self.add_carried_entry("- `d-mov123` (everywhere): Read the result back.\n")
+        self.assertEqual(self.run_renderer("personal").returncode, 0)
+        previous = self.output("personal").read_bytes()
+        self.override("some-rules=maybe\n")
+        result = self.run_renderer("personal")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.output("personal").read_bytes(), previous)
 
     def test_the_field_after_the_text_is_not_part_of_it(self):
         self.add_carried_entry(
