@@ -391,7 +391,9 @@ variable and run `systemctl --user disable --now power-log.timer`.
 #### LLM config module
 
 `bash setup/llm.sh` renders tool configs and global agent guidance from the private notes repo
-(`~/dev/repos/notes` by default), and symlinks shared skill files. `setup/repos.sh`
+(`~/dev/repos/notes` by default), and symlinks shared skill files. A standing direction marked
+`loaded-with: <skill>` is left out of the rendered guidance, and rendering fails unless that skill holds the
+same line. `setup/repos.sh`
 clones it from `NOTES_REPO_URL` (`https://github.com/akofink/notes.git` by default)
 when `NOTES_REPO` is missing:
 

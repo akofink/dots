@@ -15,13 +15,24 @@ ENTRY = re.compile(r"(?m)^## (d-[a-z0-9]{6})[ \t]*\r?$")
 SCOPE = re.compile(r"(?m)^- scope: ([^\r\n]+)\r?$")
 VALID_SCOPE = re.compile(r"(?:everywhere|personal|work|agent|orchestrator|repo:[^\s]+)")
 # Quoted operator words stay in the source file; the rendered entry carries the active text.
-HEARD = re.compile(r"(?ms)^- heard:.*?(?=^- (?:scope|date|until|text):|\Z)")
+HEARD = re.compile(r"(?ms)^- heard:.*?(?=^- (?:scope|date|until|text|loaded-with):|\Z)")
 # A text may run over several lines; it ends at the next field or the end of the entry.
-TEXT = re.compile(r"(?ms)^- text: (.*?)(?=^- (?:scope|date|until):|\Z)")
+TEXT = re.compile(r"(?ms)^- text: (.*?)(?=^- (?:scope|date|until|loaded-with):|\Z)")
 UNTIL = re.compile(r"(?m)^- until: ([^\r\n]+)\r?$")
+# An entry carried by a skill, loaded on demand instead of at start.
+LOADED_WITH = re.compile(r"(?m)^- loaded-with:[ \t]*([^\r\n]*?)[ \t]*\r?$")
 SOURCE_ONLY = re.compile(r"(?ms)^<!-- source-only -->[ \t]*\r?\n.*?^<!-- /source-only -->[ \t]*\r?\n(?:[ \t]*\r?\n)?")
 # Every session loads the rendered file, so growth is paid on every launch.
 WORD_BUDGET = 2000
+
+
+def require_carried(notes: Path, identifier: str, skills: list[str], line: str) -> None:
+    """Refuse to leave out an entry unless its one named skill holds the same rendered line."""
+    if len(skills) != 1 or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", skills[0]):
+        raise ValueError(f"invalid loaded-with for {identifier}")
+    skill = notes / "agents" / "skills" / skills[0] / "SKILL.md"
+    if not skill.is_file() or "\n" + line not in skill.read_text(encoding="utf-8"):
+        raise ValueError(f"{identifier} is not carried word for word by skill {skills[0]}")
 
 
 def render(notes: Path, machine_class: str, destination: Path) -> None:
@@ -51,7 +62,12 @@ def render(notes: Path, machine_class: str, destination: Path) -> None:
                 raise ValueError(f"expected one text for {identifier}")
             until = UNTIL.findall(body)
             note = f" (until {until[0]})" if until else ""
-            selected.append(f"- `{identifier}` ({scopes[0]}){note}: {texts[0].strip()}\n".encode("utf-8"))
+            line = f"- `{identifier}` ({scopes[0]}){note}: {texts[0].strip()}\n"
+            skills = LOADED_WITH.findall(body)
+            if skills:
+                require_carried(notes, identifier, skills, line)
+                continue
+            selected.append(line.encode("utf-8"))
 
     preamble_end = entries[0].start() if entries else len(directions)
     preamble = SOURCE_ONLY.sub("", directions[:preamble_end])

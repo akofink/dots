@@ -65,6 +65,57 @@ class GuidanceRenderingTest(unittest.TestCase):
                         self.assertNotIn(identifier, rendered)
                 self.assertNotIn("- scope:", rendered)
 
+    def add_carried_entry(self, skill_line, entry=None):
+        skill = self.notes / "agents" / "skills" / "some-rules" / "SKILL.md"
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text(f"---\nname: some-rules\n---\n\n{skill_line}", encoding="utf-8")
+        with self.directions.open("a", encoding="utf-8") as directions:
+            directions.write(entry or (
+                "\n## d-mov123\n\n- scope: everywhere\n- loaded-with: some-rules\n- date: 2026-01-02\n"
+                "- text: Read the result back.\n"
+            ))
+
+    def test_an_entry_a_skill_carries_is_left_out_of_every_class(self):
+        self.add_carried_entry("- `d-mov123` (everywhere): Read the result back.\n")
+        for machine_class in ("personal", "work", "agent"):
+            with self.subTest(machine_class=machine_class):
+                result = self.run_renderer(machine_class)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rendered = self.output(machine_class).read_text(encoding="utf-8")
+                self.assertNotIn("d-mov123", rendered)
+                self.assertNotIn("Read the result back.", rendered)
+                self.assertNotIn("loaded-with", rendered)
+                self.assertIn("`d-all123` (everywhere): Verify changes before delivery.", rendered)
+
+    def test_the_field_after_the_text_is_not_part_of_it(self):
+        self.add_carried_entry(
+            "- `d-mov123` (everywhere): Read the result back.\n",
+            "\n## d-mov123\n\n- scope: everywhere\n- text: Read the result back.\n- loaded-with: some-rules\n",
+        )
+        result = self.run_renderer("personal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("d-mov123", self.output("personal").read_text(encoding="utf-8"))
+
+    def test_an_entry_its_skill_does_not_carry_preserves_previous_output(self):
+        self.assertEqual(self.run_renderer("personal").returncode, 0)
+        previous = self.output("personal").read_bytes()
+        source = self.directions.read_text(encoding="utf-8")
+        entry = "\n## d-mov123\n\n- scope: everywhere\n- loaded-with: {}\n- text: Read the result back.\n"
+        for name, line in (
+            ("some-rules", "- `d-mov123` (everywhere): Read it back.\n"),
+            ("some-rules", "- `d-mov123` (everywhere): Read the result back. Or not.\n"),
+            ("absent-rules", "- `d-mov123` (everywhere): Read the result back.\n"),
+            ("", "- `d-mov123` (everywhere): Read the result back.\n"),
+            ("some-rules, other", "- `d-mov123` (everywhere): Read the result back.\n"),
+        ):
+            with self.subTest(name=name, line=line):
+                self.directions.write_text(source, encoding="utf-8")
+                self.add_carried_entry(line, entry.format(name))
+                result = self.run_renderer("personal")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("d-mov123", result.stderr)
+                self.assertEqual(self.output("personal").read_bytes(), previous)
+
     def test_long_direction_is_not_truncated(self):
         text = "Keep all requested context with the work. " * 2000
         entry = f"\n## d-lng123\n\n- scope: everywhere\n- text: {text}\n"
