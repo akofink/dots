@@ -54,6 +54,62 @@ check_decision allow aka task list
 check_decision allow notes-task publish example-task
 check_decision allow syncdots --help
 
+# Plain force push and rebase exec are forbidden; dots.rules allows the rest of git.
+refused() { check_decision forbidden "$@"; }
+refused git push --force
+refused git push --force origin main
+refused git push -f
+refused git push -uf origin topic
+refused git push -qf origin HEAD:main
+refused git push origin --force
+refused git push origin -f main
+refused git push upstream --force
+refused git push -u origin --force
+refused git push -u origin -f topic
+refused git push origin main --force
+refused git push origin master -f
+refused git push origin HEAD -f
+refused git push -u origin main --force
+refused git push --follow-tags --force
+refused git push origin +main
+refused git push origin +HEAD:main
+refused git push -u origin +main
+refused git rebase -x 'make test' main
+refused git rebase --exec 'make test' main
+refused git rebase -ix 'make test' main
+refused git rebase -i -x 'make test' main
+refused git rebase -i --exec 'make test' HEAD~3
+refused git rebase main --exec 'make test'
+refused git rebase origin/main -x 'make test'
+refused git rebase -i main -x 'make test'
+
+passing() { check_decision allow "$@"; }
+passing git push
+passing git push origin main
+passing git push -u origin fix-f
+passing git push origin my-f
+passing git push --force-with-lease
+passing git push --force-with-lease origin topic
+passing git push origin topic --force-with-lease
+passing git push --force-with-lease=topic:abc123 origin topic
+passing git push --force-with-lease --force-if-includes origin topic
+passing git push --force-if-includes origin topic
+passing git push --follow-tags origin main
+passing git push origin --delete topic
+passing git rebase main
+passing git rebase -i main
+passing git rebase --onto main topic-x topic
+passing git rebase --continue
+
+# Forms the prefix rules cannot reach, listed so a change to them is noticed.
+passing git -C /r push --force
+passing git -C /r rebase -x true main
+passing git push origin topic --force
+passing git push origin +topic
+passing git push fork --force
+passing git rebase topic -x true
+passing git rebase --exec=true main
+
 # Allowed commands skip the sandbox and review, so none of these may match an
 # allow rule, including on a host whose default.rules already granted them.
 printf 'prefix_rule(pattern=["%s"], decision="allow")\n' command npm tmux ps > "$tmpdir/default.rules"

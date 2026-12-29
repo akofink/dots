@@ -330,6 +330,7 @@ test "$(jq -r .autoMemoryEnabled "$home/.claude/settings.json")" = false
 test "$(jq -r .permissions.defaultMode "$home/.claude/settings.json")" = auto
 # Personal hosts get exactly the personal fragment's allow rules.
 test "$(jq -c .permissions.allow "$home/.claude/settings.json")" = "$(jq -c .permissions.allow "$repo_root/templates/dot_claude/personal-settings.json")"
+test "$(jq -c .permissions.deny "$home/.claude/settings.json")" = "$(jq -c .permissions.deny "$repo_root/templates/dot_claude/personal-settings.json")"
 
 # And the repeated-call notice hooks, which exit silently in a session without a parent route.
 for event in PostToolUse PostToolUseFailure; do

@@ -32,7 +32,9 @@ class ClaudeWorkSettingsTest(unittest.TestCase):
             data = json.loads(first)
             fragment = json.loads(FRAGMENT.read_text())["sandbox"]
             self.assertEqual(data["theme"], "light")
-            self.assertEqual(data["permissions"], {"defaultMode": "auto", "allow": ["Bash(other *)"]})
+            deny = json.loads(FRAGMENT.read_text())["permissions"]["deny"]
+            self.assertEqual(data["permissions"],
+                             {"defaultMode": "auto", "allow": ["Bash(other *)"], "deny": deny})
             self.assertEqual(data["sandbox"]["excludedCommands"], ["other *", *fragment["excludedCommands"]])
             self.assertEqual(data["sandbox"]["filesystem"]["allowWrite"],
                              ["~/other", *fragment["filesystem"]["allowWrite"]])

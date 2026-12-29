@@ -8,3 +8,16 @@ prefix_rule(pattern=["tmux-agent-state"], decision="allow")
 prefix_rule(pattern=["wake-orchestrator"], decision="allow")
 prefix_rule(pattern=["ps"], decision="allow")
 prefix_rule(pattern=["cabal", "install", "--lib"], decision="allow")
+
+# No plain force push and no rebase exec; --force-with-lease stays allowed. Codex matches exact leading
+# words only, so only these positions are refused: a remote or branch not named here, or `git -C`, passes.
+prefix_rule(pattern=["git", "push", ["--force", "-f", "-uf", "-fu", "-qf", "-fq"]], decision="forbidden", justification="A plain force push is the operator's to run; use --force-with-lease.")
+prefix_rule(pattern=["git", "push", ["origin", "upstream", "-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--no-verify", "--atomic", "--tags", "--follow-tags"], ["--force", "-f", "-uf", "-fu", "-qf", "-fq"]], decision="forbidden", justification="A plain force push is the operator's to run; use --force-with-lease.")
+prefix_rule(pattern=["git", "push", ["-u", "--set-upstream", "-q", "--quiet", "--no-verify"], ["origin", "upstream"], ["--force", "-f"]], decision="forbidden", justification="A plain force push is the operator's to run; use --force-with-lease.")
+prefix_rule(pattern=["git", "push", ["origin", "upstream"], ["main", "master", "HEAD"], ["--force", "-f"]], decision="forbidden", justification="A plain force push is the operator's to run; use --force-with-lease.")
+prefix_rule(pattern=["git", "push", ["-u", "--set-upstream", "-q", "--quiet", "--no-verify"], ["origin", "upstream"], ["main", "master", "HEAD"], ["--force", "-f"]], decision="forbidden", justification="A plain force push is the operator's to run; use --force-with-lease.")
+prefix_rule(pattern=["git", "push", ["origin", "upstream"], ["+HEAD", "+main", "+master", "+HEAD:main", "+HEAD:master", "+main:main", "+master:master"]], decision="forbidden", justification="A +refspec forces the push; use --force-with-lease.")
+prefix_rule(pattern=["git", "push", ["-u", "--set-upstream", "-q", "--quiet", "--no-verify"], ["origin", "upstream"], ["+HEAD", "+main", "+master", "+HEAD:main", "+HEAD:master", "+main:main", "+master:master"]], decision="forbidden", justification="A +refspec forces the push; use --force-with-lease.")
+prefix_rule(pattern=["git", "rebase", ["-x", "--exec", "-ix"]], decision="forbidden", justification="git rebase exec runs arbitrary commands; run them separately.")
+prefix_rule(pattern=["git", "rebase", ["-i", "--interactive", "--autosquash", "--autostash", "--rebase-merges", "main", "master", "origin/main", "origin/master", "HEAD~1", "HEAD~2", "HEAD~3"], ["-x", "--exec", "-ix"]], decision="forbidden", justification="git rebase exec runs arbitrary commands; run them separately.")
+prefix_rule(pattern=["git", "rebase", ["-i", "--interactive", "--autosquash", "--autostash"], ["main", "master", "origin/main", "origin/master", "HEAD~1", "HEAD~2", "HEAD~3"], ["-x", "--exec"]], decision="forbidden", justification="git rebase exec runs arbitrary commands; run them separately.")

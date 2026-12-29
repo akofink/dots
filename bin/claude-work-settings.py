@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Merge or remove the managed work-machine Claude Code settings fragment.
 
-Managed policy on work machines ignores user permission rules, so the fragment
-only widens sandbox settings that user scope may still extend. Arrays are
+Managed policy on work machines can ignore user permission rules, so work access
+is widened through sandbox settings; its deny rules may be ignored there. Arrays are
 unioned in place; scalars are set. Removal drops only entries and scalars that
 still match the fragment, preserving anything the user added.
 """
