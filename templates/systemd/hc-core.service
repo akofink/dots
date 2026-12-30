@@ -1,0 +1,13 @@
+[Unit]
+Description=Start the hc core at boot, without a sign-in
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Not `server start`, which would keep systemd's bare environment: any command that finds the core
+# stopped starts it with the login shell's PATH and exports.
+ExecStart=%h/.local/bin/herdr-core ls
+StandardOutput=null
+
+[Install]
+WantedBy=default.target

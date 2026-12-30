@@ -9,6 +9,7 @@ module script individually.
 - vim
 - tmux
 - zsh
+- hc
 - llm
 - rbenv
 - go
@@ -387,6 +388,18 @@ processor energy comes from the Windows RAPL counter, read every 15 minutes; on 
 `/sys/class/powercap`, whose energy files many kernels let only root read, leaving those fields
 empty. Samples are taken only while the system (or WSL) is running. To turn it off, remove the
 variable and run `systemctl --user disable --now power-log.timer`.
+
+#### hc module
+
+`setup/hc.sh` installs `hc` (herdr-core) with its official installer where no `hc` is present. On a
+Linux host that is not WSL it also installs and enables the user unit `hc-core.service` and turns
+lingering on, so the core starts at boot and kept terminals come back without a sign-in.
+`export DOTS_HC_BOOT=0` in `~/.config/dots/machine.env` leaves a host out; to turn it off later,
+also run `systemctl --user disable hc-core.service` and, if nothing else needs it,
+`sudo loginctl disable-linger "$USER"`. Work machines are skipped.
+
+A host without the commit signing key (a headless server) needs `export GIT_COMMIT_GPGSIGN=false`
+in the same file before setup, or every commit there fails.
 
 #### LLM config module
 

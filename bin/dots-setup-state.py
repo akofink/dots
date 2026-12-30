@@ -8,7 +8,7 @@ import platform
 from pathlib import Path
 import sys
 
-MODULES = ("http", "aws", "vim", "tmux", "zsh", "llm", "rbenv", "go", "tmuxinator", "glow", "power-log", "ghostty", "herdr", "akagent")
+MODULES = ("http", "aws", "vim", "tmux", "zsh", "hc", "llm", "rbenv", "go", "tmuxinator", "glow", "power-log", "ghostty", "herdr", "akagent")
 DEPENDENCIES = {
     "zsh": ("bin/dots-warmup-report.sh",),
     "tmuxinator": ("setup/rbenv.sh",),

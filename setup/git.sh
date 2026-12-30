@@ -29,6 +29,15 @@ _default_github_credential_config="[credential \"https://github.com\"]"$'\n'"  u
 export GIT_EMAIL="${GIT_EMAIL:-"${_default_git_email}"}"
 
 export GIT_SIGNINGKEY="${GIT_SIGNINGKEY:-"2C911B0A!"}"
+# A host without the signing key sets GIT_COMMIT_GPGSIGN=false in machine.env, or its commits fail.
+# setup/env.sh reads that file only while MACHINE_CLASS is unset, so read it here too.
+_dots_machine_env="${DOTS_MACHINE_ENV_FILE:-$HOME/.config/dots/machine.env}"
+if [[ -z "${GIT_COMMIT_GPGSIGN+x}" && -r "$_dots_machine_env" ]]; then
+  # shellcheck source=/dev/null
+  GIT_COMMIT_GPGSIGN=$(source "$_dots_machine_env" >/dev/null && printf '%s' "${GIT_COMMIT_GPGSIGN:-}")
+fi
+unset _dots_machine_env
+export GIT_COMMIT_GPGSIGN="${GIT_COMMIT_GPGSIGN:-true}"
 export GIT_GPG_PROGRAM="${GIT_GPG_PROGRAM:-"$DOTS_REPO/bin/git-gpg.sh"}"
 export GITHUB_USER="${GITHUB_USER:-"${_default_github_user}"}"
 export GITHUB_CREDENTIAL_CONFIG="${GITHUB_CREDENTIAL_CONFIG:-"${_default_github_credential_config}"}"

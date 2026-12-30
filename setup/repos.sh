@@ -11,6 +11,9 @@ if [[ -z "${GIT_SETUP_COMPLETE:-}" ]]; then
   source "$script_dir/git.sh"
 fi
 
+# A shell that ran an older git.sh skips it above; an empty value would turn signing off.
+export GIT_COMMIT_GPGSIGN="${GIT_COMMIT_GPGSIGN:-true}"
+
 primary_repo="${DOTS_PRIMARY_REPO:-$DEV_REPOS/dots}"
 # A new machine has no clone yet; make it before requiring it. Only the primary path is cloned.
 if [[ "$DOTS_REPO" == "$primary_repo" && ! -d "$DOTS_REPO" ]]; then

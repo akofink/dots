@@ -36,6 +36,6 @@ $GITHUB_CREDENTIAL_CONFIG
 [init]
   defaultBranch = main
 [commit]
-  gpgsign = true
+  gpgsign = $GIT_COMMIT_GPGSIGN
 [gpg]
   program = $GIT_GPG_PROGRAM

@@ -23,6 +23,7 @@ render() {
   mkdir -p "$home"
   # shellcheck disable=SC2016 # expanded by the child shell
   env -u GITHUB_CREDENTIAL_CONFIG -u GITHUB_USER -u GIT_EMAIL -u WSL_DISTRO_NAME \
+    -u GIT_COMMIT_GPGSIGN -u DOTS_MACHINE_ENV_FILE \
     HOME="$home" MACHINE_CLASS="$1" DOTS_REPO="$tmp/dots" DOTS_SETUP_ENV_ONLY=1 \
     GIT_CREDENTIAL_HELPER="$tmp/bin/general" bash -c '
       source "$DOTS_REPO/setup/util.sh" >/dev/null
@@ -52,5 +53,15 @@ for class in personal agent work; do
   [[ "$(asked github.com)" == gh ]] || assertion_failed "$class: Git did not ask gh alone for github.com"
   [[ "$(asked example.invalid)" == general ]] || assertion_failed "$class: another host lost the general helper"
 done
+
+# Commits are signed unless the host opts out, here through machine.env.
+render personal
+[[ "$(HOME="$home" git config --global --get commit.gpgsign)" == true ]] ||
+  assertion_failed "expected signed commits by default"
+mkdir -p "$tmp/agent/.config/dots"
+echo 'export GIT_COMMIT_GPGSIGN=false' > "$tmp/agent/.config/dots/machine.env"
+render agent
+[[ "$(HOME="$home" git config --global --get commit.gpgsign)" == false ]] ||
+  assertion_failed "machine.env did not turn commit signing off"
 
 printf 'the rendered Git config asks gh alone for github.com on every machine class\n'
