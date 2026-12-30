@@ -68,6 +68,7 @@ use_node old
 warmup || assertion_failed "warmup failed on a machine without the bundled CLIs: $(<"$tmp/out")"
 [[ $(version_of ccusage) == "$pin" ]] || assertion_failed 'the unattended flow did not install the missing ccusage at its pin'
 [[ $(version_of acpx) == 1.0.0 && $(version_of pi-acp) == 1.0.0 ]] || assertion_failed 'the unattended flow did not install acpx and pi-acp'
+[[ $(version_of chrome-devtools-axi) == 1.0.0 ]] || assertion_failed 'the unattended flow did not install chrome-devtools-axi'
 
 warmup || assertion_failed 'warmup failed with every bundled CLI present'
 assert_no_match grep -Eq '^(install|update)' "$CALL_LOG"

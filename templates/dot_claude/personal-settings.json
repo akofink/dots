@@ -153,10 +153,17 @@
       }
     ]
   },
+  "autoMode": {
+    "soft_deny": [
+      "$defaults",
+      "Bash(akagent self-update:*)",
+      "Bash(syncdots --force:*)"
+    ]
+  },
+  "disableClaudeAiConnectors": true,
+  "syncClaudeAiSkills": false,
   "feedbackDrafts": "off",
   "effortLevel": "high",
-  "theme": "auto",
-  "editorMode": "vim",
   "agentPushNotifEnabled": true,
   "skipDangerousModePermissionPrompt": true,
   "enableWorkflows": true,

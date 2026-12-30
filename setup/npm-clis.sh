@@ -64,11 +64,18 @@ install_acpx() {
   return "$status"
 }
 
+# The browser-automation skill calls this one by name. Its session-start hook is opt-in
+# (`setup hooks`) and dots does not run it.
+install_chrome_devtools_axi() {
+  install_npm_cli "chrome-devtools-axi" chrome-devtools-axi chrome-devtools-axi
+}
+
 install_bundled_npm_clis() {
   local status=0
 
   install_acpx || status=1
   install_ccusage || status=1
+  install_chrome_devtools_axi || status=1
 
   return "$status"
 }

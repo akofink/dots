@@ -275,6 +275,7 @@ if [[ "${LLM_LINK_ONLY:-0}" != 1 && "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
   echo "→ Installing ACPX and Pi ACP adapter..."
   install_acpx || true
   install_ccusage || true
+  install_chrome_devtools_axi || true
   echo "→ Installing Pi web search..."
   install_pi_extension "Pi web search" "npm:pi-web-search@1.6.0" || true
   echo "→ Installing Pi event monitor..."
@@ -311,7 +312,10 @@ if [[ "${LLM_LINK_ONLY:-0}" == 1 ]]; then
   if ! command -v envsubst >/dev/null 2>&1; then
     fatal "envsubst is required for agent links; install gettext before rerunning setup or sync."
   fi
-  for board_command in agent-board card-open take-turn; do
+  board_commands=(agent-board card-open take-turn)
+  # Work machines leave quota-axi out: company policy, last checked 2026-12-30.
+  [[ "${MACHINE_CLASS:-personal}" != personal ]] || board_commands+=(quota-axi)
+  for board_command in "${board_commands[@]}"; do
     board_destination="$HOME/.local/bin/$board_command"
     if [[ -e "$board_destination" || -L "$board_destination" ]]; then
       if [[ ! -L "$board_destination" || "$(readlink "$board_destination")" != "$DOTS_REPO/bin/$board_command" ]]; then
@@ -829,6 +833,14 @@ sync_claude_personal_settings() {
   python3 "$DOTS_REPO/bin/claude-work-settings.py" apply "$fragment" "$settings"
 }
 
+# Plain interface preferences, on every machine class. Work machines take nothing else from the
+# personal fragment: hooks, permissions, connectors, plugins, model and effort are left to company
+# policy (checked against the Claude Code settings docs 2026-12-30).
+sync_claude_interface_settings() {
+  python3 "$DOTS_REPO/bin/claude-work-settings.py" apply \
+    "$DOTS_REPO/templates/dot_claude/interface-settings.json" "$HOME/.claude/settings.json"
+}
+
 # Personal-machine Codex hooks: the guidance-change notice. Appended, because Codex keys hook trust by
 # position. Codex skips a new hook until the operator trusts it in /hooks; nothing here records trust.
 sync_codex_personal_hooks() {
@@ -1137,6 +1149,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       link_pi_extensions
       link_development_guidance
       set_claude_base_settings
+      sync_claude_interface_settings
       sync_claude_work_settings
       sync_claude_personal_settings
       sync_codex_personal_hooks
@@ -1224,6 +1237,7 @@ fi
 remove_symlink_if_points_to "$HOME/.claude/AGENTS.md" "$notes_repo"
 
 set_claude_base_settings
+sync_claude_interface_settings
 sync_claude_work_settings
 sync_claude_personal_settings
 sync_codex_personal_hooks

@@ -157,7 +157,7 @@ It prints a short result with per-phase timings on stdout and progress on stderr
 With tracked edits, it rebases committed history in an isolated temporary worktree, signs and verifies outgoing commits, and preserves unrelated staged, unstaged, and untracked files.
 The shared index and branch are locked during the final checks, push, and checkout advance; concurrent commits, overlapping edits, conflicts, and signing/push failures defer synchronization rather than stash or discard work.
 This dirty-checkout path requires Python 3. A deferred sync returns nonzero but still tries the other repository and reapplies skill links.
-After synchronization, it reapplies the configured notes-backed agent skill links and links `agent-board`, `card-open` and `take-turn` into `~/.local/bin` without rerunning CLI installers. The link pass finds an installed `envsubst` on PATH or in standard Homebrew and system locations.
+After synchronization, it reapplies the configured notes-backed agent skill links and links `agent-board`, `card-open`, `take-turn` and, on personal machines, `quota-axi` into `~/.local/bin` without rerunning CLI installers. The link pass finds an installed `envsubst` on PATH or in standard Homebrew and system locations.
 It is also launched asynchronously at most once every six hours when a managed zsh shell starts, so it never delays shell startup.
 Missing repositories remain harmless no-ops, but Git, lock, and link failures are reported. The link pass fails if `envsubst` is unavailable or a board command name collides with an unrelated file or link; it preserves the existing destination.
 With `--quiet` or no terminal on stdin, `syncdots` disables credential prompts and stops each network Git command, and a pull's rebase or merge, after 120 seconds (`DOTS_SYNC_GIT_TIMEOUT=<seconds>`), so a hung credential helper cannot hold the lock indefinitely.
@@ -268,7 +268,7 @@ through the bundled `aws_completer` executable when it is available.
 - Claude Code from `https://claude.ai/install.sh`
 - Codex from `https://chatgpt.com/codex/install.sh` with `CODEX_NON_INTERACTIVE=1`
 - Pi Coding Agent from the managed installer at `https://pi.dev/install.sh`, which pins its dependencies and updates Pi with `pi update`
-- ACPX, the Pi ACP adapter and ccusage from npm (`acpx`, `pi-acp` and the pinned `ccusage`), listed in `setup/npm-clis.sh`. Every post-sync warmup on every machine class installs the ones that are missing (also under a new nvm Node version) and puts a pinned one back on its pin; a failed install is retried by the next warmup
+- ACPX, the Pi ACP adapter, ccusage and Chrome DevTools AXI from npm (`acpx`, `pi-acp`, the pinned `ccusage` and `chrome-devtools-axi`), listed in `setup/npm-clis.sh`. Every post-sync warmup on every machine class installs the ones that are missing (also under a new nvm Node version) and puts a pinned one back on its pin; a failed install is retried by the next warmup
 - The `gh-axi` and `lavish` skills through `npx skills add kunchenguid/<repo> --skill <name> -g` (the Lavish skill is a stub that runs the CLI on demand with `npx -y lavish-axi`, so no global npm install is needed)
 - Pi web search from npm (`npm:pi-web-search@1.6.0`), using native search support for the selected provider when available
 
