@@ -128,6 +128,10 @@ managed installation uses `pi update --all` to update Pi and its packages; this 
 `MACHINE_CLASS=work` machines `akupdate` also runs the Atlas CLI and plugin update commands. Each
 updater is reported separately, and the command returns nonzero if any step fails.
 
+On Linux, `akupdate` and the weekly post-sync warmup also run `apt-get -y upgrade` when sudo needs
+no password. A server whose services must not be upgraded that way sets
+`export DOTS_APT_UPGRADE=0` in `~/.config/dots/machine.env`.
+
 #### Pi Solarized Auto
 
 New Pi profiles use `"theme": "solarized-light/solarized-dark"` (Pi 1.10).

@@ -36,6 +36,9 @@ STUB
 chmod +x "$tmp/bin/cargo"
 
 export CALL_LOG="$tmp/calls"
+# Not the host's own opt-out.
+unset DOTS_APT_UPGRADE
+export DOTS_MACHINE_ENV_FILE="$tmp/none"
 export PATH="$tmp/bin:$PATH"
 
 MACHINE_CLASS=personal bash "$repo_root/bin/akupdate.sh" > "$tmp/personal.out"
@@ -73,5 +76,17 @@ grep -q '^npm update -g --no-fund --no-audit$' "$CALL_LOG"
 grep -q '^uv tool upgrade --all$' "$CALL_LOG"
 grep -q '^rustup update$' "$CALL_LOG"
 grep -q '^cargo install --locked mdbook ripgrep$' "$CALL_LOG"
+
+# A host can turn the APT upgrade off, in the environment or in machine.env; the rest still runs.
+: > "$CALL_LOG"
+# The false conditional on the last line must not undo the opt-out.
+printf 'export DOTS_APT_UPGRADE=0\n[ -d /nonexistent ] && export FOO=1\n' > "$tmp/machine.env"
+MACHINE_CLASS=personal DOTS_MACHINE_ENV_FILE="$tmp/machine.env" \
+  bash "$repo_root/bin/akupdate.sh" --warmup-weekly > "$tmp/no-apt.out"
+assert_no_match grep -q 'apt-get' "$CALL_LOG"
+grep -q '^npm update -g --no-fund --no-audit$' "$CALL_LOG"
+: > "$CALL_LOG"
+MACHINE_CLASS=personal DOTS_APT_UPGRADE=0 bash "$repo_root/bin/akupdate.sh" > "$tmp/no-apt-env.out"
+assert_no_match grep -q 'apt-get' "$CALL_LOG"
 
 echo 'akupdate tests passed'

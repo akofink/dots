@@ -32,9 +32,26 @@ update_brew() {
   brew update && brew upgrade
 }
 
+# On by default. A server whose services must not be upgraded unattended sets DOTS_APT_UPGRADE=0,
+# in the environment or machine.env; the warmup can start from a shell that never read that file.
+apt_upgrade_wanted() {
+  local value="${DOTS_APT_UPGRADE:-}"
+  local machine_env="${DOTS_MACHINE_ENV_FILE:-$HOME/.config/dots/machine.env}"
+  if [[ -z "$value" && -r "$machine_env" ]]; then
+    # shellcheck source=/dev/null
+    # Read whatever the file returns or leaves unset, or the opt-out would fail open.
+    value=$(set +eu; source "$machine_env" >/dev/null; printf '%s' "${DOTS_APT_UPGRADE:-}")
+  fi
+  [[ "$value" != 0 ]]
+}
+
 update_apt() {
   [[ "${MACHINE_CLASS:-personal}" != work ]] || return 0
   command -v apt-get >/dev/null 2>&1 || return 0
+  if ! apt_upgrade_wanted; then
+    echo "APT upgrade turned off on this host (DOTS_APT_UPGRADE=0)"
+    return 0
+  fi
   sudo -n apt-get update && sudo -n apt-get -y upgrade
 }
 
