@@ -902,6 +902,25 @@ agent_inbox_attended_enabled() {
   jq -e '.schema == 1 and (.attended_default == null or .attended_default == true)' "$switch" > /dev/null 2>&1
 }
 
+# Resume hook (bin/claude-resume.py): tells hc how to start a Claude session again after its terminal is lost.
+# A workaround until Claude Code reports that itself (herdrdev/herdr-core#510, anthropics/claude-code#112408).
+# On by default wherever hc is; DOTS_CLAUDE_RESUME=0, in the environment or machine.env, removes it. A managed
+# policy that allows no user hooks leaves it out too, and the script says so once. Work hosts are untested: custom
+# inbox hooks are known not to load there (checked 2026-12-30).
+sync_claude_resume_hook() {
+  local machine_env="${DOTS_MACHINE_ENV_FILE:-$HOME/.config/dots/machine.env}" enabled action=remove
+  if [[ -z "${DOTS_CLAUDE_RESUME+x}" && -r "$machine_env" ]]; then
+    # shellcheck source=/dev/null
+    enabled=$(source "$machine_env" > /dev/null || :; printf '%s' "${DOTS_CLAUDE_RESUME:-1}") || enabled=1
+  else
+    enabled=${DOTS_CLAUDE_RESUME:-1}
+  fi
+  [[ "$enabled" != 0 ]] && { command -v hc > /dev/null || [[ -x "$HOME/.local/bin/hc" ]]; } && action=install
+  command -v python3 > /dev/null || return 0
+  [[ -d "$HOME/.claude" ]] || return 0
+  python3 "$DOTS_REPO/bin/claude-resume.py" "$action" || warn "Claude resume hook not ${action}ed"
+}
+
 # Claude user settings: exactly the adapter's four hook handlers and six scoped tool allows.
 # The user-scope MCP server goes through Claude's own CLI, which owns ~/.claude.json.
 sync_claude_agent_inbox() {
@@ -1154,6 +1173,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       sync_claude_personal_settings
       sync_codex_personal_hooks
       sync_claude_agent_inbox
+      sync_claude_resume_hook
       sync_codex_agent_inbox
 
       if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
@@ -1242,6 +1262,7 @@ sync_claude_work_settings
 sync_claude_personal_settings
 sync_codex_personal_hooks
 sync_claude_agent_inbox
+sync_claude_resume_hook
 sync_claude_pi_mcp_servers
 
 if [[ $has_notes_agents -eq 1 ]]; then

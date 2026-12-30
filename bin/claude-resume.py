@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""Claude Code hook: tell herdr-core how to start this session again after its terminal is lost.
+
+A terminal kept by `hc keep` reruns the command its program reported over OSC 7577, and Claude Code reports
+none (herdrdev/herdr-core issue 510, anthropics/claude-code issue 112408). This reports one for the main
+interactive session of an hc terminal: `claude <launch flags> --resume <session>`, or, for a child of
+`dispatch-agent`, `dispatch-agent --resume-self`, which reruns its saved launch. Nothing is sent to the model.
+
+A workaround to delete once Claude Code reports by itself. To tell: start `DOTS_CLAUDE_RESUME=0 claude` in a
+terminal under hc, then run `! python3 ~/.claude/hooks/claude-resume.py status` in it. A recorded command
+there is Claude Code's own.
+
+    hook            run by Claude Code; returns at once and never fails the session
+    report <pid>    the detached reporter the hook starts
+    status [pid]    what the core has recorded for a Claude process
+    install|remove  the entries in ~/.claude/settings.json
+"""
+import base64
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
+# Seconds after an event. Repeats cover a report lost when many sessions start at once, and a transcript or a
+# saved launch that did not exist yet.
+DELAYS = (0, 3, 15, 45, 90)
+# A missing script or interpreter must not fail the hook: exit status 2 would block a prompt or a stop.
+COMMAND = ('f="$HOME/.claude/hooks/claude-resume.py"; [ -n "${OSC7577_TOKEN:-}" ] && [ -f "$f" ] || exit 0; '
+           'python3 "$f" hook >/dev/null 2>&1 || echo "claude-resume: the hook did not run" '
+           '2>/dev/null >>"$HOME/.local/state/claude-resume/log"; exit 0')
+SESSION = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+# The launch flags a resume carries. Anything not named here is dropped, so a prompt never is carried.
+SWITCHES = {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--ide", "--chrome",
+            "--no-chrome", "--strict-mcp-config", "--verbose", "--bare", "--brief", "--safe-mode", "--restricted",
+            "--ax-screen-reader", "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections"}
+VALUES = {"--model", "--effort", "--permission-mode", "--agent", "--agents", "--name", "-n", "--settings",
+          "--setting-sources", "--append-system-prompt", "--append-system-prompt-file", "--system-prompt",
+          "--system-prompt-file", "--system-prompt-snapshot", "--fallback-model", "--autocompact", "--plugin-dir"}
+LISTS = {"--add-dir", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--tools",
+         "--mcp-config", "--betas"}
+MAYBE_VALUE = {"--remote-control", "--debug", "-d"}
+# Their value, if any, belongs to them and goes with them.
+DROPPED = {"--resume", "-r", "--from-pr", "--teleport", "--worktree", "-w", "--cloud", "--session-id"}
+# Inline JSON can hold a token, and the reported command is saved in the core's state.
+JSON_FLAGS = {"--settings", "--mcp-config", "--agents"}
+# A session never comes back with fewer restrictions than it had: when a flag that may restrict it is not
+# carried, neither is one that lifts restrictions.
+RESTRICTING = {"--settings", "--setting-sources", "--disallowedTools", "--disallowed-tools", "--tools",
+               "--permission-mode"}
+BYPASS = {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--allowedTools",
+          "--allowed-tools"}
+# Variables that decide who the session is; none holds a secret.
+CARRIED = ("CLAUDE_CONFIG_DIR", "AKAGENT_TASK_ID", "AKAGENT_EXECUTION_ID", "AGENT_INBOX_MODE",
+           "AGENT_INBOX_PARENT_ADDRESS", "AGENT_INBOX_PARENT_TASK_ID", "AGENT_INBOX_PARENT_EXECUTION_ID")
+LIMIT = 8192  # herdr-core's limit on one report, in bytes
+ARGUMENTS = 64  # and on the arguments in it
+LOG_LIMIT = 256 * 1024
+
+
+def state_dir(env):
+    return Path(env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state")
+
+
+def own_dir(env):
+    path = state_dir(env) / "claude-resume"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def log(env, message):
+    try:
+        path = own_dir(env) / "log"
+        if path.exists() and path.stat().st_size > LOG_LIMIT:
+            os.replace(path, path.with_name("log.1"))
+        with open(path, "a") as out:
+            out.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {env.get('HC_TERMINAL_ID', '-')} {message}\n")
+    except OSError:
+        pass
+
+
+def config_dir(env):
+    return Path(env.get("CLAUDE_CONFIG_DIR") or Path(env.get("HOME") or Path.home()) / ".claude")
+
+
+def registry(env, pid):
+    """Claude Code's live-session entry of a process, or None."""
+    try:
+        entry = json.loads((config_dir(env) / "sessions" / f"{pid}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def process_argv(pid):
+    """The exact argument list of a process; `ps` would lose the boundaries."""
+    if sys.platform != "darwin":
+        words = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[:-1]
+    else:
+        libc = ctypes.CDLL(None, use_errno=True)
+        buffer = ctypes.create_string_buffer(1 << 20)
+        size = ctypes.c_size_t(len(buffer))
+        name = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+        if libc.sysctl(name, 3, buffer, ctypes.byref(size), None, 0):
+            raise OSError(ctypes.get_errno(), "sysctl KERN_PROCARGS2 failed")
+        raw = buffer.raw[:size.value]
+        count, rest = int.from_bytes(raw[:4], sys.byteorder), raw[4:]
+        words = rest[rest.index(b"\0"):].lstrip(b"\0").split(b"\0")[:count]
+    return [word.decode("utf-8", "replace") for word in words]
+
+
+def carried_flags(argv, note=lambda message: None, limit=ARGUMENTS):
+    """The flags of a launch command that a resume repeats, as [flag, value...] groups of at most `limit` words."""
+    groups, lost, index = [], set(), 1
+    while index < len(argv):
+        word = argv[index]
+        index += 1
+        if word == "--":
+            break
+        if not word.startswith("-"):
+            continue
+        flag, equals, inline = word.partition("=") if word.startswith("--") else (word, "", "")
+
+        def following(many):
+            nonlocal index
+            found = []
+            while index < len(argv) and not argv[index].startswith("-") and (many or not found):
+                found.append(argv[index])
+                index += 1
+            return found
+
+        if flag in SWITCHES and not equals:
+            groups.append([flag])
+            continue
+        if flag in VALUES:
+            values = [inline] if equals else argv[index:index + 1]
+            index += 0 if equals else 1
+        elif flag in LISTS:
+            values = [inline] if equals else following(many=True)
+        elif flag in MAYBE_VALUE:
+            values = [inline] if equals else following(many=False)
+            groups.append([flag, *values])
+            continue
+        else:
+            if flag in DROPPED and not equals:
+                following(many=False)
+            continue
+        if flag in JSON_FLAGS and any(value.lstrip().startswith("{") for value in values):
+            note(f"not carried: {flag} with inline JSON")
+            lost.add(flag)
+            values = [value for value in values if not value.lstrip().startswith("{")]
+        if any(not value.isprintable() for value in values):
+            note(f"not carried: {flag} with a value the report cannot hold")
+            lost.add(flag)
+            continue
+        if values:
+            groups.append([flag, *values])
+    while groups and sum(map(len, groups)) > limit:
+        flag = groups.pop()[0]
+        note(f"not carried: {flag}, too many arguments")
+        lost.add(flag)
+    if lost & RESTRICTING:
+        groups = [group for group in groups
+                  if group[0] not in BYPASS and group != ["--permission-mode", "bypassPermissions"]]
+    if "--mcp-config" in lost and not any(group[0] == "--mcp-config" for group in groups):
+        groups = [group for group in groups if group[0] != "--strict-mcp-config"]
+    return groups
+
+
+def has_messages(transcript):
+    """Whether `claude --resume` finds a conversation there; /clear leaves only command records."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                if '"type"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                    kind = record.get("type")
+                    content = (record.get("message") or {}).get("content")
+                except (ValueError, AttributeError):
+                    continue
+                if kind == "assistant":
+                    return True
+                if kind == "user" and not record.get("isMeta") and not (
+                        isinstance(content, str) and content.startswith(("<command-", "<local-command"))):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def project_name(folder):
+    return re.sub(r"[^A-Za-z0-9]", "-", str(folder))
+
+
+def launch_folder(job, entry):
+    """`claude --resume` looks only under the folder the session started in, which names its transcript folder."""
+    wanted = Path(job["transcripts"]).name
+    folders = [job.get("project"), entry.get("cwd"), job.get("cwd")]
+    for folder in folders:
+        if folder and project_name(folder) == wanted and Path(folder).is_dir():
+            return folder
+    return next((folder for folder in folders if folder and Path(folder).is_dir()), None)
+
+
+def saved_launch(env, child, terminal):
+    """The launch `dispatch-agent` saved for this child in this terminal, or None."""
+    task, execution = child["task"], child["execution"]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", word) for word in (task, execution)):
+        return None
+    try:
+        record = json.loads((state_dir(env) / "agent-workflow" / "launches" / task /
+                             f"{execution}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) and record.get("terminal") == terminal else None
+
+
+def command(env, job, entry, argv, note):
+    """(the argument list to report, its folder), with an empty list to take the last report back, or None to
+    leave things as they are."""
+    session = entry.get("sessionId")
+    if not isinstance(session, str) or not SESSION.fullmatch(session):
+        return None
+    resumable = has_messages(Path(job["transcripts"]) / f"{session}.jsonl")
+    child = job.get("child")
+    if child:
+        record = saved_launch(env, child, env.get("HC_TERMINAL_ID"))
+        script = Path(env.get("HOME") or Path.home()) / ".claude/skills/agent-orchestrator/scripts/dispatch-agent"
+        if not record or not os.access(script, os.X_OK):
+            note(f"child {child['task']} has no saved launch or no dispatch-agent; its terminal will come back "
+                 "as a shell")
+            return None
+        if not resumable:
+            # After /clear: the conversation the last report named is one the session has left.
+            return [], record.get("cwd")
+        return [str(script), "--resume-self", child["task"], child["execution"], session], record.get("cwd")
+    folder = launch_folder(job, entry)
+    if not folder:
+        return None
+    variables = [f"{name}={value}" for name, value in job.get("env", {}).items() if value.isprintable()]
+    head = (["env", *variables] if variables else []) + ["claude"]
+    tail = ["--resume", session] if resumable else []
+    groups = carried_flags(argv, note, ARGUMENTS - len(head) - len(tail))
+    return [*head, *(word for group in groups for word in group), *tail], folder
+
+
+def encode(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+def frame(token, pid, argv, cwd, now):
+    """The signed OSC 7577 report; no arguments clears the command reported before."""
+    words = f"argv={','.join(map(encode, argv))}:cwd={encode(cwd)}" if argv else "clear=1"
+    body = f"pid={pid}:time={int(now)}:{words}"
+    mac = hashlib.sha256(f"{body}:{token}".encode()).hexdigest()
+    return f"\x1b]7577;{body}:mac={mac}\x1b\\".encode()
+
+
+def tty_of(pid):
+    name = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True,
+                          timeout=10).stdout.strip()
+    return f"/dev/{name}" if name and not name.startswith(("?", "-")) else None
+
+
+def write_tty(device, data):
+    """Hooks have no controlling terminal, so the report goes to the Claude process's own."""
+    descriptor = os.open(device, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISCHR(os.fstat(descriptor).st_mode):
+            raise OSError(f"{device} is not a terminal")
+        deadline = time.monotonic() + 2
+        while data:
+            try:
+                data = data[os.write(descriptor, data):]
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(.05)
+    finally:
+        os.close(descriptor)
+
+
+def keep(env, pid, entry):
+    """Turn `hc keep` on, once per Claude process so a later `hc keep --off` stands."""
+    marker = own_dir(env) / f"{pid}.kept"
+    born = str(entry.get("startedAt"))
+    try:
+        if marker.read_text() == born:
+            return
+    except OSError:
+        pass
+    hc = shutil.which("hc", path=env.get("PATH")) or str(Path(env.get("HOME") or Path.home()) / ".local/bin/hc")
+    result = subprocess.run([hc, "keep", env["HC_TERMINAL_ID"]], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        log(env, f"hc keep failed: {result.stderr.strip()[:300]}")
+    else:
+        marker.write_text(born)
+
+
+class Reporter:
+    def __init__(self, env, pid, job, clock=time.monotonic, sleep=time.sleep, argv=process_argv, tty=tty_of,
+                 write=write_tty, live=alive):
+        self.env, self.pid, self.job = env, pid, job
+        self.clock, self.sleep, self.argv, self.tty, self.write, self.live = clock, sleep, argv, tty, write, live
+        self.noted = set()
+
+    def note(self, message):
+        if message not in self.noted:
+            self.noted.add(message)
+            log(self.env, f"claude {self.pid}: {message}")
+
+    def current(self):
+        """Whether this is still the newest reporter of a running process."""
+        try:
+            newest = (own_dir(self.env) / f"{self.pid}.gen").read_text()
+        except OSError:
+            return False
+        return newest == self.job["generation"] and self.live(self.pid)
+
+    def send(self):
+        entry = registry(self.env, self.pid)
+        if not entry:
+            return
+        found = command(self.env, self.job, entry, self.argv(self.pid), self.note)
+        if not found:
+            return
+        argv, folder = found
+        device = self.tty(self.pid)
+        if not device:
+            self.note("the process has no terminal")
+            return
+        data = frame(self.env["OSC7577_TOKEN"], self.pid, argv, folder, time.time())
+        if len(data) > LIMIT:
+            self.note("the resume command is too long to report")
+            return
+        self.write(device, data)
+
+    def run(self):
+        started = self.clock()
+        for delay in DELAYS:
+            while self.clock() < started + delay:
+                if not self.current():
+                    return
+                self.sleep(min(1, started + delay - self.clock()))
+            if not self.current():
+                return
+            try:
+                self.send()
+                entry = registry(self.env, self.pid)
+                if entry:
+                    keep(self.env, self.pid, entry)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                self.note(f"report failed: {type(error).__name__}: {str(error)[:200]}")
+
+
+def job_for(env, data):
+    """What the reporter needs, or None for a session that must not report."""
+    if not env.get("OSC7577_TOKEN") or not env.get("HC_TERMINAL_ID") or env.get("DOTS_CLAUDE_RESUME") == "0":
+        return None
+    # `claude -p` and SDK runs inherit the terminal of whatever started them.
+    if env.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli" or env.get("CLAUDE_CODE_REMOTE") == "true":
+        return None
+    # agent_id marks a subagent, which shares its parent's terminal.
+    if not isinstance(data, dict) or data.get("agent_id") or data.get("hook_event_name") not in EVENTS:
+        return None
+    pid = env.get("CLAUDE_PID", "")
+    if not pid.isdigit():
+        log(env, "no CLAUDE_PID in the hook's environment; this Claude Code is not supported")
+        return None
+    entry = registry(env, int(pid))
+    transcript = data.get("transcript_path")
+    if not entry or entry.get("kind") != "interactive" or entry.get("sessionId") != data.get("session_id") \
+            or not transcript:
+        return None
+    job = {"pid": int(pid), "transcripts": str(Path(transcript).parent), "cwd": data.get("cwd"),
+           "project": env.get("CLAUDE_PROJECT_DIR"), "generation": f"{time.time_ns()}-{os.getpid()}",
+           "env": {name: env[name] for name in CARRIED if env.get(name)}}
+    task, execution = env.get("AKAGENT_TASK_ID"), env.get("AKAGENT_EXECUTION_ID")
+    if task and execution and env.get("AGENT_INBOX_MODE") == "unattended":
+        job["child"] = {"task": task, "execution": execution}
+    return job
+
+
+def start_reporter(env, job):
+    (own_dir(env) / f"{job['pid']}.gen").write_text(job["generation"])
+    # A process that still carries a child's marks would read as that child still running when it is resumed.
+    clean = {name: value for name, value in env.items()
+             if not name.startswith(("AKAGENT_", "AGENT_INBOX_"))}
+    reporter = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "report", str(job["pid"])],
+                                env=clean, cwd="/", stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    reporter.stdin.write(json.dumps(job).encode())
+    reporter.stdin.close()
+
+
+def hook(env=os.environ, stdin=sys.stdin):
+    try:
+        if not env.get("OSC7577_TOKEN"):
+            return
+        job = job_for(env, json.load(stdin))
+        if job:
+            start_reporter(env, job)
+    except Exception as error:  # a hook of ours must never break a session
+        log(env, f"hook failed: {type(error).__name__}: {str(error)[:200]}")
+
+
+def status(env, pid):
+    """The commands the core holds for a process, without the signing tokens."""
+    found = []
+    for path in (state_dir(env) / "herdr-core").glob("*/terminals.json"):
+        try:
+            terminals = json.loads(path.read_text())["terminals"].values()
+        except (OSError, ValueError, KeyError, AttributeError):
+            continue
+        for terminal in terminals:
+            record = (((terminal.get("resume") or {}).get("words") or {}).get(str(pid)) or {}).get("record")
+            if record and terminal.get("state") == "live":
+                found.append((path.parent.name, record["argv"], record.get("reported_cwd")))
+    return found
+
+
+def managed_files(env):
+    """Where Claude Code's managed policy can live."""
+    home = Path(env.get("HOME") or Path.home())
+    files = [config_dir(env) / "remote-settings.json"]
+    for folder in (Path("/etc/claude-code"), Path("/Library/Application Support/ClaudeCode")):
+        files += [folder / "managed-settings.json", *sorted((folder / "managed-settings.d").glob("*.json"))]
+    managed = Path("/Library/Managed Preferences")
+    files += [managed / "com.anthropic.claudecode.plist",
+              managed / (env.get("USER") or home.name) / "com.anthropic.claudecode.plist"]
+    return files
+
+
+def blocked_by_policy(files):
+    """The managed file that lets no user hook run, or None."""
+    for path in files:
+        try:
+            raw = path.read_bytes()
+            data = plistlib.loads(raw) if path.suffix == ".plist" else json.loads(raw)
+            if data.get("disableAllHooks") or data.get("allowManagedHooksOnly"):
+                return path
+        except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+            continue
+    return None
+
+
+def edit_settings(settings, install):
+    """Add or drop this hook's entries, leaving every other hook and key as it is."""
+    target = settings.resolve()
+    if not target.exists() and not install:
+        return
+    data = json.loads(target.read_text()) if target.exists() else {}
+    before = json.dumps(data)
+    hooks = data.setdefault("hooks", {})
+    ours = "/.claude/hooks/claude-resume.py"
+    for event in sorted(set(hooks) | set(EVENTS)):
+        kept = []
+        for entry in hooks.get(event, []):
+            rest = [h for h in entry.get("hooks", []) if ours not in h.get("command", "")
+                    or (install and event in EVENTS and h.get("command") == COMMAND)]
+            if rest or not entry.get("hooks"):
+                kept.append({**entry, "hooks": rest})
+        if install and event in EVENTS and not any(
+                h.get("command") == COMMAND for e in kept for h in e.get("hooks", [])):
+            kept.append({"hooks": [{"type": "command", "command": COMMAND, "timeout": 10}]})
+        if kept:
+            hooks[event] = kept
+        else:
+            hooks.pop(event, None)
+    if not hooks:
+        del data["hooks"]
+    if json.dumps(data) == before:
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = target.stat().st_mode & 0o777 if target.exists() else 0o600
+    with tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False) as temporary:
+        temporary.write(json.dumps(data, indent=2) + "\n")
+    os.chmod(temporary.name, mode)
+    os.replace(temporary.name, target)
+
+
+def manage(env, install, files=None):
+    claude = Path(env.get("HOME") or Path.home()) / ".claude"
+    link = claude / "hooks/claude-resume.py"
+    said = own_dir(env) / "policy-notice"
+    if install:
+        policy = blocked_by_policy(managed_files(env) if files is None else files)
+        if policy:
+            message = f"Claude resume hook not installed: the managed policy in {policy} allows no user hooks."
+            if not said.exists() or said.read_text() != message:
+                print(message, file=sys.stderr)
+                said.write_text(message)
+            install = False
+    if link.exists() and not link.is_symlink():
+        raise ValueError(f"keeping the existing file {link}")
+    if link.is_symlink():
+        link.unlink()
+    if install:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(Path(__file__).resolve())
+        said.unlink(missing_ok=True)
+    edit_settings(claude / "settings.json", install)
+
+
+def main(argv):
+    action = argv[0] if argv else ""
+    if action == "hook":
+        hook()
+    elif action == "report" and len(argv) == 2 and argv[1].isdigit():
+        try:
+            Reporter(dict(os.environ), int(argv[1]), json.load(sys.stdin)).run()
+        except Exception as error:  # detached: the log is the only place to say it
+            log(os.environ, f"reporter failed: {type(error).__name__}: {str(error)[:200]}")
+    elif action == "status":
+        pid = argv[1] if len(argv) > 1 else os.environ.get("CLAUDE_PID", "")
+        for session, words, folder in status(os.environ, pid):
+            print(f"core {session}: {json.dumps(words)} in {folder}")
+    elif action in ("install", "remove"):
+        try:
+            manage(os.environ, action == "install")
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            sys.exit(f"Claude resume hook {action} failed: {error}")
+    else:
+        sys.exit("usage: claude-resume.py hook|report <pid>|status [pid]|install|remove")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -273,7 +273,7 @@
     "<top level>": ["f3416fa4bb4a6bf0", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
   "setup/llm.sh": {
-    "<top level>": ["d14cc811843bbb34", "settings-parity reviewer akwin (Claude Sonnet)", "2026-12-30"],
+    "<top level>": ["6622fefef33ad6dc", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
     "backup_codex_config": ["84501109e0e9ef7d", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "create_codex_config": ["0595148e30383035", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "install_codex_config": ["cb19e9ba7d8b9630", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
@@ -313,5 +313,18 @@
     "legacy_plan": ["b8adbc3de3f6818f", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "maintain": ["3bca80376bb3dc71", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "move_exclusive": ["8a1e187beeb3212e", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/claude-resume.py": {
+    "COMMAND": ["345cca214765dd70", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "EVENTS": ["3f8179901f1b87fe", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "LOG_LIMIT": ["728bf9556d737fcd", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "blocked_by_policy": ["b4f8cddf49a798d8", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "config_dir": ["47636397bd4f7298", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "edit_settings": ["88649125949eb955", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "log": ["8330f5801f78554b", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "manage": ["21f255cd4edd7ef2", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "managed_files": ["ee11a294abf1a9e5", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "own_dir": ["2e38a8175143f51b", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "state_dir": ["a30dc5be95a87892", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"]
   }
 }
