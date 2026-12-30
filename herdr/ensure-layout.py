@@ -22,9 +22,13 @@ The back and forward buttons are a `nav-history` block at the left of the tab ba
 `nav-bar` when the bar sits in a column).
 
 The attention nodes go only into the shown personal layout: an `attention-chip` block beside node
-`tabs` (right of it on macOS, else left, clear of the window buttons; the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
+`tabs` (right of it on macOS and in a layout with a title bar, else left, clear of the window buttons the
+tab bar then draws; the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
 `attention` block after `panel` in its row, matched by id and never overwritten, plus the layout options `attention_auto_close` and `attention_auto_open`. The floating
 `attention-pill` of earlier versions is dropped once the chip is placed.
+
+With DOTS_HERDR_SYSTEM_TITLEBAR=1, off macOS, `--attention` also takes `"titlebar": "none"` out of
+that layout. A chip still directly left of `tabs` in a layout with a title bar moves to its right.
 """
 import json
 import os
@@ -130,19 +134,44 @@ def every_id(tree):
     return ids
 
 
-def chip_side():
-    """Right of the tab bar on macOS. Elsewhere the bar draws the window buttons at its right, so left."""
-    return os.environ.get("DOTS_HERDR_CHIP_SIDE") or ("right" if sys.platform == "darwin" else "left")
+def chip_side(data):
+    """Right of the tab bar, except where the bar draws the window buttons at its right: off macOS,
+    in a layout with `"titlebar": "none"`."""
+    forced = os.environ.get("DOTS_HERDR_CHIP_SIDE")
+    return forced or ("left" if sys.platform != "darwin" and data.get("titlebar") == "none" else "right")
 
 
-def add_chip(tabs, parent):
+def add_chip(data, tabs, parent):
     """Put the chip beside the tab bar, wrapping the bar in a row if it is in a column."""
     index = parent["children"].index(tabs)
-    after = chip_side() == "right"
+    after = chip_side(data) == "right"
     if parent["type"] == "row":
         parent["children"].insert(index + after, dict(CHIP))
         return
     wrap(tabs, parent, BAR, [tabs, dict(CHIP)] if after else [dict(CHIP), tabs])
+
+
+def use_title_bar(data):
+    """Opt-in, per machine: let the window have a title bar, so the tab bar draws no window buttons."""
+    if sys.platform == "darwin" or os.environ.get("DOTS_HERDR_SYSTEM_TITLEBAR") != "1" or data.get("titlebar") != "none":
+        return False
+    del data["titlebar"]
+    return True
+
+
+def move_chip(data, tabs, parent):
+    """Move a chip from where we put it beside the window buttons, directly left of the tabs, once
+    there are none there. A chip anywhere else was moved by the person and stays."""
+    if sys.platform == "darwin" or data.get("titlebar") == "none" or chip_side(data) != "right":
+        return False
+    if parent is None or parent.get("type") != "row":
+        return False
+    children = parent["children"]
+    index = children.index(tabs)
+    if index == 0 or children[index - 1].get("id") != CHIP["id"]:
+        return False
+    children[index - 1], children[index] = children[index], children[index - 1]
+    return True
 
 
 def wrap(tabs, parent, bar_id, children):
@@ -251,13 +280,15 @@ def add_attention(app, backup=None):
     ids = every_id(data)
     found = {node.get("id"): (node, parent) for node, parent in nodes(data)}
     added = []
+    titled = use_title_bar(data)
     chip = CHIP["id"] in ids
+    tabs, parent = found.get("tabs", (None, None))
+    moved = chip and move_chip(data, tabs, parent)
     if not chip:
-        tabs, parent = found.get("tabs", (None, None))
         if parent is None or parent.get("type") not in ("column", "row"):
             print(f"Herdr layout {path.name} has no \"tabs\" node in a row or column; add the attention indicator by hand.")
         else:
-            add_chip(tabs, parent)
+            add_chip(data, tabs, parent)
             added.append("indicator")
             chip = True
     dropped = chip and drop_pill(data)
@@ -274,12 +305,14 @@ def add_attention(app, backup=None):
         missing = {name: option for name, option in OPTIONS.items() if name not in options}
     if missing:
         data["options"] = {**options, **missing}
-    if added or dropped or missing:
+    if added or dropped or missing or titled or moved:
         keep_copy(path, backup)
         save(path, data)
         done = [f"added the attention {' and '.join(added)}"] if added else []
         done += ["added " + " and ".join(o["label"] for o in missing.values())] if missing else []
         done += ["removed the floating pill"] if dropped else []
+        done += ["gave the window its title bar"] if titled else []
+        done += ["moved the indicator right of the tabs"] if moved else []
         print(f"Herdr layout {path.name}: {', '.join(done)}.")
     placed = {CHIP["id"], PANEL["id"]} <= every_id(data)
     return 0 if backup is None or placed else 1

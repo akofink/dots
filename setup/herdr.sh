@@ -14,6 +14,17 @@ guard_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$guard_dir/home-guard.sh"
 dots_home_guard "$(cd -- "$guard_dir/.." && pwd)"
 
+# The opt-in for a window title bar (herdr/README.md): the environment, else this machine's machine.env.
+herdr_title_bar() {
+  local machine_env="${DOTS_MACHINE_ENV_FILE:-$HOME/.config/dots/machine.env}"
+  if [[ -z "${DOTS_HERDR_SYSTEM_TITLEBAR+x}" && -r "$machine_env" ]]; then
+    # shellcheck source=/dev/null
+    (source "$machine_env" >/dev/null && printf '%s' "${DOTS_HERDR_SYSTEM_TITLEBAR:-}")
+  else
+    printf '%s' "${DOTS_HERDR_SYSTEM_TITLEBAR:-}"
+  fi
+}
+
 herdr_setup() {
   [[ "${DOTS_HERDR:-1}" == 0 ]] && return 0
   local herdr_dir app theme
@@ -32,7 +43,7 @@ herdr_setup() {
     python3 "$herdr_dir/question-label.py" install ||
       echo "Herdr chat question hook not installed." >&2
     if HERDR_APP_HOME="$app" "$herdr_dir/install-mod.sh" operator-attention; then
-      python3 "$herdr_dir/ensure-layout.py" "$app" --attention ||
+      DOTS_HERDR_SYSTEM_TITLEBAR=$(herdr_title_bar) python3 "$herdr_dir/ensure-layout.py" "$app" --attention ||
         echo "Herdr attention layout not added." >&2
     else
       echo "Herdr operator-attention mod not installed." >&2
@@ -54,5 +65,5 @@ herdr_setup() {
   return 0
 }
 herdr_setup || true
-unset -f herdr_setup
+unset -f herdr_setup herdr_title_bar
 export HERDR_SETUP_COMPLETE=1

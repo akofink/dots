@@ -1001,6 +1001,50 @@ side=left layout --remove-attention >/dev/null
 same "$original" || assertion_failed 'left-side removal changed more than our nodes'
 cp "$tmp/kept" "$app/layouts/personal.json"
 
+# Windows (the platform faked, so this also runs on macOS): the side follows the title bar.
+on() {
+  local platform=$1
+  shift
+  PATH="$tmp/fake:$PATH" FAKE_APP="$app" python3 -c 'import runpy, shutil, subprocess, sys, tempfile
+sys.platform, script = sys.argv[1], sys.argv[2]
+sys.argv = sys.argv[2:]
+runpy.run_path(script, run_name="__main__")' "$platform" "$repo/herdr/ensure-layout.py" "$app" "$@"
+}
+order() { jq -c '[.. | objects | select(.id == "attention-bar") | .children[].id]' "$app/layouts/personal.json"; }
+titlebar() { jq -r '.titlebar // "system"' "$app/layouts/personal.json"; }
+frameless=$(jq -c '.titlebar = "none"' <<<"$original")
+printf '%s\n' "$original" > "$app/layouts/personal.json"
+on win32 --attention >/dev/null
+[[ "$(order)" == '["tabs","attention-chip"]' ]] || assertion_failed "with a title bar: $(order)"
+printf '%s\n' "$frameless" > "$app/layouts/personal.json"
+on linux --attention >/dev/null
+[[ "$(order)" == '["attention-chip","tabs"]' && "$(titlebar)" == none ]] || assertion_failed "without a title bar: $(order)"
+# Opted in: the title bar comes on and our old placement moves, once.
+jq '.children[0].children |= [{"id":"nav-history","type":"block","content":{"mod":"nav-history"}}] + .' \
+  "$app/layouts/personal.json" > "$tmp/old"
+cp "$tmp/old" "$app/layouts/personal.json"
+DOTS_HERDR_SYSTEM_TITLEBAR=1 on darwin --attention >/dev/null
+cmp -s "$tmp/old" "$app/layouts/personal.json" || assertion_failed 'changed the macOS layout'
+DOTS_HERDR_SYSTEM_TITLEBAR=1 on linux --attention >/dev/null
+[[ "$(order)" == '["nav-history","tabs","attention-chip"]' && "$(titlebar)" == system ]] || assertion_failed "opt-in: $(order)"
+[[ "$(jq -c '.children[0].window_drag' "$app/layouts/personal.json")" == true ]] || assertion_failed 'lost the drag area'
+cp "$app/layouts/personal.json" "$tmp/moved"
+for opt in 1 ''; do
+  out=$(DOTS_HERDR_SYSTEM_TITLEBAR=$opt on linux --attention)
+  [[ -z "$out" ]] && cmp -s "$tmp/moved" "$app/layouts/personal.json" || assertion_failed "a later run changed it: $out"
+done
+# A forced side and a chip the person moved stay.
+cp "$tmp/old" "$app/layouts/personal.json"
+DOTS_HERDR_CHIP_SIDE=left DOTS_HERDR_SYSTEM_TITLEBAR=1 on linux --attention >/dev/null
+[[ "$(order)" == '["nav-history","attention-chip","tabs"]' ]] || assertion_failed "forced left: $(order)"
+jq 'del(.titlebar) | .children[0].children |= [.[1], .[0], .[2]]' "$tmp/old" > "$tmp/user"
+cp "$tmp/user" "$app/layouts/personal.json"
+on linux --attention >/dev/null
+cmp -s "$tmp/user" "$app/layouts/personal.json" || assertion_failed "moved the person's chip"
+on linux --remove-attention >/dev/null
+[[ "$(order)" == '["nav-history","tabs"]' ]] || assertion_failed "not removed from the title bar layout: $(order)"
+cp "$tmp/kept" "$app/layouts/personal.json"
+
 # Moved or edited nodes are kept.
 jq '.children[0].children[1].size.px = 80 | .children[1].children[2].size.px = 500' "$app/layouts/personal.json" > "$tmp/edited"
 cp "$tmp/edited" "$app/layouts/personal.json"
@@ -1040,6 +1084,18 @@ setup HERDR_APP_HOME="$tmp/no-app"
 setup
 [[ -f "$app/mods/operator-attention/mod.json" ]] || assertion_failed 'not installed by default'
 [[ -L "$tmp/home/.claude/hooks/herdr-question.py" ]] || assertion_failed 'no question hook by default'
+# The title bar opt-in comes from machine.env, on any platform but macOS.
+if [[ "$(uname)" != Darwin ]]; then
+  cp "$app/layouts/personal.json" "$tmp/before-optin"
+  jq '.titlebar = "none"' "$tmp/before-optin" > "$app/layouts/personal.json"
+  setup
+  [[ "$(jq -r .titlebar "$app/layouts/personal.json")" == none ]] || assertion_failed 'title bar on without the opt-in'
+  mkdir -p "$tmp/home/.config/dots"
+  printf 'export DOTS_HERDR_SYSTEM_TITLEBAR=1\n' > "$tmp/home/.config/dots/machine.env"
+  setup
+  [[ "$(jq -r .titlebar "$app/layouts/personal.json")" == null ]] || assertion_failed 'machine.env opt-in not applied'
+  rm "$tmp/home/.config/dots/machine.env"
+fi
 # Setup also places the back and forward buttons, first in the row the earlier opted-out run made.
 with_nav='["nav-bar","row",46,[["nav-history",{"px":64}],["tabs",{"weight":1}],["attention-chip",{"px":56}]]]'
 [[ "$(bar)" == "$with_nav" ]] || assertion_failed "no nodes by default: $(bar)"

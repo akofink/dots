@@ -146,6 +146,24 @@ DOTS_HERDR_ATTENTION=0 ./setup.sh --only herdr
 The opt-out leaves an installed copy as it is and does not refresh it; to remove one, see the end of
 this section.
 
+### Window title bar
+
+To have the bell right of the tabs on Windows (or Linux), a machine can give its window a title bar.
+Add to `~/.config/dots/machine.env`, then run `./setup.sh --only herdr`:
+
+```sh
+export DOTS_HERDR_SYSTEM_TITLEBAR=1
+```
+
+Setup then takes `"titlebar": "none"` out of the shown personal layout. Herdr draws the minimize,
+maximize and close buttons in a strip of their own, which costs that much height, and the tab bar
+draws none. A chip still directly left of `tabs`, where earlier setups put it, moves to its right.
+That also applies to a title bar turned on by hand, so a chip cannot be kept in that one spot there
+without `DOTS_HERDR_CHIP_SIDE=left` set for setup. macOS ignores the setting.
+
+To go back: remove the line, put `"titlebar": "none"` back at the root of `layouts/personal.json`,
+and move `attention-chip` back before `tabs`.
+
 ### Questions asked in chat
 
 Setup also installs `question-label.py` as a Claude Code hook (`Stop`, `UserPromptSubmit`,
@@ -166,9 +184,11 @@ Turn it off: `herdr/question-label.py remove`, and set `DOTS_HERDR_ATTENTION=0` 
 
 A bell stays in the top bar, dimmed while nothing needs you. A count joins it: red for blocking asks
 and blocked agents, quiet for lesser items, and `?` when a machine cannot be read. It is a layout
-block (`attention-chip`) in a row around `tabs`: right of it on macOS, and left of it elsewhere,
-where the tab bar draws the window buttons at its right. Setup places it once and leaves a moved one
-alone. Click it (or use the command palette, "Toggle the Needs you panel") for the panel: open
+block (`attention-chip`) in a row around `tabs`: right of it on macOS and wherever the layout has a
+title bar, and left of it off macOS in a layout with `"titlebar": "none"`, where the tab bar draws the
+window buttons at its right. `DOTS_HERDR_CHIP_SIDE=left|right` overrides the side. Setup places it
+once and leaves a moved one alone, with one exception under [Window title bar](#window-title-bar).
+Click it (or use the command palette, "Toggle the Needs you panel") for the panel: open
 `akagent operator` asks from this computer and each connected machine, blocked and finished agents,
 notices, unread thread messages and stalled tasks.
 
