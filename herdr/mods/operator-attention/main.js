@@ -4,20 +4,23 @@
 // files. Answering is by click only: there is deliberately no mod command for it. A new decision
 // opens the panel without taking the keyboard. `syncdots` refreshes an installed copy of this mod.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   agents, terminals, machines, exec, hc, readTextFile, watchFolder, run, props, theme, shared, setShared,
   layout, layoutOptions, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
-  focused, nextCommand,
+  focused, nextCommand, appHome,
 } from "herdr";
+import { writeFile, mkdir, unlink } from "fs/promises";
 import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
-  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
+  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
 
+// Pictures the large view draws are copied here, since the app only draws from its own folder.
+const PICTURES = "data/operator-attention-pictures";
 const PANEL = "attention";
 const CHIP = "attention-chip";
 const CHIP_PX = 56;
@@ -219,6 +222,8 @@ export default class OperatorAttention extends View {
     this.closing = null;
     this.autoCloses = true;
     this.cards = {};
+    // The open cards' pictures by ask and file name: the copy's path, or "" when it failed.
+    this.pictures = {};
     this.confirming = null;
     this.stalledOpen = false;
     this.expanded = null;
@@ -459,6 +464,33 @@ export default class OperatorAttention extends View {
   /** The large view closed, by Esc, its button, a click outside or a sent answer. */
   async close() {
     if (this.part === "card" && ui.back?.slot === this.slot) ui.back.closed = true;
+    const copies = Object.values(this.pictures).flatMap((byName) => Object.values(byName)).filter(Boolean);
+    this.pictures = {};
+    await Promise.all(copies.map((copy) => unlink(`${appHome()}/${copy}`).catch(() => {})));
+  }
+
+  /** Copies each picture the card shows from beside it, on its machine, to where `image()` reads. */
+  async loadPictures(ask, body, cx) {
+    const key = askKey(ask);
+    const folder = cardPath(ask).replace(/[^/]*$/, "");
+    for (const { name } of cardParts(body).filter((part) => part.name)) {
+      const copy = `${PICTURES}/${`${ask.machine ?? "here"}-${ask.id}-${ask.revision}-${name}`.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+      let path = "";
+      try {
+        // `-i` reads a file on macOS, and GNU base64 ignores it.
+        const read = await exec("base64", ["-i", folder + name], { on: ask.machine, timeout: 20_000 });
+        if (read.code === 0) {
+          const bytes = Uint8Array.from(atob(read.stdout.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+          await mkdir(`${appHome()}/${PICTURES}`, { recursive: true });
+          await writeFile(`${appHome()}/${copy}`, bytes);
+          path = copy;
+        }
+      } catch {
+        // Drawn as "not shown" below.
+      }
+      (this.pictures[key] ??= {})[name] = path;
+      cx.notify();
+    }
   }
 
   write(ask, cx) {
@@ -672,6 +704,7 @@ export default class OperatorAttention extends View {
       else {
         this.cards[key] = cardBody(text);
         ui.opened.add(key);
+        cx.spawn(async (cx) => this.loadPictures(ask, cardBody(text), cx));
       }
       // The panel says which cards were not opened, so it has to draw again too.
       publish();
@@ -771,9 +804,23 @@ export default class OperatorAttention extends View {
     return TextView.markdown(id, literal(text)).selectable(true);
   }
 
-  /** The card body. Copying a selection in it puts its Markdown source on the clipboard. */
-  cardText(card) {
-    const body = TextView.markdown("card-body", card).selectable(true).on_selection_change((selection, cx) => {
+  /** The card body with its pictures where the Markdown names them. */
+  cardView(ask, card, color) {
+    const t = theme();
+    const pictures = this.pictures[askKey(ask)] ?? {};
+    return v_flex().gap(8).children(cardParts(card).map((part, i) => {
+      if (part.text !== undefined) return this.cardText(part.text, i ? `card-body-${i}` : "card-body").text_color(color);
+      const path = pictures[part.name];
+      return v_flex().gap(4)
+        .when(Boolean(path), (el) => el.child(image(path).max_w_full()))
+        .child(div().text_color(t.dim).child(this.words(`card-picture-${i}`,
+          path === "" ? `Picture not shown: ${part.name}. ${part.alt}` : path ? part.alt : `Loading ${part.name}…`)));
+    }));
+  }
+
+  /** A card's text. Copying a selection in it puts its Markdown source on the clipboard. */
+  cardText(card, id) {
+    const body = TextView.markdown(id, card).selectable(true).on_selection_change((selection, cx) => {
       // The source is kept with the offsets: a redraw may bring a newer card.
       this.selected = selection && { ...selection, card };
       if (copyBound || !selection) return;
@@ -936,7 +983,7 @@ export default class OperatorAttention extends View {
         .when(isAction(ask), (el) => el.child(div().font_semibold().text_color(t.accent).child("Action for you")))
         .child(div().text_color(t.dim).child(this.words("card-about", this.about(ask))))
         .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(this.words("card-detail", ask.detail))))
-        .when(card !== undefined, (el) => el.child(this.cardText(card).text_color(t.foreground)))))
+        .when(card !== undefined, (el) => el.child(this.cardView(ask, card, t.foreground)))))
       .child(v_flex().id("card-answer").flex_none().max_h(420).overflow_y_scroll().p(12).gap(5).border_t(1).border_color(t.border).text_size(13)
         .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(this.words("card-default", fallback))))
         .children(fields)

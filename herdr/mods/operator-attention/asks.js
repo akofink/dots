@@ -219,6 +219,32 @@ export const isNotice = (ask) => ask.type === "ack" && !ask.malformed;
 export const cardPath = (ask) => (/\.(md|markdown)$/i.test(ask.artifact) && ask.artifact.startsWith("/") ? ask.artifact : null);
 /** A card's text without its YAML front matter, which the row already shows. */
 export const cardBody = (text) => text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/, "");
+// A PNG figure on its own line, named by a plain file name beside the card.
+const PICTURE = /^!\[([^\]]*)\]\(([A-Za-z0-9][A-Za-z0-9._-]*\.png)\)[ \t]*$/;
+/** A card body as `{text}` and `{name, alt}` parts: the app's Markdown draws no pictures. */
+export function cardParts(body) {
+  const parts = [];
+  let lines = [];
+  let fence = null;
+  const flush = () => {
+    const text = lines.join("\n").replace(/^\n+|\n+$/g, "");
+    if (text) parts.push({ text });
+    lines = [];
+  };
+  for (const line of body.split(/\r?\n/)) {
+    const mark = /^[ \t]*(```|~~~)/.exec(line)?.[1];
+    if (mark && (!fence || mark === fence)) fence = fence ? null : mark;
+    const picture = !fence && PICTURE.exec(line);
+    if (!picture) {
+      lines.push(line);
+      continue;
+    }
+    flush();
+    parts.push({ name: picture[2], alt: picture[1] });
+  }
+  flush();
+  return parts;
+}
 /** An ask whatever its revision. */
 export const slotKey = (ask) => `${ask.machine ?? ""}/${ask.id}`;
 export const askKey = (ask) => `${slotKey(ask)}@${ask.revision}`;

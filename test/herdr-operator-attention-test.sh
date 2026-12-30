@@ -339,6 +339,7 @@ cat > "$tmp/run/node_modules/gpui-kit/index.js" <<'JS'
 import { el } from "./el.js";
 export class View {}
 export const div = el, svg = el;
+export const image = (path) => { const node = el(); node.image = path; return node; };
 JS
 cat > "$tmp/run/node_modules/gpui-base/index.js" <<'JS'
 import { el } from "../gpui-kit/el.js";
@@ -365,7 +366,7 @@ export const agents = () => [], terminals = host("terminals", () => []), hc = no
   window = none, notify = none, playSound = none, setBadge = none;
 export const focused = host("focused", () => null), nextCommand = host("nextCommand", () => new Promise(() => {}));
 export const readTextFile = host("readTextFile", async () => null), openOverlay = host("openOverlay", none),
-  closeOverlay = host("closeOverlay", none);
+  closeOverlay = host("closeOverlay", none), appHome = host("appHome", () => "");
 JS
 cat > "$tmp/run/row.js" <<'JS'
 import assert from "node:assert/strict";
@@ -388,6 +389,44 @@ for (const keys of [["done", "skip"], ["done", "later", "skip", "other"], ["y", 
 }
 JS
 node "$tmp/run/row.js"
+
+# A card's PNG is read beside it on its machine, copied where the app draws from, and removed on close.
+cat > "$tmp/run/picture.js" <<'JS'
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import * as a from "./asks.js";
+import Mod from "./main.js";
+
+assert.deepEqual(a.cardParts("Look\n\n![The page](shot.png)\n\n```\n![quoted](no.png)\n```\n![out](../up.png)"), [
+  { text: "Look" }, { name: "shot.png", alt: "The page" }, { text: "```\n![quoted](no.png)\n```\n![out](../up.png)" },
+]);
+
+const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255]);
+const calls = [];
+globalThis.host = { appHome: () => process.argv[2], exec: async (command, args, options) => {
+  calls.push([command, args, options.on]);
+  return args[1].endsWith("gone.png") ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: `${bytes.toString("base64")}\n`, stderr: "" };
+} };
+const view = new Mod();
+view.props = null;
+view.cards = {};
+view.pictures = {};
+view.part = "card";
+view.slot = "vps/q";
+const ask = { id: "q", revision: 1, machine: "vps", artifact: "/c/d/card.md" };
+const body = "![The page](shot.png)\n![Lost](gone.png)";
+await view.loadPictures(ask, body, { notify: () => {} });
+assert.deepEqual(calls[0], ["base64", ["-i", "/c/d/shot.png"], "vps"]);
+const drawn = (node) => typeof node === "string" ? [node] : [...(node?.image ? [`image:${node.image}`] : []), ...(node?.kids ?? []).flatMap(drawn)];
+const shown = drawn(view.cardView(ask, body));
+const copy = "data/operator-attention-pictures/vps-q-1-shot.png";
+assert.ok(shown.includes(`image:${copy}`), shown.join("|"));
+assert.ok(shown.includes("Picture not shown: gone.png. Lost"), shown.join("|"));
+assert.deepEqual(readFileSync(`${process.argv[2]}/${copy}`), bytes);
+await view.close();
+assert.equal(existsSync(`${process.argv[2]}/${copy}`), false);
+JS
+node "$tmp/run/picture.js" "$tmp/run/apphome"
 
 # Polling against a stand-in host and clock: one try at a time, waiting longer after each failure.
 cat > "$tmp/run/poll.js" <<'JS'
