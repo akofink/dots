@@ -35,7 +35,6 @@ assert.equal(old.createdAt, now - 300_000);
 assert.equal(a.answerKind(fresh), "one");
 assert.equal(a.answerKind(old), null, "no choices means Open inbox");
 assert.equal(a.answerKind({ ...fresh, type: "ack" }), null);
-assert.ok(a.needsCard(fresh) && !a.needsCard({ ...fresh, blocking: false }) && !a.needsCard({ ...fresh, artifact: "/c/x.png" }));
 
 // Exact commands, with dispatched-agent variables stripped and the revision on screen.
 assert.deepEqual(a.answerCommand(fresh, "y"), ["env", ["-u", "AKAGENT_TASK_ID", "-u", "AKAGENT_EXECUTION_ID", "-u", "AGENT_INBOX_MODE",
@@ -43,9 +42,8 @@ assert.deepEqual(a.answerCommand(fresh, "y"), ["env", ["-u", "AKAGENT_TASK_ID", 
 assert.deepEqual(a.answerCommand(old, "y")[1].slice(-4), ["--expected-revision", "0", "--format", "json"]);
 assert.deepEqual([a.stepIndex(0, 3), a.stepIndex(2, 3), a.stepIndex(0, 3, true), a.stepIndex(0, 1, true)], [1, 0, 2, 0]);
 // Why Send is off, in the order the person can act on it.
-const hintFor = (value, extra) => a.sendHint(fresh, value, { sending: false, gated: false, blocked: null, ...extra });
-assert.equal(hintFor("y", { sending: true, gated: true }), "Sending…");
-assert.equal(hintFor(undefined, { gated: true }), "Open the card first");
+const hintFor = (value, extra) => a.sendHint(fresh, value, { sending: false, blocked: null, ...extra });
+assert.equal(hintFor("y", { sending: true }), "Sending…");
 assert.equal(hintFor(undefined), "Pick an answer first");
 assert.equal(a.sendHint({ ...fresh, type: "text" }, " ", {}), "Type an answer first");
 assert.equal(hintFor("y", { blocked: { text: "Too long" } }), "Too long");
@@ -648,7 +646,7 @@ const modal = start({ ...overlays[0].props, overlay: "o1" });
 let page = modal.render(cx);
 for (const part of ["Ship it?", "The full detail", `box:${words}`]) assert.ok(text(page).includes(part), part);
 
-// An ask with a card shows its snapshot, which also opens the gate.
+// An ask with a card shows its snapshot.
 const carded = start({ part: "card", slot: "/c" });
 await settle();
 assert.ok(text(carded.render(cx)).includes("The whole card of /c/card.md"));
@@ -710,26 +708,40 @@ assert.ok(selectable(carded.render(cx), "The whole card of /c/card.md"));
   assert.deepEqual(bound.map((k) => [k.keystroke, k.context]), [["ctrl-c", "NeedsYouCard > TextView"], ["cmd-c", "NeedsYouCard > TextView"]]);
 }
 
-// A blocking approval with a card is sent only once the large view has read the card.
+// A blocking approval with a card sends without the card being opened; its row says it was not.
 const gate = { id: "g", type: "confirm", kind: "approval", blocking: true, title: "Approve", choices, artifact: "/g/card.md" };
+const unopened = (id) => text(row(panel, id)).includes("Card not opened yet");
 publishAsks([...raw, gate]);
 panel.syncBoxes(cx);
-offSend(row(panel, "g"), "Open the card first");
+assert.ok(unopened("g") && !unopened("q"), "only an ask with a card says so");
+offSend(row(panel, "g"), "Pick an answer first");
 click(row(panel, "g"), "yYes");
+assert.ok(!("hint" in sendOf(row(panel, "g"))) && !("dashed" in sendOf(row(panel, "g"))));
 click(row(panel, "g"), "Send");
-assert.equal(store.ui.jobs.length, 0, "not sent before the card was opened");
+assert.equal(store.ui.jobs.length, 1, "sent without opening the card");
+assert.ok(store.ui.jobs[0].command[1].join(" ").includes("answer g --choice y --expected-revision 0"));
+assert.equal(find(row(panel, "g"), "Sending…").hint, "Sending…");
+store.ui.jobs.length = 0;
+store.ui.busy = null;
+store.ui.picks = {};
+// Reading the card takes the line away, and the panel is told to draw again.
 start({ part: "card", slot: "/g" });
 let redraws = 0;
 host.setShared = () => redraws++;
 await settle();
-assert.ok(redraws > 0, "the panel is told to draw again, so its Send opens");
+assert.ok(redraws > 0 && !unopened("g"));
 delete host.setShared;
-assert.ok(!("hint" in sendOf(row(panel, "g"))) && !("dashed" in sendOf(row(panel, "g"))));
-click(row(panel, "g"), "Send");
-assert.equal(store.ui.jobs.length, 1);
-assert.equal(find(row(panel, "g"), "Sending…").hint, "Sending…");
-store.ui.jobs.length = 0;
-store.ui.busy = null;
+// A revision is a card not read yet, and nothing picked or drawn for the old one is sent for it.
+click(row(panel, "g"), "yYes");
+const drawnBefore = row(panel, "g");
+publishAsks([...raw, { ...gate, revision: 2 }]);
+assert.ok(unopened("g"));
+offSend(row(panel, "g"), "Pick an answer first");
+click(drawnBefore, "Send");
+assert.equal(store.ui.jobs.length, 0, "the old Send sends nothing");
+assert.equal(store.ui.failures["/g"], "This ask closed or changed; nothing was sent.");
+store.ui.failures = {};
+store.ui.picks = {};
 publishAsks(raw);
 panel.syncBoxes(cx);
 

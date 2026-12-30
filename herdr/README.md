@@ -198,9 +198,10 @@ marks a recommendation and shows the default and expiry. An ask whose options ar
 `later` and `skip` is a step only you can take, and its row is labelled "Action for you". Every
 choice ask shows a note box under its choices; the note goes with your answer (`--note`, at most
 1024 bytes) and never sends by itself, and one typed for an earlier revision is held until you edit,
-keep or clear it. A blocking approval with a card needs the card opened first, and an ask revised
-since it was drawn is refused. A Send that is off is dashed and faded, and says why on hover. An akagent whose `operator list --format json` rows lack `choices`
-gets "Open inbox" for choice asks.
+keep or clear it. Send does not need the card opened; a row whose card you have not opened says
+"Card not opened yet". An ask revised since it was drawn is refused. A Send that is off is dashed
+and faded, and says why on hover. An akagent whose `operator list --format json` rows lack
+`choices` gets "Open inbox" for choice asks.
 
 A click anywhere on an ask, or "Open", shows it in a large dialog: its card, or its detail when it
 has none, above the same choices, note box and buttons. A click on a choice, a text box or a button

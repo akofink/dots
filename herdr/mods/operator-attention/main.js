@@ -13,7 +13,7 @@ import {
 } from "herdr";
 import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
-  parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, needsCard, askKey,
+  parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
@@ -673,7 +673,7 @@ export default class OperatorAttention extends View {
         this.cards[key] = cardBody(text);
         ui.opened.add(key);
       }
-      // The panel holds Send for a card until it was read here, so it has to draw again too.
+      // The panel says which cards were not opened, so it has to draw again too.
       publish();
       cx.notify();
     });
@@ -799,7 +799,6 @@ export default class OperatorAttention extends View {
     const chosen = (k) => (kind === "many" ? picked.includes(k) : picked === k);
     const { min, max } = kind === "many" ? bounds(ask) : {};
     const busy = sending();
-    const gated = needsCard(ask) && !ui.opened.has(key);
     const failure = ui.failures[slotKey(ask)];
     const note = this.notes[slotKey(ask)];
     if (note) note.drawn = ask.revision;
@@ -808,7 +807,7 @@ export default class OperatorAttention extends View {
     const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written)
       : early ? { kind: "stale", text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." } : null;
     if (draft) draft.drawn = ask.revision;
-    const hint = sendHint(ask, value, { sending: Boolean(busy), gated, blocked });
+    const hint = sendHint(ask, value, { sending: Boolean(busy), blocked });
     const box = (name, state) => div().id(`${id}-${name}`).w_full().p(4).rounded(5).border(1).border_color(t.input)
       .text_color(t.foreground).on_click((_e, cx) => cx.stop_propagation()).child(Textarea.new(state.input));
     const fields = [
@@ -887,6 +886,7 @@ export default class OperatorAttention extends View {
       .child(div().text_color(t.dim).child(this.about(ask)))
       .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
       .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(fallback)))
+      .when(cardPath(ask) !== null && !ui.opened.has(askKey(ask)), (el) => el.child(div().text_color(t.dim).child("Card not opened yet")))
       .children(fields)
       .child(h_flex().gap(6).flex_wrap()
         .children(buttons)
