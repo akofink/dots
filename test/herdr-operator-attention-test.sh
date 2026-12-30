@@ -6,6 +6,8 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=test/assert.sh
 source "$repo/test/assert.sh"
+# A machine.env choice exported in this shell must not change what setup does here.
+unset DOTS_HERDR_SYSTEM_TITLEBAR DOTS_HERDR_CHIP_SIDE
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/home" "$tmp/fake" "$tmp/run"
