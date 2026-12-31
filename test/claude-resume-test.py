@@ -12,6 +12,7 @@ import pty
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -59,8 +60,11 @@ class Fixture(unittest.TestCase):
         self.transcripts = self.home / ".claude/projects" / resume.project_name(self.cwd)
         self.transcripts.mkdir(parents=True)
         hc = self.bin / "hc"
-        hc.write_text(f'#!/bin/sh\necho "$*" >>"{self.root}/hc.log"\n')
+        hc.write_text(f'#!/bin/sh\n[ "$1" = get ] && exit 1\necho "$*" >>"{self.root}/hc.log"\n')
         hc.chmod(0o755)
+        akagent = self.bin / "akagent"  # never the real store
+        akagent.write_text("#!/bin/sh\nexit 1\n")
+        akagent.chmod(0o755)
         self.env = {"HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}", "HC_TERMINAL_ID": "t7",
                     "OSC7577_TOKEN": TOKEN}
 
@@ -389,6 +393,205 @@ class Command(Fixture):
         frame = resume.frame(TOKEN, 74877, ["lazygit"], "/home/user/src/project", 1795543200)
         self.assertEqual(b"\x1b]7577;pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVj"
                          b"dA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1\x1b\\", frame)
+
+
+# Stands for hc and akagent: answers from state.json, logs what would change a record.
+FAKE_TOOL = '''
+import json, os, sys
+root, name, words = os.environ["FAKE_ROOT"], os.path.basename(sys.argv[0]), sys.argv[1:]
+with open(f"{root}/state.json") as source:
+    state = json.load(source)
+if name == "hc":
+    terminal = state["terminals"].get(words[-1])
+    if not terminal:
+        print('{"error":{"kind":"not_found"}}')
+        sys.exit(3)
+    print(json.dumps(terminal))
+elif words[:2] == ["task", "list"]:
+    print(json.dumps({"tasks": [{"id": task} for task in state["tasks"]]}))
+elif words[:2] == ["task", "inspect"]:
+    print(json.dumps({"executions": state["tasks"][words[2]]}))
+elif words[:4] == ["task", "execution", "session", "resume"]:
+    with open(f"{root}/resumed", "a") as out:
+        out.write(" ".join(words[4:]) + "\\n")
+    if state.get("refuse"):
+        sys.exit(1)
+    for row in state["tasks"][words[words.index("--task-id") + 1]]:
+        if row["id"] == words[words.index("--execution-id") + 1]:
+            here = os.environ["HC_TERMINAL_ID"]
+            row["hc"] = {"terminal": here, "created_ms": state["terminals"][here]["created_ms"]}
+    with open(f"{root}/state.json", "w") as out:
+        json.dump(state, out)
+else:
+    sys.exit(f"unexpected: {words}")
+'''
+
+
+class Follow(Fixture):
+    """The execution follows its session from a finished terminal to the one it was resumed in."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("hc", "akagent"):
+            (self.bin / name).write_text(f"#!{sys.executable}\n{FAKE_TOOL}")
+        self.env.update(FAKE_ROOT=str(self.root), HC_TERMINAL_ID="t1")
+        self.said = []
+        self.state = {"terminals": {"t1": {"state": "live", "created_ms": 100},
+                                    "t2": {"state": "live", "created_ms": 200}},
+                      "tasks": {"task": [self.execution()]}}
+        self.save()
+
+    def execution(self, identity="task-01", **more):
+        return {"id": identity, "status": "active", "provenance": "managed", "host": socket.gethostname(),
+                "hc": {"terminal": "t1", "created_ms": 100}, **more}
+
+    def save(self):
+        (self.root / "state.json").write_text(json.dumps(self.state))
+
+    def follow(self, terminal="t1", own=None, session=SESSION):
+        resume.follow_execution(dict(self.env, HC_TERMINAL_ID=terminal), session, own, self.said.append)
+
+    def move(self, state="finished", session=SESSION, **options):
+        self.follow(session=session)
+        self.end(state, session, **options)
+
+    def end(self, state="finished", session=SESSION, **options):
+        """End t1 and resume the session in t2."""
+        current = json.loads((self.root / "state.json").read_text())
+        current["terminals"]["t1"]["state"] = state
+        (self.root / "state.json").write_text(json.dumps(current))
+        self.follow("t2", session=session, **options)
+
+    def resumed(self):
+        path = self.root / "resumed"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_the_execution_moves_once_to_the_new_terminal(self):
+        self.move()
+        self.follow("t2")
+        self.assertEqual([f"--tool claude --session-id {SESSION} --task-id task --execution-id task-01"],
+                         self.resumed())
+        self.assertIn("moved execution task-01", self.said[0])
+
+    def test_nothing_moves_while_the_old_terminal_is_not_finished(self):
+        for state in ("live", "exited", "dead"):
+            self.move(state)
+            self.assertEqual([], self.resumed(), state)
+            (self.home / f".local/state/claude-resume/sessions/{SESSION}.json").unlink()
+
+    def test_the_same_terminal_again_and_another_session_change_nothing(self):
+        self.follow()
+        self.follow()
+        self.state["terminals"]["t1"]["state"] = "finished"
+        self.save()
+        self.follow("t2", session=NEXT)
+        self.assertEqual([], self.resumed())
+
+    def test_only_an_open_managed_execution_of_this_host_and_terminal_moves(self):
+        for other in ({"status": "finished"}, {"provenance": "external"}, {"host": "elsewhere"},
+                      {"hc": {"terminal": "t1", "created_ms": 99}}, {"tmux_pane": "%1"}):
+            self.state["tasks"]["task"] = [self.execution(**other)]
+            self.state["terminals"]["t1"]["state"] = "live"
+            self.save()
+            self.move()
+            self.assertEqual([], self.resumed(), other)
+
+    def test_a_reused_or_removed_old_terminal_changes_nothing_and_says_so(self):
+        for old in ({"state": "finished", "created_ms": 101}, None):
+            self.state["terminals"]["t1"] = {"state": "live", "created_ms": 100}
+            self.save()
+            self.follow()
+            self.state["terminals"].pop("t1")
+            if old:
+                self.state["terminals"]["t1"] = old
+            self.save()
+            self.follow("t2")
+            self.assertEqual([], self.resumed())
+            self.assertIn("cannot tell", self.said.pop())
+
+    def test_two_candidates_move_neither_and_name_the_commands(self):
+        self.state["tasks"]["other"] = [self.execution("other-01")]
+        self.save()
+        self.move()
+        self.assertEqual([], self.resumed())
+        for word in ("--execution-id task-01", "--execution-id other-01"):
+            self.assertIn(word, self.said[0])
+
+    def test_a_launched_session_moves_only_its_own_execution(self):
+        self.state["tasks"]["other"] = [self.execution("other-01")]
+        self.save()
+        self.move(own=("other", "other-01"))
+        self.assertEqual(1, len(self.resumed()))
+        self.assertIn("--execution-id other-01", self.resumed()[0])
+
+    def test_an_execution_of_an_ended_session_moves_only_if_it_names_this_one(self):
+        ended = [{"process_state": "session_ended"}]
+        self.state["tasks"]["task"] = [self.execution(external_observations=ended)]
+        self.save()
+        self.move()
+        self.assertEqual([], self.resumed())
+        self.state["tasks"]["task"] = [self.execution(external_observations=ended,
+                                                      session_references=[{"session_id": NEXT}])]
+        self.state["terminals"]["t1"]["state"] = "live"
+        self.save()
+        self.move(session=NEXT)
+        self.assertEqual(1, len(self.resumed()))
+
+    def test_another_sessions_execution_stays(self):
+        for references in ([{"tool": "claude", "session_id": NEXT}], []):
+            self.state["tasks"]["task"] = [self.execution(session_references=references)]
+            self.state["terminals"]["t1"]["state"] = "live"
+            self.save()
+            self.follow()
+            self.follow(session=NEXT)  # ran in t1 after it
+            self.end()
+            self.assertEqual([], self.resumed(), references)
+            self.assertIn("not moved", self.said.pop())
+
+    def test_another_tools_execution_stays(self):
+        self.state["tasks"]["task"] = [self.execution(session_references=[{"tool": "codex", "session_id": NEXT}])]
+        self.save()
+        self.move()
+        self.assertEqual([], self.resumed())
+
+    def test_a_stale_session_reference_moves_for_the_last_session_of_the_terminal(self):
+        self.state["tasks"]["task"] = [self.execution(session_references=[{"tool": "claude", "session_id": NEXT}])]
+        self.save()
+        self.follow(session=NEXT)  # the reference names a session that ran here earlier
+        self.move()
+        self.assertEqual(1, len(self.resumed()))
+
+    def test_a_waiting_execution_moves_and_a_handed_off_one_stays(self):
+        self.state["tasks"]["task"] = [self.execution(status="waiting", activity="handed off")]
+        self.save()
+        self.move()
+        self.assertEqual([], self.resumed())
+        self.state["tasks"]["task"] = [self.execution(status="waiting")]
+        self.state["terminals"]["t1"]["state"] = "live"
+        self.save()
+        self.move()
+        self.assertEqual(1, len(self.resumed()))
+
+    def test_inside_tmux_nothing_is_remembered(self):
+        self.env["TMUX_PANE"] = "%1"
+        self.move()
+        self.assertEqual([], self.resumed())
+        self.assertFalse((self.home / ".local/state/claude-resume/sessions").exists())
+
+    def test_a_move_that_did_not_take_is_tried_again(self):
+        self.state["refuse"] = True
+        self.save()
+        with self.assertRaises(OSError):
+            self.move()
+        with self.assertRaises(OSError):
+            self.follow("t2")
+        self.assertEqual(2, len(self.resumed()))
+
+    def test_the_reporter_survives_a_failing_tool(self):
+        (self.home / ".claude/sessions/5.json").write_text(json.dumps({"pid": 5, "sessionId": SESSION}))
+        (self.bin / "hc").write_text("#!/bin/sh\necho broken\n")
+        resume.Reporter(self.env, 5, {}).follow()
+        self.assertIn("execution not checked", (self.home / ".local/state/claude-resume/log").read_text())
 
 
 class Keep(Fixture):

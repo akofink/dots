@@ -331,6 +331,7 @@
     "manage": ["21f255cd4edd7ef2", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
     "managed_files": ["ee11a294abf1a9e5", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
     "own_dir": ["2e38a8175143f51b", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "save_history": ["ea8ab6b7ddaaec76", "resume-execution-rebind reviewer (Claude Sonnet)", "2026-12-31"],
     "state_dir": ["a30dc5be95a87892", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"]
   }
 }

@@ -11,6 +11,13 @@ report: the parked window's reporter watches for that, and the background sessio
 The reported command starts Claude through `launch`, so a session still comes back when a reboot left
 ~/.local/bin/claude pointing at a file that is gone.
 
+A session brought back in another terminal also keeps its akagent execution, which still names the ended one and
+would read as stalled. The reporter remembers the terminals a session ran in, and each terminal's last session.
+Once hc reports an earlier one finished, the one open execution bound to it, which names this session or was
+left there by it last, is moved here with `akagent task execution session resume`. That keeps its ID and records
+no outcome. Anything uncertain changes nothing and is logged. One limit: an execution naming no session, begun by
+another program in a terminal where Claude ran earlier, is taken for that Claude session's.
+
 A workaround to delete once Claude Code reports by itself. To tell: start `DOTS_CLAUDE_RESUME=0 claude` in a
 terminal under hc, then run `! python3 ~/.claude/hooks/claude-resume.py status` in it. A recorded command
 there is Claude Code's own.
@@ -33,6 +40,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -76,6 +84,8 @@ CARRIED = ("CLAUDE_CONFIG_DIR", "AKAGENT_TASK_ID", "AKAGENT_EXECUTION_ID", "AGEN
 LIMIT = 8192  # herdr-core's limit on one report, in bytes
 ARGUMENTS = 64  # and on the arguments in it
 LOG_LIMIT = 256 * 1024
+# How many terminals are remembered for one session.
+HISTORY = 8
 # The reported command: start through `launch` when the hook and a Python that runs are there, else plain claude, so
 # that a hook removed since the report never stops a resume. $0 is the hook.
 START = ('[ -f "$0" ] && python3 -c "" 2>/dev/null && exec python3 "$0" launch "$@"; '
@@ -318,16 +328,150 @@ def launch(env, words, execute=os.execve):
     execute(found, ["claude", *words], dict(env))
 
 
-def command(env, job, entry, argv, note):
-    """(the argument list to report, its folder), with an empty list to take the last report back, or None to
-    leave things as they are."""
+def resolved_session(env, entry):
+    """The session ID of the conversation a Claude process shows, or None."""
     session = entry.get("sessionId")
     moved = entry.get("parkedJobId")
     if moved:
         # The window is parked: its conversation goes on in that background job.
         session = next((other.get("sessionId") for pid, other in sessions(env)
                         if other.get("kind") == "bg" and other.get("jobId") == moved and alive(pid)), None)
-    if not isinstance(session, str) or not SESSION.fullmatch(session):
+    return session if isinstance(session, str) and SESSION.fullmatch(session) else None
+
+
+def tool(env, name, *words):
+    """Run an installed command line tool, without a terminal or input."""
+    path = shutil.which(name, path=env.get("PATH")) or str(Path(env.get("HOME") or Path.home()) / ".local/bin" / name)
+    return subprocess.run([path, *words], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+
+
+def answer(env, name, *words):
+    done = tool(env, name, *words)
+    if done.returncode:
+        raise OSError(f"{name} {' '.join(words[:3])} failed: {(done.stderr or done.stdout).strip()[:200]}")
+    return done.stdout
+
+
+def terminal_record(env, address):
+    """hc's record of a terminal, or None when hc says there is none."""
+    done = tool(env, "hc", "get", "--json", address)
+    if done.returncode and '"not_found"' in done.stdout + done.stderr:
+        return None
+    if done.returncode:
+        raise OSError(f"hc get {address} failed: {(done.stderr or done.stdout).strip()[:200]}")
+    return json.loads(done.stdout)
+
+
+def inspect(env, task):
+    return json.loads(answer(env, "akagent", "task", "inspect", task, "--format", "json")).get("executions") or []
+
+
+def bound_executions(env, terminals):
+    """(task, execution record) of each open managed execution of this host bound to one of these terminals."""
+    for row in json.loads(answer(env, "akagent", "task", "list", "--format", "json"))["tasks"]:
+        for execution in inspect(env, row["id"]):
+            bound = execution.get("hc") or {}
+            if (bound.get("terminal"), bound.get("created_ms")) in terminals and not execution.get("tmux_pane") \
+                    and execution.get("status") in ("active", "waiting", "blocked") \
+                    and execution.get("activity") != "handed off" and execution.get("provenance") == "managed" \
+                    and execution.get("host") == socket.gethostname():
+                yield row["id"], execution
+
+
+def session_ended(execution):
+    states = [seen.get("process_state") for seen in execution.get("external_observations") or []
+              if seen.get("process_state") in ("session_ended", "session_resumed")]
+    return states[-1:] == ["session_ended"]
+
+
+def save_history(path, terminals):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}")
+    temporary.write_text(json.dumps(terminals[-HISTORY:]))
+    os.replace(temporary, path)
+
+
+def read_history(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def terminals_of(path):
+    try:
+        return [(str(terminal), born) for terminal, born in read_history(path)]
+    except (ValueError, TypeError):
+        return []
+
+
+def last_session_path(env, terminal, born):
+    return own_dir(env) / "terminals" / f"{terminal}-{born}.json"
+
+
+def follow_execution(env, session, own, note):
+    """Remember that this session runs in this terminal, and move here the akagent execution it left bound to an
+    earlier one that hc reports finished. `own` is the (task, execution) a launched session was given."""
+    if env.get("TMUX") or env.get("TMUX_PANE"):
+        return  # HC_TERMINAL_ID is then the terminal the tmux server started in, not this session's
+    address = env["HC_TERMINAL_ID"]
+    record = terminal_record(env, address)
+    if not record or record.get("state") != "live":
+        return
+    here = (address, record.get("created_ms"))
+    path = own_dir(env) / "sessions" / f"{session}.json"
+    earlier = [item for item in terminals_of(path) if item != here]
+    save_history(path, [*earlier, here])
+    save_history(last_session_path(env, *here), [session])
+    ended, settled = set(), set()
+    for was in earlier:
+        old = terminal_record(env, was[0])
+        if not old or old.get("created_ms") != was[1]:
+            note(f"cannot tell whether terminal {was[0]} of session {session} finished, hc has no record of it; "
+                 "no execution changed")
+            settled.add(was)
+        elif old.get("state") == "finished":
+            ended.add(was)
+    found = list(bound_executions(env, ended)) if ended else []
+    if own:
+        found = [(task, execution) for task, execution in found if (task, execution["id"]) == own]
+    moving = []
+    for task, execution in found:
+        referenced = any(ref.get("session_id") == session for ref in execution.get("session_references") or [])
+        command = (f"akagent task execution session resume --tool claude --session-id {session} "
+                   f"--task-id {task} --execution-id {execution['id']}")
+        bound = execution["hc"]
+        tools = {ref.get("tool") for ref in execution.get("session_references") or []}
+        last = read_history(last_session_path(env, bound["terminal"], bound["created_ms"])) == [session]
+        # Another tool's session is not seen here, so it would not replace this one as the terminal's last.
+        if not referenced and (session_ended(execution) or tools - {"claude"} or not last):
+            why = "a session that ended" if session_ended(execution) else \
+                "another session" if tools else "a terminal this session was not the last in"
+            note(f"execution {execution['id']} belongs to {why}; not moved. If it is this one's: {command}")
+        else:
+            moving.append((task, execution["id"], command))
+    if len(moving) > 1:
+        note("several executions are bound to finished terminals of this session; none moved. For each that is "
+             f"this session's: {'; '.join(command for _, _, command in moving)}")
+    elif moving:
+        task, identity, command = moving[0]
+        answer(env, "akagent", *command.split()[1:])
+        now = next((row.get("hc") or {} for row in inspect(env, task) if row.get("id") == identity), {})
+        if (now.get("terminal"), now.get("created_ms")) != here:
+            note(f"execution {identity} was not moved to terminal {address}; to retry, run there: {command}")
+            return
+        note(f"moved execution {identity} of task {task} to terminal {address}")
+    settled |= ended
+    if settled:  # read again: another reporter of this session may have added a terminal
+        save_history(path, [item for item in terminals_of(path) if item not in settled])
+
+
+def command(env, job, entry, argv, note):
+    """(the argument list to report, its folder), with an empty list to take the last report back, or None to
+    leave things as they are."""
+    moved = entry.get("parkedJobId")
+    session = resolved_session(env, entry)
+    if not session:
         return None
     resumable = has_messages(Path(job["transcripts"]) / f"{session}.jsonl")
     if moved and not resumable:
@@ -459,6 +603,18 @@ class Reporter:
         self.write(device, data)
         return True
 
+    def follow(self):
+        """Keep the akagent execution on this terminal. A failure here changes nothing else."""
+        try:
+            entry = registry(self.env, self.pid)
+            session = entry and resolved_session(self.env, entry)
+            if session:
+                launched = self.job.get("env", {})
+                own = (launched.get("AKAGENT_TASK_ID"), launched.get("AKAGENT_EXECUTION_ID"))
+                follow_execution(self.env, session, own if all(own) else None, self.note)
+        except Exception as error:
+            self.note(f"execution not checked: {type(error).__name__}: {str(error)[:200]}")
+
     def attempt(self):
         """Report once; the parked() state the report answers, or False when nothing was written."""
         try:
@@ -484,12 +640,14 @@ class Reporter:
             answered = self.attempt()
             if answered is not False:
                 reported = answered
+            self.follow()
         while self.current():
             self.sleep(WATCH)
             if self.current() and self.parked() != reported:
                 answered = self.attempt()
                 if answered is not False:
                     reported = answered
+                self.follow()
 
 
 def job_for(env, data):
