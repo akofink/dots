@@ -8,6 +8,10 @@ action_list_helper=${DOTS_ACTION_LIST_HELPER:-"$(cd -- "$(dirname -- "${BASH_SOU
 if [[ -f "$action_list_helper" ]]; then
   python3 "$action_list_helper"
 fi
+# This script is run through a symlink in ~/.local/bin, so its helper is beside the link's target.
+self=${BASH_SOURCE[0]}
+[[ -L "$self" ]] && self=$(readlink "$self")
+python3 "$(dirname -- "$self")/cli-link-check.py" || true
 if [[ -s "$pending" ]]; then
   printf 'Dots setup pending interactive modules: %s\n' "$(<"$pending")"
   rm -f "$pending"

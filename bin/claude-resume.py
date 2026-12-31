@@ -8,6 +8,9 @@ interactive session of an hc terminal: `claude <launch flags> --resume <session>
 A conversation moved to the background (/bg, left arrow) goes on under another session ID, which is the one to
 report: the parked window's reporter watches for that, and the background session's hook corrects the record.
 
+The reported command starts Claude through `launch`, so a session still comes back when a reboot left
+~/.local/bin/claude pointing at a file that is gone.
+
 A workaround to delete once Claude Code reports by itself. To tell: start `DOTS_CLAUDE_RESUME=0 claude` in a
 terminal under hc, then run `! python3 ~/.claude/hooks/claude-resume.py status` in it. A recorded command
 there is Claude Code's own.
@@ -15,6 +18,8 @@ there is Claude Code's own.
     hook            run by Claude Code; returns at once and never fails the session
     report <pid>    the detached reporter the hook starts
     status [pid]    what the core has recorded for a Claude process
+    launch [flag...]  run by the reported command: start `claude`, or with a dead launcher link the newest
+                    installed version that runs
     install|remove  the entries in ~/.claude/settings.json
 """
 import base64
@@ -25,6 +30,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -249,6 +255,44 @@ def saved_launch(env, child, terminal):
     return record if isinstance(record, dict) and record.get("terminal") == terminal else None
 
 
+def installed_versions(home):
+    """Claude Code's installed version files, newest first."""
+    found = [path for path in (home / ".local/share/claude/versions").glob("*")
+             if re.fullmatch(r"\d+(\.\d+)*", path.name)]
+    return sorted(found, key=lambda path: [int(part) for part in path.name.split(".")], reverse=True)
+
+
+def runs(path):
+    try:
+        return subprocess.run([str(path), "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def launch(env, words, execute=os.execve):
+    """Start Claude with these words. The link is left as it is: it belongs to Claude Code's installer, whose
+    updater points it back by itself once an interactive session runs."""
+    home = Path(env.get("HOME") or Path.home())
+    link = home / ".local/bin/claude"
+    dead = link.is_symlink() and not link.exists()
+    found = None if dead else shutil.which("claude", path=env.get("PATH"))
+    if not found:
+        found = next((str(path) for path in installed_versions(home) if runs(path)), None)
+        why = f"{link} points at {os.readlink(link)}, which is gone" if dead else "claude is not on PATH"
+        if not found:
+            message = f"claude-resume: {why}, and no version under ~/.local/share/claude/versions runs."
+            print(message, file=sys.stderr, flush=True)
+            log(env, message)
+            sys.exit(127)
+        message = f"claude-resume: {why}; started {found} instead."
+        if dead:
+            message += f" If the link stays broken: ln -sfn {shlex.quote(found)} {shlex.quote(str(link))}"
+        print(message, file=sys.stderr, flush=True)
+        log(env, message)
+    execute(found, ["claude", *words], dict(env))
+
+
 def command(env, job, entry, argv, note):
     """(the argument list to report, its folder), with an empty list to take the last report back, or None to
     leave things as they are."""
@@ -279,7 +323,10 @@ def command(env, job, entry, argv, note):
     if not folder:
         return None
     variables = [f"{name}={value}" for name, value in job.get("env", {}).items() if value.isprintable()]
-    head = (["env", *variables] if variables else []) + ["claude"]
+    script = Path(env.get("HOME") or Path.home()) / ".claude/hooks/claude-resume.py"
+    # Without the installed hook (a run from a checkout) there is nothing to start through.
+    start = ["python3", str(script), "launch"] if script.is_file() else ["claude"]
+    head = (["env", *variables] if variables else []) + start
     tail = ["--resume", session] if resumable else []
     groups = carried_flags(argv, note, ARGUMENTS - len(head) - len(tail))
     return [*head, *(word for group in groups for word in group), *tail], folder
@@ -608,6 +655,8 @@ def main(argv):
             Reporter(dict(os.environ), int(argv[1]), json.load(sys.stdin)).run()
         except Exception as error:  # detached: the log is the only place to say it
             log(os.environ, f"reporter failed: {type(error).__name__}: {str(error)[:200]}")
+    elif action == "launch":
+        launch(os.environ, argv[1:])
     elif action == "status":
         pid = argv[1] if len(argv) > 1 else os.environ.get("CLAUDE_PID", "")
         for session, words, folder in status(os.environ, pid):
@@ -618,7 +667,7 @@ def main(argv):
         except (OSError, ValueError, TypeError, AttributeError) as error:
             sys.exit(f"Claude resume hook {action} failed: {error}")
     else:
-        sys.exit("usage: claude-resume.py hook|report <pid>|status [pid]|install|remove")
+        sys.exit("usage: claude-resume.py hook|report <pid>|status [pid]|launch [flag...]|install|remove")
 
 
 if __name__ == "__main__":

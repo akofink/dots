@@ -146,6 +146,61 @@ class FakeCore(Fixture):
             self.assertEqual([], reports(self.read(master, lambda data: b"\x1b]7577" in data, seconds=3)))
 
 
+class Launch(Fixture):
+    """What the reported command runs, with a launcher link a reboot may have left dead."""
+
+    def setUp(self):
+        super().setUp()
+        self.link = self.home / ".local/bin/claude"
+        self.link.parent.mkdir(parents=True)
+        self.versions = self.home / ".local/share/claude/versions"
+        self.versions.mkdir(parents=True)
+        self.env["PATH"] = f"{self.link.parent}:/usr/bin:/bin"
+
+    def version(self, name, status=0):
+        path = self.versions / name
+        path.write_text(f"#!/bin/sh\nexit {status}\n")
+        path.chmod(0o755)
+        return path
+
+    def launch(self):
+        started, said = [], io.StringIO()
+        with redirect_stderr(said):
+            resume.launch(self.env, ["--resume", SESSION], execute=lambda *call: started.append(call[:2]))
+        return started, said.getvalue()
+
+    def test_a_good_link_is_started_without_a_word(self):
+        self.link.symlink_to(self.version("2.1.9"))
+        self.version("2.1.10")
+        self.assertEqual(([(str(self.link), ["claude", "--resume", SESSION])], ""), self.launch())
+
+    def test_a_dead_link_starts_the_newest_version_that_runs_and_says_so(self):
+        self.version("2.1.9")
+        good = self.version("2.1.10")
+        self.version("2.1.11", status=1)
+        self.link.symlink_to(self.root / "cleared/2.1.12")
+        started, said = self.launch()
+        self.assertEqual([(str(good), ["claude", "--resume", SESSION])], started)
+        self.assertIn("which is gone", said)
+        self.assertIn("which is gone", (self.home / ".local/state/claude-resume/log").read_text())
+        self.assertEqual(str(self.root / "cleared/2.1.12"), os.readlink(self.link), "the link is not repaired")
+
+    def test_with_nothing_that_runs_it_says_so_and_fails(self):
+        self.link.symlink_to(self.root / "cleared")
+        with self.assertRaises(SystemExit) as stopped:
+            self.launch()
+        self.assertEqual(127, stopped.exception.code)
+
+    def test_the_report_starts_through_the_installed_hook(self):
+        self.talk()
+        script = self.home / ".claude/hooks/claude-resume.py"
+        script.parent.mkdir(parents=True)
+        script.symlink_to(SCRIPT)
+        job = {"transcripts": str(self.transcripts), "cwd": str(self.cwd), "project": str(self.cwd), "env": {}}
+        argv, _ = resume.command(self.env, job, {"sessionId": SESSION}, ["claude", "--model", "haiku"], print)
+        self.assertEqual(["python3", str(script), "launch", "--model", "haiku", "--resume", SESSION], argv)
+
+
 class Command(Fixture):
     def command(self, argv, job=None, entry=None):
         job = job or {"transcripts": str(self.transcripts), "cwd": str(self.cwd), "project": str(self.cwd), "env": {}}
