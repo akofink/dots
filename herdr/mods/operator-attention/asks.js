@@ -59,9 +59,16 @@ export function toggle(ask, picked, key) {
   return (ask.choices ?? []).map((c) => c.key).filter((k) => (k === key ? !has : picked.includes(k)));
 }
 
-/** `value` is a key for "one", a list of keys for "many", a string for "text". */
-export function ready(ask, value) {
+/** Whether nothing is picked on a choice ask and a note is typed: the note is then the answer. */
+export function noteOnly(ask, value, note) {
   const kind = answerKind(ask);
+  return (kind === "one" || kind === "many") && !value?.length && noteText(note) !== "";
+}
+
+/** `value` is a key for "one", a list of keys for "many", a string for "text". */
+export function ready(ask, value, note) {
+  const kind = answerKind(ask);
+  if (noteOnly(ask, value, note)) return true;
   if (kind === "one") return Boolean(value);
   if (kind === "many") {
     const { min, max } = bounds(ask);
@@ -71,9 +78,9 @@ export function ready(ask, value) {
 }
 
 /** Why Send is off, for its tooltip, or undefined when it can send. */
-export function sendHint(ask, value, { sending, blocked }) {
+export function sendHint(ask, value, { sending, blocked, note }) {
   if (sending) return "Sending…";
-  if (!ready(ask, value)) return answerKind(ask) === "text" ? "Type an answer first" : "Pick an answer first";
+  if (!ready(ask, value, note)) return answerKind(ask) === "text" ? "Type an answer first" : "Pick an answer or type a note first";
   return blocked?.text;
 }
 
@@ -118,11 +125,12 @@ export function noteBlock(ask, note, written) {
   return null;
 }
 
-/** A note rides on an answer; on its own it sends nothing. */
+/** A note rides on a pick; with nothing picked on a choice ask it is the whole answer. */
 export function answerCommand(ask, value, note) {
   const kind = answerKind(ask);
   const text = noteText(note);
-  return askCommand("operator", "answer", ask.id, FLAG[kind], kind === "many" ? value.join(",") : value,
+  const picked = noteOnly(ask, value, note) ? [] : [FLAG[kind], kind === "many" ? value.join(",") : value];
+  return askCommand("operator", "answer", ask.id, ...picked,
     ...(text ? ["--note", text] : []), "--expected-revision", revision(ask), "--format", "json");
 }
 

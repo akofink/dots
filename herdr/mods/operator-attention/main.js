@@ -333,7 +333,7 @@ export default class OperatorAttention extends View {
       const kind = answerKind(ask);
       if (kind === "one" || kind === "many") {
         wanted.notes.add(slotKey(ask));
-        give(this.notes, slotKey(ask), noteId(ask), ask, "Optional note, sent with your answer", 2);
+        give(this.notes, slotKey(ask), noteId(ask), ask, "Note for the agent", 2);
       } else if (kind === "text") {
         wanted.drafts.add(slotKey(ask));
         if (card || textOf(draftId(ask))) give(this.drafts, slotKey(ask), draftId(ask), ask, "Your answer", 4);
@@ -854,7 +854,8 @@ export default class OperatorAttention extends View {
     const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written)
       : early ? { kind: "stale", text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." } : null;
     if (draft) draft.drawn = ask.revision;
-    const hint = sendHint(ask, value, { sending: Boolean(busy), blocked });
+    const hint = sendHint(ask, value, { sending: Boolean(busy), blocked,
+      note: kind === "text" ? "" : textOf(noteId(ask)) });
     const box = (name, state) => div().id(`${id}-${name}`).w_full().p(4).rounded(5).border(1).border_color(t.input)
       .text_color(t.foreground).on_click((_e, cx) => cx.stop_propagation()).child(Textarea.new(state.input));
     const fields = [
@@ -866,7 +867,8 @@ export default class OperatorAttention extends View {
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => {
             cx.stop_propagation();
-            ui.picks[key] = kind === "many" ? toggle(ask, picked, c.key) : c.key;
+            // A second click takes a single pick back, so a note can go alone.
+            ui.picks[key] = kind === "many" ? toggle(ask, picked, c.key) : picked === c.key ? undefined : c.key;
             publish();
             cx.notify();
           })
@@ -874,7 +876,7 @@ export default class OperatorAttention extends View {
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(c.label))
           .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended"))))),
       draft && box("draft", draft),
-      note && div().text_color(t.dim).child("Note (optional)"),
+      note && div().text_color(t.dim).child("Note (optional with a pick; sends alone without one)"),
       note && box("note", note),
       blocked && div().text_color(t.blocked).child(blocked.text),
       failure && div().text_color(t.blocked).child(failure),
@@ -888,7 +890,7 @@ export default class OperatorAttention extends View {
           if (note) commit(note);
           const answer = kind === "text" ? textOf(draftId(ask)) : value;
           const words = kind === "text" ? "" : textOf(noteId(ask));
-          if (!ready(ask, answer)) return;
+          if (!ready(ask, answer, words)) return;
           const held = kind === "text" ? (ui.texts[draftId(ask)]?.revision ?? ask.revision) !== ask.revision
             : noteBlock(ask, words, ui.texts[noteId(ask)]?.revision ?? ask.revision);
           if (held) cx.notify();

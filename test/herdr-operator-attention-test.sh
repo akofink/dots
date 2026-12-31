@@ -44,7 +44,7 @@ assert.deepEqual([a.stepIndex(0, 3), a.stepIndex(2, 3), a.stepIndex(0, 3, true),
 // Why Send is off, in the order the person can act on it.
 const hintFor = (value, extra) => a.sendHint(fresh, value, { sending: false, blocked: null, ...extra });
 assert.equal(hintFor("y", { sending: true }), "Sending…");
-assert.equal(hintFor(undefined), "Pick an answer first");
+assert.equal(hintFor(undefined), "Pick an answer or type a note first");
 assert.equal(a.sendHint({ ...fresh, type: "text" }, " ", {}), "Type an answer first");
 assert.equal(hintFor("y", { blocked: { text: "Too long" } }), "Too long");
 assert.equal(hintFor("y"), undefined);
@@ -165,7 +165,12 @@ assert.deepEqual(a.inspectArgv("task-9").slice(-4), ["akagent", "task", "inspect
 const noted = { id: "n", revision: 2, type: "confirm", choices: [{ key: "y", label: "yes" }] };
 assert.deepEqual(a.answerCommand(noted, "y", "  only after CI\nand not Friday \n")[1].slice(-8), ["--choice", "y", "--note", "only after CI\nand not Friday", "--expected-revision", "2", "--format", "json"]);
 for (const blank of [undefined, "", "  \n"]) assert.ok(!a.answerCommand(noted, "y", blank)[1].includes("--note"));
-assert.ok(!a.ready(noted, undefined), "a note alone is not an answer");
+// With nothing picked, a note alone is the answer and names no choice.
+assert.ok(a.ready(noted, undefined, "neither") && !a.ready(noted, undefined, " \n"));
+assert.deepEqual(a.answerCommand(noted, undefined, " neither ")[1].slice(-8), ["answer", "n", "--note", "neither", "--expected-revision", "2", "--format", "json"]);
+assert.ok(a.ready({ ...noted, type: "multi" }, [], "none of these"));
+assert.ok(!a.answerCommand({ ...noted, type: "multi" }, [], "none of these")[1].includes("--choices"));
+assert.ok(!a.ready({ ...many, min: 2 }, ["a"], "half"), "a pick below the minimum is not a note alone");
 assert.equal(a.noteBlock(noted, "x".repeat(1024), 2), null);
 assert.equal(a.noteBlock(noted, "x".repeat(1025), 2).kind, "long");
 assert.equal(a.noteBlock(noted, "é".repeat(513), 2).text, "The note is 1026 bytes; the limit is 1024. Shorten it to send.");
@@ -663,7 +668,7 @@ const opens = (label, how, id = "q") => {
   press(row(panel, id), label, how);
   return overlays.length - before;
 };
-for (const label of ["Ship it?", "The full detail", "Note (optional)"]) assert.equal(opens(label), 1, label);
+for (const label of ["Ship it?", "The full detail", "Note (optional with a pick; sends alone without one)"]) assert.equal(opens(label), 1, label);
 assert.equal(opens("The full detail", { to: { x: 12, y: 11 } }), 1, "a shaky click is a click");
 assert.equal(opens("The full detail", { to: { x: 90, y: 10 } }), 0, "a text selection");
 for (const label of ["yYes", `box:${words}`, "Send", "Dismiss"]) assert.equal(opens(label), 0, label);
@@ -704,12 +709,25 @@ closed.length = 0;
 const sendOf = (node) => find(node, "Send");
 store.ui.picks = {};
 const offSend = (node, hint) => assert.deepEqual([sendOf(node).hint, sendOf(node).dashed], [hint, true]);
-offSend(row(panel, "q"), "Pick an answer first");
+type(panel, "/q", "");
+offSend(row(panel, "q"), "Pick an answer or type a note first");
 click(start({ part: "card", slot: "/q" }).render(cx), "Close");
 assert.deepEqual(store.ui.picks, {}, "opening and closing picks nothing");
-offSend(row(panel, "q"), "Pick an answer first");
+offSend(row(panel, "q"), "Pick an answer or type a note first");
 click(row(panel, "q"), "Send");
 assert.equal(store.ui.jobs.length, 0);
+closed.length = 0;
+// A typed note turns Send on, and goes alone once a pick is taken back.
+type(panel, "/q", "ask me tomorrow");
+assert.ok(!("dashed" in sendOf(row(panel, "q"))));
+click(row(panel, "q"), "yYes");
+click(row(panel, "q"), "yYes");
+click(row(panel, "q"), "Send");
+assert.ok(store.ui.jobs[0].command[1].join(" ").includes("answer q --note ask me tomorrow --expected-revision"));
+store.ui.jobs.length = 0;
+store.ui.busy = null;
+store.ui.picks = {};
+type(panel, "/q", words);
 closed.length = 0;
 
 // Every word of the large view can be selected.
@@ -753,7 +771,7 @@ const unopened = (id) => text(row(panel, id)).includes("Card not opened yet");
 publishAsks([...raw, gate]);
 panel.syncBoxes(cx);
 assert.ok(unopened("g") && !unopened("q"), "only an ask with a card says so");
-offSend(row(panel, "g"), "Pick an answer first");
+offSend(row(panel, "g"), "Pick an answer or type a note first");
 click(row(panel, "g"), "yYes");
 assert.ok(!("hint" in sendOf(row(panel, "g"))) && !("dashed" in sendOf(row(panel, "g"))));
 click(row(panel, "g"), "Send");
@@ -775,7 +793,7 @@ click(row(panel, "g"), "yYes");
 const drawnBefore = row(panel, "g");
 publishAsks([...raw, { ...gate, revision: 2 }]);
 assert.ok(unopened("g"));
-offSend(row(panel, "g"), "Pick an answer first");
+offSend(row(panel, "g"), "Pick an answer or type a note first");
 click(drawnBefore, "Send");
 assert.equal(store.ui.jobs.length, 0, "the old Send sends nothing");
 assert.equal(store.ui.failures["/g"], "This ask closed or changed; nothing was sent.");
