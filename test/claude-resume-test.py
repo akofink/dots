@@ -189,6 +189,14 @@ class Launch(Fixture):
         self.assertIn("which is gone", (self.home / ".local/state/claude-resume/log").read_text())
         self.assertEqual(str(self.root / "cleared/2.1.12"), os.readlink(self.link), "the link is not repaired")
 
+    def test_an_unwritable_state_folder_still_starts_claude(self):
+        good = self.version("2.1.10")
+        self.link.symlink_to(self.root / "cleared")
+        (self.home / ".local/state").write_text("a file where the folder belongs")
+        started, said = self.launch()
+        self.assertEqual([(str(good), ["claude", "--resume", SESSION])], started)
+        self.assertIn("which is gone", said)
+
     def test_with_no_version_another_claude_on_path_is_started(self):
         self.link.symlink_to(self.root / "cleared")
         other = self.bin / "claude"

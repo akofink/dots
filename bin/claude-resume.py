@@ -277,14 +277,14 @@ def runs(path):
 
 def named_claude(env, version):
     """A path to this version file whose name is `claude`: hc and ps name a process after the file it ran."""
-    path = own_dir(env) / "bin" / version.name / "claude"
     try:
+        path = own_dir(env) / "bin" / version.name / "claude"
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.is_symlink():
             path.symlink_to(version)
+        return str(path if path.exists() else version)
     except OSError:
-        pass
-    return str(path if path.exists() else version)
+        return str(version)
 
 
 def launch(env, words, execute=os.execve):

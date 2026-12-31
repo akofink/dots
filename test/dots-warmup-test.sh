@@ -93,6 +93,12 @@ grep -q 'shared action' "$tmp/report.out"
 assert_no_match grep -q 'akwin action' "$tmp/report.out"
 grep -q '^Dots setup pending interactive modules:' "$tmp/report.out"
 grep -q '^Dots background warmup failed: warmup.log$' "$tmp/report.err"
+# As installed: run through a link in another folder, the helpers are still found.
+mkdir -p "$tmp/linked"
+ln -s "$repo/bin/dots-warmup-report.sh" "$tmp/linked/dots-warmup-report"
+PERSONAL_ACTION_LIST_FILE="$tmp/actions/source.md" PERSONAL_ACTION_HOST=akmac \
+  XDG_STATE_HOME="$tmp/pending-state" HOME="$tmp/home" PATH=/usr/bin:/bin "$tmp/linked/dots-warmup-report" > "$tmp/linked.out"
+grep -q 'akmac action' "$tmp/linked.out"
 PERSONAL_ACTION_LIST_FILE="$tmp/actions/source.md" PERSONAL_ACTION_HOST=akmac \
   XDG_STATE_HOME="$tmp/pending-state" HOME="$tmp/home" PATH=/usr/bin:/bin bash "$repo/bin/dots-warmup-report.sh" > "$tmp/report-again.out" 2> "$tmp/report-again.err"
 grep -q 'akmac action' "$tmp/report-again.out"
