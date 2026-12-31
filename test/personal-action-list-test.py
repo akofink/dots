@@ -64,10 +64,26 @@ class PersonalActionListTests(unittest.TestCase):
             result = self.run_helper(path, machine_class="work")
             self.assertEqual(result.stdout, "")
 
-    def test_missing_file_prints_nothing(self) -> None:
+    def test_missing_file_prints_one_line_on_a_personal_machine(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            result = self.run_helper(Path(tmp) / "missing.md")
-            self.assertEqual(result.stdout, "")
+            missing = Path(tmp) / "missing.md"
+            self.assertEqual(self.run_helper(missing).stdout, f"Personal action list not found: {missing}\n")
+            self.assertEqual(self.run_helper(missing, machine_class="agent").stdout, "")
+
+    def run_unconfigured(self, root: Path) -> str:
+        env = {"PATH": os.environ["PATH"], "HOME": str(root), "PERSONAL_ACTION_HOST": "akwin"}
+        return subprocess.run(["python3", str(SCRIPT)], env=env, text=True, capture_output=True, check=True).stdout
+
+    def test_without_a_pointer_the_notes_checkout_names_the_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(self.run_unconfigured(root), "Personal action list not found: nothing names it\n")
+            notes = root / "dev/repos/notes"
+            (notes / "agents").mkdir(parents=True)
+            (notes / "agents/personal-action-list-path").write_text("list.md\n")
+            (notes / "list.md").write_text(
+                "## Machine-wide actions (by host)\n### Operator actions\n#### akwin\n- [ ] default action\n")
+            self.assertIn("default action", self.run_unconfigured(root))
 
 
 if __name__ == "__main__":

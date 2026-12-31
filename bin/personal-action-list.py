@@ -10,16 +10,23 @@ import sys
 
 
 def action_file() -> Path | None:
+    """The list: named by the environment, else by this machine's pointer, else by the one the notes checkout
+    carries (a path relative to it), so that a new machine needs no setting."""
     configured = os.environ.get("PERSONAL_ACTION_LIST_FILE")
     if configured:
         return Path(configured).expanduser()
     config_home = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))).expanduser()
     pointer = Path(os.environ.get("DOTS_PERSONAL_ACTION_POINTER", str(config_home / "dots" / "personal-action-list-path"))).expanduser()
-    try:
-        target = pointer.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return Path(target).expanduser() if target else None
+    notes = Path(os.environ.get("NOTES_REPO") or Path.home() / "dev/repos/notes").expanduser()
+    for source in (pointer, notes / "agents/personal-action-list-path"):
+        try:
+            target = source.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if target:
+            path = Path(target).expanduser()
+            return path if path.is_absolute() or source == pointer else notes / path
+    return None
 
 
 def selected_host() -> str:
@@ -59,10 +66,13 @@ def read_actions(path: Path, host: str) -> list[tuple[str, str]]:
 
 
 def main() -> int:
-    if os.environ.get("MACHINE_CLASS", "personal").strip().lower() == "work":
+    machine_class = os.environ.get("MACHINE_CLASS", "personal").strip().lower()
+    if machine_class == "work":
         return 0
     path = action_file()
-    if path is None:
+    if path is None or not path.is_file():
+        if machine_class == "personal":
+            print(f"Personal action list not found: {path or 'nothing names it'}")
         return 0
     actions = read_actions(path, selected_host())
     if actions:
