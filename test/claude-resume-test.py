@@ -49,7 +49,8 @@ sys.stdin.readline()
 
 class Fixture(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        # A detached reporter can still be writing its state for a moment after its fake claude is killed.
+        temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.home = self.root / "home"
