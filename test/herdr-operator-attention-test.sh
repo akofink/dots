@@ -171,6 +171,7 @@ assert.deepEqual(a.answerCommand(noted, undefined, " neither ")[1].slice(-8), ["
 assert.ok(a.ready({ ...noted, type: "multi" }, [], "none of these"));
 assert.ok(!a.answerCommand({ ...noted, type: "multi" }, [], "none of these")[1].includes("--choices"));
 assert.ok(!a.ready({ ...many, min: 2 }, ["a"], "half"), "a pick below the minimum is not a note alone");
+assert.match(a.sendHint({ ...many, min: 2 }, ["a"], { note: "half" }), /^Pick at least 2, or clear the picks/);
 assert.equal(a.noteBlock(noted, "x".repeat(1024), 2), null);
 assert.equal(a.noteBlock(noted, "x".repeat(1025), 2).kind, "long");
 assert.equal(a.noteBlock(noted, "é".repeat(513), 2).text, "The note is 1026 bytes; the limit is 1024. Shorten it to send.");

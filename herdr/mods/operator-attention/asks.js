@@ -80,7 +80,12 @@ export function ready(ask, value, note) {
 /** Why Send is off, for its tooltip, or undefined when it can send. */
 export function sendHint(ask, value, { sending, blocked, note }) {
   if (sending) return "Sending…";
-  if (!ready(ask, value, note)) return answerKind(ask) === "text" ? "Type an answer first" : "Pick an answer or type a note first";
+  if (!ready(ask, value, note)) {
+    if (answerKind(ask) === "text") return "Type an answer first";
+    // Some picks, but too few: a note does not go alone beside them.
+    if (value?.length && answerKind(ask) === "many") return `Pick at least ${bounds(ask).min}, or clear the picks to send a note alone`;
+    return "Pick an answer or type a note first";
+  }
   return blocked?.text;
 }
 
