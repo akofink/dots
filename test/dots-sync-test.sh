@@ -478,6 +478,8 @@ cat > "$advance_repo/bin/dots-warmup.sh" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   setup)
+    [[ -z "${WARMUP_ORIGIN:-}" ]] ||
+      printf '%s %s\n' "${HC_SCOPE-unset}" "$(ps -o pgid= -p "$$" | tr -d ' ')" > "$WARMUP_ORIGIN"
     [[ -r "$XDG_STATE_HOME/dots-sync/lock/owner" ]] && printf 'setup-locked\n' >> "$WARMUP_MARKER"
     ;;
   update)
@@ -542,7 +544,20 @@ XDG_STATE_HOME="$legacy_state" DOTS_REPO="$advance_repo" NOTES_REPO="$advance_no
   assertion_failed 'legacy warmup did not run setup and update in order'
 [[ ! -e "$legacy_state/dots-sync/lock" && ! -e "$legacy_state/dots-sync/warmup-lock" ]] ||
   assertion_failed 'legacy warmup left a lock behind'
-unset WARMUP_MARKER WARMUP_RELEASE
+
+# `hc exec` ends the caller's process group and whatever carries its HC_SCOPE; the warmup has neither.
+: > "$WARMUP_MARKER"
+: > "$WARMUP_RELEASE"
+export WARMUP_ORIGIN="$tmpdir/warmup-origin"
+push_incoming scoped
+HC_SCOPE=fixture-scope advance_sync --quiet
+wait_for 'rg -q update-end "$WARMUP_MARKER"'
+read -r warmup_scope warmup_group < "$WARMUP_ORIGIN"
+[[ $warmup_scope == unset ]] || assertion_failed 'the warmup kept the HC_SCOPE that hc exec ends it by'
+[[ $warmup_group != "$(ps -o pgid= -p "$$" | tr -d ' ')" ]] ||
+  assertion_failed "the warmup stayed in its caller's process group"
+wait_for '[[ ! -e "$advance_state/dots-sync/warmup-lock" && ! -e "$advance_state/dots-sync/lock" ]]'
+unset WARMUP_MARKER WARMUP_RELEASE WARMUP_ORIGIN
 
 # A conflicting upstream notes rebase is aborted cleanly so publication can be retried.
 conflict_notes=$(setup_repo conflict-notes)

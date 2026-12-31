@@ -221,7 +221,7 @@
     "process_start_time": ["39ddcdbd0c47a146", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "read_captured": ["4d8d379b002a96b8", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "region: --no-prune option": ["14d956f68985ede4", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
-    "region: expire": ["fb9a371b1e6fe2be", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
+    "region: expire": ["f82c5872003ca877", "warmup-exec-akwin-20261231 reader (Claude Sonnet)", "2026-12-31"],
     "region: prune": ["feb8b1b7e101ce59", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "release_lock": ["d3d67e9d88377be2", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],
     "run_captured": ["49cb111765d7f09b", "read-record-check-akwin-20261225 (Claude Sonnet)", "2026-12-25"],

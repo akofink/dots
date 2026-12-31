@@ -359,6 +359,13 @@ if [[ "$warmup_child" -eq 1 ]]; then
   exit "$warmup_status"
 fi
 
+# Starts a command that outlives this sync, appending its output to the first argument. `hc exec` ends
+# the process group it started and, on Linux, any process still carrying HC_SCOPE. The inner bash is
+# started without HC_SCOPE so that no child ever shows it, and `set -m` gives the job its own group.
+detach() {
+  env -u HC_SCOPE bash -c 'set -m; log=$1; shift; nohup "$@" >> "$log" 2>&1 </dev/null &' detach "$@"
+}
+
 sync_started=$(now_ms)
 if ! acquire_lock; then
   exit 1
@@ -746,13 +753,13 @@ if (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 && "$ho
 elif (( sync_status == 0 && sync_advanced == 1 )) && [[ "$notes_only" != 1 ]]; then
   warmup=started
   warmup_log="$state_dir/warmup.log"
-  nohup "$dots_repo/bin/dots-sync.sh" --warmup-child >> "$warmup_log" 2>&1 </dev/null &
+  detach "$warmup_log" "$dots_repo/bin/dots-sync.sh" --warmup-child
 fi
 
 # Retention expiry takes minutes, and `notes-task publish` waits for this sync while holding its lock: it runs
 # on its own, after this one. It keeps two expiry runs apart itself and logs each removal to retention.log.
 if (( expire )); then
-  NOTES_REPO="$notes_repo" nohup python3 "$notes_task" expire >> "$state_dir/expire.log" 2>&1 </dev/null &
+  NOTES_REPO="$notes_repo" detach "$state_dir/expire.log" python3 "$notes_task" expire
 fi
 
 result=ok
