@@ -45,23 +45,45 @@ class Check(unittest.TestCase):
         self.out = out.getvalue()
         return code
 
+    def wait_minutes(self):
+        return (float((self.tmp / "ask-after").read_text()) - time.time()) / 60
+
     def test_low_windows_and_large_cache_drops_once_per_cooldown(self):
         self.assertEqual(0, self.check())
         self.assertIn("Windows had 3.0 GiB available, 10.0 GiB", self.out)
+        self.assertAlmostEqual(30, self.wait_minutes(), delta=1)
         self.asked.unlink()
         self.assertEqual(1, self.check())
         self.assertFalse(self.asked.exists(), "Windows was asked during the cooldown")
-        (self.tmp / "last-drop").write_text(f"{time.time() - 31 * 60}\n")
+        (self.tmp / "ask-after").write_text(f"{time.time() - 1}\n")
         self.assertEqual(0, self.check())
+
+    def test_no_reading_is_said_once_and_not_retried_at_once(self):
+        self.windows("", 1)
+        self.assertEqual(1, self.check())
+        self.assertIn("no reading from Windows", self.out)
+        self.assertAlmostEqual(15, self.wait_minutes(), delta=1)
+        self.asked.unlink()
+        self.assertEqual(1, self.check())
+        self.assertFalse(self.asked.exists())
+
+    def test_how_soon_windows_is_asked_again_follows_its_room(self):
+        self.windows(LOW.replace("3221225472", "8589934592"))
+        self.assertEqual(1, self.check())
+        self.assertFalse((self.tmp / "ask-after").exists())
+        self.windows(LOW.replace("3221225472", "16106127360"))
+        self.assertEqual(1, self.check())
+        self.assertAlmostEqual(10, self.wait_minutes(), delta=1)
 
     def test_clock_stepped_back_does_not_block_for_ever(self):
-        (self.tmp / "last-drop").write_text(f"{time.time() + 3600}\n")
+        (self.tmp / "ask-after").write_text(f"{time.time() + 3600}\n")
         self.assertEqual(0, self.check())
 
-    def test_unreadable_stamp_waits_one_cooldown(self):
-        (self.tmp / "last-drop").write_text("garbage")
+    def test_unreadable_stamp_waits(self):
+        (self.tmp / "ask-after").write_text("garbage")
         self.assertEqual(1, self.check())
-        float((self.tmp / "last-drop").read_text())
+        self.assertFalse(self.asked.exists())
+        float((self.tmp / "ask-after").read_text())
 
     def test_no_state_directory_or_unwritable_stamp_leaves_the_cache(self):
         self.assertEqual(1, self.check("--state-dir", ""))
@@ -78,7 +100,7 @@ class Check(unittest.TestCase):
     def test_windows_with_room_leaves_the_cache(self):
         self.windows(LOW.replace("3221225472", "12884901888"))
         self.assertEqual(1, self.check())
-        self.assertFalse((self.tmp / "last-drop").exists())
+        self.assertNotIn("dropping", self.out)
 
     def test_decimal_comma(self):
         self.windows(LOW.replace(".000000", ",000000"))
@@ -90,9 +112,10 @@ class Check(unittest.TestCase):
                              (LOW.replace("3221225472.000000", "0"), 0), (LOW + LOW, 0),
                              (LOW.replace('000000"', '000000","1"'), 0), (LOW[:-12], 0)):
             with self.subTest(output=output, code=code):
+                (self.tmp / "ask-after").unlink(missing_ok=True)
                 self.windows(output, code)
                 self.assertEqual(1, self.check())
-                self.assertFalse((self.tmp / "last-drop").exists())
+                self.assertIn("no reading", self.out)
 
     def test_hung_windows_program_is_killed_in_time(self):
         self.windows(LOW, script="sleep 60")

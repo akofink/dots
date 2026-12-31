@@ -50,14 +50,16 @@ drop_cache_setup() {
     fi
     as_root=(sudo -n)
   fi
+  # A refused step (a narrower sudo rule) must not stop the rest of setup.
   local mode
   for i in "${stale[@]}"; do
     mode=0644
     [[ "$i" != 0 ]] || mode=0755
-    "${as_root[@]}" install -D -m "$mode" "${from[i]}" "${to[i]}" || return 1
+    "${as_root[@]}" install -D -m "$mode" "${from[i]}" "${to[i]}" || { warn "drop-cache: could not install ${to[i]}"; return 0; }
   done
-  "${as_root[@]}" systemctl daemon-reload || return 1
-  [[ "$state" == masked* ]] || "${as_root[@]}" systemctl enable --now "$timer"
+  "${as_root[@]}" systemctl daemon-reload || { warn "drop-cache: daemon-reload failed"; return 0; }
+  [[ "$state" == masked* ]] || "${as_root[@]}" systemctl enable --now "$timer" ||
+    warn "drop-cache: could not enable $timer"
 }
 
 drop_cache_setup || return 1

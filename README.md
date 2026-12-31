@@ -398,8 +398,11 @@ variable and run `systemctl --user disable --now power-log.timer`.
 WSL2 keeps Linux's file cache in memory Windows cannot use. `setup/drop-cache.sh` installs a system
 timer on every WSL2 host with systemd that looks every two minutes and drops the clean file cache
 when Windows has less than 6 GiB available and at least 4 GiB of cache can be reclaimed, at most once
-in 30 minutes. Windows is not asked while the cache is smaller than that. No answer from Windows, or
-an answer it cannot read (including a Windows display language other than English), means no drop.
+in 30 minutes. Windows is not asked while the cache is smaller than that, and waits 10 minutes after
+it had 12 GiB or more. No answer from Windows, or an answer it cannot read (including a Windows
+display language other than English), means no drop, one journal line and 15 minutes' wait. A cache
+that has fragmented all free memory can stop Windows programs from starting, so the job can miss that
+case; looking early is what usually gets there first.
 The check runs as a throwaway unprivileged user from a root-owned copy; root only writes `1` to
 `/proc/sys/vm/drop_caches`. Nothing is stopped or restarted, and the next read of dropped files comes
 from disk. The cache is shared by every WSL2 distribution and Docker Desktop's containers.
