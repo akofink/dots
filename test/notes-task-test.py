@@ -868,6 +868,50 @@ sys.exit(1 if held else 0)
         self.assertEqual(self.commits_on_main(self.notes, initial), [])
         self.assertEqual(self.git(self.remote, "rev-parse", "main"), tip)
 
+    def add_publish_check(self, path, body):
+        (path / ".publish-check").write_text(body)
+        self.git(path, "add", ".publish-check")
+        self.git(path, "commit", "--quiet", "-m", "check")
+
+    def test_publish_runs_the_notes_check_on_the_rebased_branch_and_holds_on_failure(self):
+        path = self.open_and_commit("checked")
+        # Green only once the branch is rebased onto the other publisher's file and `fixed` is committed.
+        self.add_publish_check(path, "import pathlib, sys\nprint('check ran')\n"
+                               "sys.exit(0 if pathlib.Path('other.md').exists() and pathlib.Path('fixed').exists() else 3)\n")
+        racer = self.root / "racer-checked"
+        self.git(self.root, "clone", "--quiet", str(self.remote), str(racer))
+        self.configure(racer)
+        (racer / "other.md").write_text("other\n")
+        self.git(racer, "add", "other.md")
+        self.git(racer, "commit", "--quiet", "-m", "other")
+        self.git(racer, "push", "--quiet")
+        before = self.git(self.remote, "rev-parse", "main")
+        local = self.git(self.notes, "rev-parse", "main")
+
+        held = self.tool("publish", "checked", ok=False)
+        self.assertNotEqual(held.returncode, 0)
+        self.assertIn("nothing was published. .publish-check failed (exit 3)", held.stderr)
+        self.assertIn("check ran", held.stderr)
+        self.assertNotIn("check ran", held.stdout)
+        self.assertEqual(self.git(self.remote, "rev-parse", "main"), before)
+        self.assertEqual(self.git(self.notes, "rev-parse", "main"), local)
+
+        (path / "fixed").write_text("\n")
+        self.git(path, "add", "fixed")
+        self.git(path, "commit", "--quiet", "-m", "fix")
+        self.assertIn("published docs/checked", self.tool("publish", "checked").stdout)
+        self.assertEqual(self.git(self.remote, "rev-parse", "main"), self.git(path, "rev-parse", "HEAD"))
+
+    def test_publish_holds_when_the_notes_check_outlives_its_limit(self):
+        path = self.open_and_commit("hung")
+        self.add_publish_check(path, "import time\ntime.sleep(60)\n")
+        before = self.git(self.remote, "rev-parse", "main")
+        self.env["NOTES_TASK_GIT_TIMEOUT"] = "5"
+        held = self.tool("publish", "hung", ok=False)
+        self.assertNotEqual(held.returncode, 0)
+        self.assertIn("nothing was published. .publish-check ran longer than 5s", held.stderr)
+        self.assertEqual(self.git(self.remote, "rev-parse", "main"), before)
+
     def test_publish_raises_the_clones_post_buffer_before_the_sync_pushes(self):
         self.open_and_commit("buffer")
         self.tool("publish", "buffer")

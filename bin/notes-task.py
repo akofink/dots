@@ -12,7 +12,9 @@ Agents call this instead of running git worktree or git branch in the notes repo
                                  likely credential or raw dump. For a dispatched task (akagent records its
                                  parent) with a dispatch directory, also refuses when check-output-paths holds
                                  a committed path, or any commit changes such a path even if a later one
-                                 puts it back; --allow-path <path> (repeatable) passes an authorized one
+                                 puts it back; --allow-path <path> (repeatable) passes an authorized one.
+                                 An executable Python file .publish-check at the root of the notes repo runs
+                                 on the rebased branch before main moves; a failure publishes nothing
   notes-task prune [--dry-run] [--no-expire]
                                  remove the task worktrees and branches that origin already holds, then expire
                                  unless --no-expire (syncdots runs it with that)
@@ -958,6 +960,25 @@ def shared_guidance(path):
     return path in {"AGENTS.md", "agents"} or path.startswith("agents/")
 
 
+# The notes repo's own, so which paths need which tests is not written here, in a public repo.
+PUBLISH_CHECK = ".publish-check"
+
+
+def require_publish_check(path):
+    """Run the notes repo's check, if it has one, on the tree that is about to reach main."""
+    if not (path / PUBLISH_CHECK).is_file():
+        return
+    try:
+        # Its output goes to stderr: stdout stays the publication's own result.
+        status = subprocess.run([sys.executable, "-I", "-B", str(path / PUBLISH_CHECK)], cwd=path,
+                                stdin=subprocess.DEVNULL, stdout=sys.stderr, timeout=GIT_TIMEOUT).returncode
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"notes-task: nothing was published. {PUBLISH_CHECK} ran longer than {GIT_TIMEOUT:g}s")
+    if status != 0:
+        raise SystemExit(f"notes-task: nothing was published. {PUBLISH_CHECK} failed (exit {status}); "
+                         "fix what it reports above, commit, and publish again.")
+
+
 def integrate_linear(branch, path, attempts=3):
     """Rebase the local, unpushed task branch onto main, then fast-forward main; never a merge commit.
 
@@ -999,6 +1020,7 @@ def integrate_linear(branch, path, attempts=3):
             raise SystemExit(f"notes-task: {branch} conflicts with main; the rebase was aborted. In the task "
                              f"worktree run `git rebase origin/main`, resolve, `git rebase --continue`, "
                              "and publish again.")
+        require_publish_check(path)
         merged = subprocess.run(["git", "-C", str(NOTES), "merge", "--ff-only", "--quiet", branch],
                                 text=True, capture_output=True)
         if merged.returncode == 0:
