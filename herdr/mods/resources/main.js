@@ -160,6 +160,7 @@ export default class Resources extends View {
         [
           c.label, ...c.tags, c.problem?.title ?? `CPU ${percentText(c.cpu)}, memory ${percentText(c.memory)}`,
           ...(c.vm && !c.problem ? [`WSL VM CPU ${percentText(c.vm.cpu)}, memory ${percentText(c.vm.memory)}`] : []),
+          ...(c.cache && !c.problem ? [c.cache] : []),
         ].join(", "),
       )
       .when(c.detail.length > 0, (el) =>
@@ -204,6 +205,8 @@ export default class Resources extends View {
             .child(this.vmFigure("WSL memory", c.vm.memory, `of ${totalText(c.vm.total)}`, t)),
         ),
       )
+      // On its own line, so a narrow panel wraps it and cuts no figure above.
+      .when(Boolean(c.cache) && !c.problem, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(c.cache)))
       .when(open, (el) =>
         el.child(v_flex().pt(6).gap(2).border_t_1().border_color(t.border).text_size(11).text_color(t.muted)
           .children(c.detail.map((line) => div().child(line)))),

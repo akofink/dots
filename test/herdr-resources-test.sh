@@ -127,7 +127,7 @@ const fake = s.SCRIPT.replaceAll("/proc/", `${process.env.PROC}/`);
 const linux = s.parse(sh(fake));
 assert.deepEqual(linux, {
   os: "linux", host: "lin", wsl: true, cores: 2, load: [0.5, 0.4, 0.3], ticks: { busy: 150, total: 1000 }, cpu: null,
-  memory: { used: 2000 * 1024, total: 8000 * 1024 }, swap: { used: 60 * 1024, total: 100 * 1024 }, win: null, info: null,
+  memory: { used: 2000 * 1024, total: 8000 * 1024 }, cache: 5000 * 1024, swap: { used: 60 * 1024, total: 100 * 1024 }, win: null, info: null,
 });
 
 // Windows, through made-up PowerShell and typeperf.
@@ -159,7 +159,7 @@ assert.ok(limits.length === 2 && (limits[0] + limits[1]) * 1000 < s.TIMEOUT_MS, 
 const mac = s.parse(sh(s.SCRIPT.replace("[ -r /proc/meminfo ]", "false"), `${process.env.MAC}:${process.env.PATH}`));
 assert.deepEqual(mac, {
   os: "darwin", host: "mac", wsl: false, cores: 8, load: [1.5, 1.25, 1], ticks: null, cpu: 13,
-  memory: { used: 1000 * 16384, total: 17179869184 }, swap: { used: 512 * 2 ** 20, total: 2048 * 2 ** 20 }, win: null, info: null,
+  memory: { used: 1000 * 16384, total: 17179869184 }, cache: null, swap: { used: 512 * 2 ** 20, total: 2048 * 2 ** 20 }, win: null, info: null,
 });
 // And once for real, on whatever runs the test.
 const here = s.parse(sh(s.SCRIPT));
@@ -227,6 +227,26 @@ assert.deepEqual([old.cpu, old.memory, old.problem.title], [null, null, "Reading
 const lost = s.card(Object.assign(s.machine("box"), { reading: linux, at: 0, cpu: 12, state: "unavailable" }), 120000);
 assert.deepEqual([lost.cpu, lost.problem], [null, { title: "Unreachable", detail: "Last reading 2m ago" }]);
 
+// A WSL card says how much is cache; MemAvailable below MemFree is no cache, not a negative one.
+const meminfo = readFileSync(`${process.env.PROC}/meminfo`, "utf8");
+writeFileSync(`${process.env.PROC}/meminfo`, meminfo.replace(/MemFree: +1000/, "MemFree: 7000"));
+assert.equal(s.parse(sh(fake)).cache, 0);
+writeFileSync(`${process.env.PROC}/meminfo`, meminfo.replace(/MemFree:.*\n/, ""));
+const uncached = s.parse(sh(fake));
+assert.deepEqual([uncached.cache, uncached.memory], [null, linux.memory]);
+writeFileSync(`${process.env.PROC}/meminfo`, meminfo);
+const gb = 2 ** 30;
+const sized = { ...linux, memory: { used: 1.7 * gb, total: 31.2 * gb }, cache: 18 * gb };
+const carded = (reading, at = 1000) => s.card(Object.assign(s.machine("box"), { reading, at, cpu: 12, memory: 25 }), 2000);
+assert.equal(carded(sized).cache, "WSL: 1.7 GB used + 18 GB cache");
+assert.equal(carded(sized, -s.STALE_MS).cache, null, "no stale figure");
+const missing = carded(uncached);
+assert.deepEqual([missing.cache, missing.memory, missing.size === null], [null, 25, false]);
+const { cache: _, ...kept } = sized;
+assert.equal(carded(kept).cache, null, "a reading kept from before this version");
+assert.equal(carded({ ...sized, wsl: false }).cache, null, "plain Linux");
+assert.deepEqual(carded({ ...sized, wsl: false }), carded({ ...uncached, wsl: false, memory: sized.memory }), "plain Linux unchanged");
+
 // A WSL machine: Windows takes the main figures, the VM's go below, and each is told apart.
 const pc = s.machine("winbox");
 assert.deepEqual(s.windowsArgs(pc, 0), ["info"]);
@@ -235,6 +255,7 @@ assert.deepEqual(s.windowsArgs(pc, 200), ["read", ...names]);
 let both = s.card(pc, 200);
 assert.deepEqual([both.tags, both.cpu, both.memory, both.size], [["Windows"], 9.5, 75, "0 / 0 GB"]);
 assert.deepEqual(both.vm, { cpu: null, memory: 25, total: 8000 * 1024 });
+assert.equal(both.cache, s.cacheText(2000 * 1024, 5000 * 1024), "shown below the VM's figures too");
 assert.deepEqual([both.cpuHistory, both.memoryHistory], [[9.5], [75]]);
 assert.ok(both.detail[0] === "Windows: 12 logical processors" && both.detail[1].startsWith("WSL VM: 2 cores"), both.detail.join("|"));
 // One missed answer keeps the figures while they are fresh; Windows is asked less and less often.
@@ -398,6 +419,9 @@ block.hidden = false;
 panel.render(cx);
 assert.deepEqual([app.execs.length, timers.size], [2, 1], "open again");
 Date.now = realNow;
+
+// The card draws the cache line.
+assert.match(text(panel.card(carded(sized), {})), /WSL: 1\.7 GB used \+ 18 GB cache/);
 
 // A card of a WSL machine says both.
 app.execs.length = 0;

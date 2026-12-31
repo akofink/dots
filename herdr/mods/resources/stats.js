@@ -21,6 +21,8 @@ export const VERY_HIGH = 95;
 // Memory "used" leaves out cache the system can take back, on both:
 //   Linux  MemTotal - MemAvailable
 //   macOS  anonymous - purgeable + wired + compressor (Activity Monitor's "Memory Used")
+// Linux also prints that cache, MemAvailable - MemFree (never below 0), so used + cache + free is the
+// total. A WSL card shows it: Windows counts it as used by the virtual machine.
 //
 // Under WSL those are the virtual machine's figures, so unless the mode is `off` the script also asks
 // Windows for the whole PC, through the programs in its System32:
@@ -42,12 +44,16 @@ if [ -r /proc/meminfo ]; then
       next
     }
     FILENAME == "/proc/loadavg" { print "load " $1 " " $2 " " $3; next }
-    /^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ { kb[$1] = $2 }
+    /^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree):/ { kb[$1] = $2 }
     END {
       print "os linux"
       print "cores " cores
       if (("MemTotal:" in kb) && ("MemAvailable:" in kb))
         printf "mem %.0f %.0f\\n", (kb["MemTotal:"] - kb["MemAvailable:"]) * 1024, kb["MemTotal:"] * 1024
+      if (("MemFree:" in kb) && ("MemAvailable:" in kb)) {
+        cache = kb["MemAvailable:"] - kb["MemFree:"]
+        printf "cache %.0f\\n", (cache < 0 ? 0 : cache) * 1024
+      }
       printf "swap %.0f %.0f\\n", (kb["SwapTotal:"] - kb["SwapFree:"]) * 1024, kb["SwapTotal:"] * 1024
     }' /proc/sys/kernel/hostname /proc/sys/kernel/osrelease /proc/stat /proc/loadavg /proc/meminfo || exit
   [ "\${1:-off}" != off ] || exit 0
@@ -122,6 +128,7 @@ export function parse(text) {
   const ticks = pair(rows.get("cpu_ticks"));
   const swap = pair(rows.get("swap"));
   const percent = numbers(rows.get("cpu_percent"))[0];
+  const cache = numbers(rows.get("cache"))[0];
   const win = pair(rows.get("win"));
   const total = numbers(rows.get("win_total"))[0];
   const info = total > 0 && rest.get("win_cpu") && rest.get("win_mem")
@@ -136,6 +143,7 @@ export function parse(text) {
     ticks: ticks ? { busy: ticks[0], total: ticks[1] } : null,
     cpu: percent === undefined ? null : clamp(percent),
     memory: { used: Math.max(0, memory[0]), total: memory[1] },
+    cache: cache === undefined ? null : Math.max(0, cache),
     swap: swap ? { used: swap[0], total: swap[1] } : null,
     win: win ? { cpu: clamp(win[0]), available: Math.max(0, win[1]) } : null,
     info,
@@ -255,6 +263,7 @@ const gib = (bytes) => bytes / 2 ** 30;
 const short = (value) => String(Math.round(value * 10) / 10);
 export const sizeText = ({ used, total }) => `${short(gib(used))} / ${short(gib(total))} GB`;
 export const totalText = (total) => `${short(gib(total))} GB`;
+export const cacheText = (used, cache) => `WSL: ${short(gib(used))} GB used + ${short(gib(cache))} GB cache`;
 
 export function agoText(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -301,6 +310,8 @@ export function card(m, now) {
     cpuHistory: win ? m.winCpuHistory : fresh ? m.cpuHistory : [],
     memoryHistory: win ? m.winMemoryHistory : fresh ? m.memoryHistory : [],
     vm: win ? { cpu: m.cpu, memory: m.memory, total: r.memory.total } : null,
+    // A record kept over a reload has no cache figure until its next reading.
+    cache: fresh && r.wsl && Number.isFinite(r.cache) ? cacheText(r.memory.used, r.cache) : null,
     detail,
   };
 }

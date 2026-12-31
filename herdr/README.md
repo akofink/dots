@@ -186,6 +186,10 @@ up to a minute.
 
 - Memory used leaves out cache the system can take back: `MemTotal - MemAvailable` on Linux, and on
   macOS what Activity Monitor calls Memory Used (app, wired and compressed). "GB" means 1024³ bytes.
+- A WSL machine's card also says how much of the VM is such cache, which Windows counts as used:
+  "WSL: 1.7 GB used + 18 GB cache". Cache is `MemAvailable - MemFree`, never below 0, so used, cache
+  and free add up to the VM's total. It is Linux's estimate of what it can take back, not all of
+  `Cached`, and it does not change the percentage, bar, history or marks.
 - CPU on Linux is the share of the time since the last reading that was not idle or waiting for disk;
   on macOS it is a one-second `iostat` sample.
 - On a machine whose Linux is WSL the card is tagged "Windows": the big figures and history are the
