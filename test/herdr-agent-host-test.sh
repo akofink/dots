@@ -168,6 +168,12 @@ const text = (status, terminal) => lookOf(status, terminal, 1000)?.text;
 assert.deepEqual(lookOf("working", claude({}, "1 shell still running"), 1000),
   { kind: "waiting", count: 1, text: "Waiting on background work: 1 shell" });
 assert.equal(lookOf("working", claude({}, "2 shells, 1 monitor still running"), 1000).count, 3);
+for (const msg of ["1 shell, 1 background agent still running", "1 background dynamic workflow still running"]) {
+  assert.equal(look("working", claude({}, msg)), null, msg);
+}
+for (const bg of ["subagent:1", "shell:1,workflow:1", "teammate:2"]) {
+  assert.equal(look("idle", claude({ "agent.bg": bg, "agent.wake": "off" })), null, bg);
+}
 // Mid-turn, and while a subagent runs, the spinner stays, whatever the labels still say.
 assert.equal(look("working", claude({ "agent.bg": "shell:1" })), null);
 assert.equal(look("working", claude({ "agent.wake": "off", "agent.bg": "none" }, "Running tests")), null);

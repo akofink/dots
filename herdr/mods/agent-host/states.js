@@ -10,6 +10,8 @@ import { div } from "gpui-kit";
 import { terminals } from "herdr";
 
 const STILL = /^(\d+ [^,]+(?:, \d+ [^,]+)*) still running$/;
+// A model may be generating in these, so a row that has one is left as the shipped list draws it.
+const INFERRING = /agent|teammate|workflow/;
 const NAMES = { "mcp-task": "MCP task", "cloud-session": "cloud session" };
 
 const plural = (count, kind) => {
@@ -26,7 +28,7 @@ export function lookOf(status, terminal, now) {
   if (status === "working") {
     // Mid-turn the message is absent or names the tool running; so is it while a subagent runs.
     const [, list] = STILL.exec(terminal.report.msg ?? "") ?? [];
-    if (!list) return null;
+    if (!list || INFERRING.test(list)) return null;
     return waiting(list.split(", ").reduce((sum, part) => sum + parseInt(part, 10), 0), list);
   }
   if (status !== "idle") return null;
@@ -34,6 +36,7 @@ export function lookOf(status, terminal, now) {
   if (!bg) return null;
   const left = bg === "none" ? [] : bg.split(",").map((part) => part.split(":"))
     .map(([kind, count]) => [kind, Number(count)]).filter(([, count]) => count > 0);
+  if (left.some(([kind]) => INFERRING.test(kind))) return null;
   const tasks = left.filter(([kind]) => kind !== "cron");
   if (tasks.length) {
     return waiting(tasks.reduce((sum, [, count]) => sum + count, 0),

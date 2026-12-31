@@ -159,7 +159,8 @@ says it in words.
 
 "Needs you" and a finish you have not seen keep their marks and come first. A subagent that runs
 after its agent's turn ended counts as working, since a model is generating; Claude Code reports it
-that way. Idle rows, marked or not, are still in the folded Idle group. The folded sidebar keeps the
+that way. A row whose background work includes a subagent, teammate or workflow is never boxed or
+squared. Idle rows, marked or not, are still in the folded Idle group. The folded sidebar keeps the
 shipped marks.
 
 The two labels come from the agent's inbox hook (`agent-inbox-mcp`, in the agent skills), on each
