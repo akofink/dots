@@ -261,6 +261,17 @@ class Command(Fixture):
         self.session(os.getpid(), sessionId=NEXT, kind="bg", jobId="job1")
         self.assertIsNone(self.command(["claude"], job=job, entry=entry))
 
+    def test_the_watcher_sees_the_background_session_change(self):
+        reporter = resume.Reporter(self.env, 5, {})
+        self.session(5, sessionId=SESSION)
+        self.assertIsNone(reporter.parked())
+        self.session(5, sessionId=SESSION, parkedJobId="job1")
+        seen = []
+        for moved in (NEXT, SESSION):  # /clear in the background session
+            self.session(os.getpid(), sessionId=moved, kind="bg", jobId="job1")
+            seen.append(reporter.parked())
+        self.assertEqual([("job1", NEXT), ("job1", SESSION)], seen)
+
     def test_the_background_session_corrects_the_parked_windows_record(self):
         self.talk(NEXT)
         window, background = os.getpid(), os.getppid()

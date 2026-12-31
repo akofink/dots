@@ -360,7 +360,12 @@ class Reporter:
         return newest == self.job["generation"] and self.live(self.pid)
 
     def parked(self):
-        return (registry(self.env, self.pid) or {}).get("parkedJobId")
+        """What a parked window's conversation is now: (job, its session, which /clear changes), else None."""
+        job = (registry(self.env, self.pid) or {}).get("parkedJobId")
+        if not job:
+            return None
+        return job, next((other.get("sessionId") for pid, other in sessions(self.env)
+                          if other.get("kind") == "bg" and other.get("jobId") == job and alive(pid)), None)
 
     def send(self):
         """Whether a report was written."""
@@ -383,7 +388,7 @@ class Reporter:
         return True
 
     def attempt(self):
-        """Report once; the parked job the report answers, or False when nothing was written."""
+        """Report once; the parked() state the report answers, or False when nothing was written."""
         try:
             parked = self.parked()
             sent = self.send()
