@@ -5,6 +5,8 @@ A terminal kept by `hc keep` reruns the command its program reported over OSC 75
 none (herdrdev/herdr-core issue 510, anthropics/claude-code issue 112408). This reports one for the main
 interactive session of an hc terminal: `claude <launch flags> --resume <session>`, or, for a child of
 `dispatch-agent`, `dispatch-agent --resume-self`, which reruns its saved launch. Nothing is sent to the model.
+A conversation moved to the background (/bg, left arrow) goes on under another session ID, which is the one to
+report: the parked window's reporter watches for that, and the background session's hook corrects the record.
 
 A workaround to delete once Claude Code reports by itself. To tell: start `DOTS_CLAUDE_RESUME=0 claude` in a
 terminal under hc, then run `! python3 ~/.claude/hooks/claude-resume.py status` in it. A recorded command
@@ -34,6 +36,8 @@ EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
 # Seconds after an event. Repeats cover a report lost when many sessions start at once, and a transcript or a
 # saved launch that did not exist yet.
 DELAYS = (0, 3, 15, 45, 90)
+# Then how often it looks for a move to the background, which fires no hook in the window it parks.
+WATCH = 15
 # A missing script or interpreter must not fail the hook: exit status 2 would block a prompt or a stop.
 COMMAND = ('f="$HOME/.claude/hooks/claude-resume.py"; [ -n "${OSC7577_TOKEN:-}" ] && [ -f "$f" ] || exit 0; '
            'python3 "$f" hook >/dev/null 2>&1 || echo "claude-resume: the hook did not run" '
@@ -99,6 +103,15 @@ def registry(env, pid):
     except (OSError, ValueError):
         return None
     return entry if isinstance(entry, dict) else None
+
+
+def sessions(env):
+    """(pid, entry) of every live-session entry."""
+    for path in (config_dir(env) / "sessions").glob("*.json"):
+        if path.stem.isdigit():
+            entry = registry(env, int(path.stem))
+            if entry:
+                yield int(path.stem), entry
 
 
 def alive(pid):
@@ -240,6 +253,11 @@ def command(env, job, entry, argv, note):
     """(the argument list to report, its folder), with an empty list to take the last report back, or None to
     leave things as they are."""
     session = entry.get("sessionId")
+    moved = entry.get("parkedJobId")
+    if moved:
+        # The window is parked: its conversation goes on in that background job.
+        session = next((other.get("sessionId") for _, other in sessions(env)
+                        if other.get("kind") == "bg" and other.get("jobId") == moved), None)
     if not isinstance(session, str) or not SESSION.fullmatch(session):
         return None
     resumable = has_messages(Path(job["transcripts"]) / f"{session}.jsonl")
@@ -339,26 +357,44 @@ class Reporter:
             return False
         return newest == self.job["generation"] and self.live(self.pid)
 
+    def parked(self):
+        return (registry(self.env, self.pid) or {}).get("parkedJobId")
+
     def send(self):
+        """Whether a report was written."""
         entry = registry(self.env, self.pid)
         if not entry:
-            return
+            return False
         found = command(self.env, self.job, entry, self.argv(self.pid), self.note)
         if not found:
-            return
+            return False
         argv, folder = found
         device = self.tty(self.pid)
         if not device:
             self.note("the process has no terminal")
-            return
+            return False
         data = frame(self.env["OSC7577_TOKEN"], self.pid, argv, folder, time.time())
         if len(data) > LIMIT:
             self.note("the resume command is too long to report")
-            return
+            return False
         self.write(device, data)
+        return True
+
+    def attempt(self):
+        """Report once; the parked job the report answers, or False when nothing was written."""
+        try:
+            parked = self.parked()
+            sent = self.send()
+            entry = registry(self.env, self.pid)
+            if entry:
+                keep(self.env, self.pid, entry)
+            return parked if sent else False
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            self.note(f"report failed: {type(error).__name__}: {str(error)[:200]}")
+            return False
 
     def run(self):
-        started = self.clock()
+        started, reported = self.clock(), None
         for delay in DELAYS:
             while self.clock() < started + delay:
                 if not self.current():
@@ -366,13 +402,15 @@ class Reporter:
                 self.sleep(min(1, started + delay - self.clock()))
             if not self.current():
                 return
-            try:
-                self.send()
-                entry = registry(self.env, self.pid)
-                if entry:
-                    keep(self.env, self.pid, entry)
-            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                self.note(f"report failed: {type(error).__name__}: {str(error)[:200]}")
+            answered = self.attempt()
+            if answered is not False:
+                reported = answered
+        while self.current():
+            self.sleep(WATCH)
+            if self.current() and self.parked() != reported:
+                answered = self.attempt()
+                if answered is not False:
+                    reported = answered
 
 
 def job_for(env, data):
@@ -403,6 +441,33 @@ def job_for(env, data):
     return job
 
 
+def correct_window(env, data, tty=tty_of, write=write_tty):
+    """From the background session a conversation moved to: fix the command reported for the window it left.
+
+    That window may have no reporter left. Only the session ID in its recorded command changes. The report is
+    signed with this session's inherited token, so the core takes it only if that is the window's own terminal."""
+    if not env.get("OSC7577_TOKEN") or env.get("DOTS_CLAUDE_RESUME") == "0" \
+            or env.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli" or not isinstance(data, dict) \
+            or data.get("agent_id") or data.get("hook_event_name") not in EVENTS:
+        return
+    pid = env.get("CLAUDE_PID", "")
+    entry = registry(env, int(pid)) if pid.isdigit() else None
+    if not entry or entry.get("kind") != "bg" or not entry.get("jobId") \
+            or entry.get("sessionId") != data.get("session_id") or not SESSION.fullmatch(entry["sessionId"]) \
+            or not has_messages(data.get("transcript_path")):
+        return
+    for window, other in sessions(env):
+        left = other.get("sessionId")
+        if other.get("kind") != "interactive" or other.get("parkedJobId") != entry["jobId"] or not alive(window):
+            continue
+        for _, argv, folder in status(env, str(window)):
+            device = tty(window) if left in argv else None
+            if device:
+                words = [entry["sessionId"] if word == left else word for word in argv]
+                write(device, frame(env["OSC7577_TOKEN"], window, words, folder, time.time()))
+                return
+
+
 def start_reporter(env, job):
     (own_dir(env) / f"{job['pid']}.gen").write_text(job["generation"])
     # A process that still carries a child's marks would read as that child still running when it is resumed.
@@ -419,9 +484,12 @@ def hook(env=os.environ, stdin=sys.stdin):
     try:
         if not env.get("OSC7577_TOKEN"):
             return
-        job = job_for(env, json.load(stdin))
+        data = json.load(stdin)
+        job = job_for(env, data)
         if job:
             start_reporter(env, job)
+        else:
+            correct_window(env, data)
     except Exception as error:  # a hook of ours must never break a session
         log(env, f"hook failed: {type(error).__name__}: {str(error)[:200]}")
 

@@ -242,6 +242,39 @@ class Command(Fixture):
         job["child"] = {"task": "../task-1", "execution": "task-1-01"}
         self.assertIsNone(self.command(["claude"], job=job))
 
+    def session(self, pid, **fields):
+        (self.home / f".claude/sessions/{pid}.json").write_text(json.dumps({"pid": pid, **fields}))
+
+    def test_a_parked_window_reports_the_background_session(self):
+        self.talk(NEXT)
+        entry = {"sessionId": SESSION, "cwd": str(self.cwd), "parkedJobId": "job1"}
+        job = {"transcripts": str(self.transcripts), "cwd": str(self.cwd), "project": str(self.cwd)}
+        self.assertIsNone(resume.command(self.env, job, entry, ["claude"], print), "keeps the last report")
+        self.session(12, sessionId=NEXT, kind="bg", jobId="job1")
+        self.assertEqual((["claude", "--resume", NEXT], str(self.cwd)),
+                         resume.command(self.env, job, entry, ["claude"], print))
+
+    def test_the_background_session_corrects_the_parked_windows_record(self):
+        self.talk(NEXT)
+        window, background = os.getpid(), os.getppid()
+        self.session(window, sessionId=SESSION, kind="interactive", parkedJobId="job1")
+        self.session(background, sessionId=NEXT, kind="bg", jobId="job1")
+        state = self.home / ".local/state/herdr-core/default"
+        state.mkdir(parents=True)
+        record = {"argv": ["claude", "--model", "haiku", "--resume", SESSION], "reported_cwd": str(self.cwd)}
+        (state / "terminals.json").write_text(json.dumps(
+            {"terminals": {"t7": {"state": "live", "resume": {"words": {str(window): {"record": record}}}}}}))
+        written = []
+        env = dict(self.env, CLAUDE_PID=str(background))
+        resume.correct_window(env, self.event(session=NEXT), tty=lambda pid: "tty",
+                              write=lambda device, data: written.append(data))
+        self.assertEqual([(window, ["claude", "--model", "haiku", "--resume", NEXT])],
+                         [(found["pid"], found["argv"]) for found in reports(written[0])])
+        self.session(window, sessionId=SESSION, kind="interactive")
+        resume.correct_window(env, self.event(session=NEXT), tty=lambda pid: "tty",
+                              write=lambda device, data: written.append(data))
+        self.assertEqual(1, len(written), "a window that is not parked is left alone")
+
     def test_the_frame_matches_herdr_cores_published_vector(self):
         frame = resume.frame(TOKEN, 74877, ["lazygit"], "/home/user/src/project", 1795543200)
         self.assertEqual(b"\x1b]7577;pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVj"
