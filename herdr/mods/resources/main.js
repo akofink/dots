@@ -13,7 +13,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { exec, machines, layout, run, props, theme, shared, setShared, window, checking, nextCommand } from "herdr";
 import {
   SCRIPT, TICK_MS, TIMEOUT_MS, INTERVAL_MS, parse, follow, due, started, succeeded, failed, visible, hasNode, card,
-  level, percentText, points,
+  level, percentText, points, windowsArgs, totalText,
 } from "./stats.js";
 
 const PANEL = "resources";
@@ -46,6 +46,7 @@ const iconButton = (id, label, icon, size, t, action) =>
     .child(svg(icon).size(size));
 
 const open = () => visible(layout(), PANEL);
+const stateColor = (state, t) => (state === "very high" ? t.ansi1 : state === "high" ? t.ansi3 : t.accent);
 
 function toggle() {
   run("layout.toggle", { id: PANEL });
@@ -55,10 +56,11 @@ function toggle() {
 /** One read on one machine; `redraw` when it ends. */
 async function read(m, redraw) {
   const start = Date.now();
+  const args = windowsArgs(m, start);
   try {
-    const result = await exec("sh", ["-c", SCRIPT], { on: m.name, timeout: TIMEOUT_MS });
+    const result = await exec("sh", ["-c", SCRIPT, "sh", ...args], { on: m.name, timeout: TIMEOUT_MS });
     const reading = result.code === 0 ? parse(result.stdout) : null;
-    if (reading) succeeded(m, reading, start, Date.now());
+    if (reading) succeeded(m, reading, start, Date.now(), args[0]);
     else failed(m, result.stderr || `The reading ended with code ${result.code}`, Date.now());
   } catch (error) {
     failed(m, error?.message ?? error, Date.now());
@@ -155,7 +157,10 @@ export default class Resources extends View {
       .border_1()
       .border_color(t.border)
       .accessibility_label(
-        [c.label, ...c.tags, c.problem?.title ?? `CPU ${percentText(c.cpu)}, memory ${percentText(c.memory)}`].join(", "),
+        [
+          c.label, ...c.tags, c.problem?.title ?? `CPU ${percentText(c.cpu)}, memory ${percentText(c.memory)}`,
+          ...(c.vm && !c.problem ? [`WSL VM CPU ${percentText(c.vm.cpu)}, memory ${percentText(c.vm.memory)}`] : []),
+        ].join(", "),
       )
       .when(c.detail.length > 0, (el) =>
         el.cursor_pointer().hover((s) => s.border_color(t.accent)).on_click((_e, cx) => {
@@ -188,15 +193,41 @@ export default class Resources extends View {
             .child(this.metric("Memory", c.memory, c.memoryHistory, c.size, t)),
         ),
       )
+      .when(Boolean(c.vm) && !c.problem, (el) =>
+        el.child(
+          h_flex()
+            .gap(14)
+            .pt(6)
+            .border_t_1()
+            .border_color(t.border)
+            .child(this.vmFigure("WSL CPU", c.vm.cpu, null, t))
+            .child(this.vmFigure("WSL memory", c.vm.memory, `of ${totalText(c.vm.total)}`, t)),
+        ),
+      )
       .when(open, (el) =>
         el.child(v_flex().pt(6).gap(2).border_t_1().border_color(t.border).text_size(11).text_color(t.muted)
           .children(c.detail.map((line) => div().child(line)))),
       );
   }
 
+  vmFigure(name, percent, of, t) {
+    const state = level(percent);
+    return h_flex()
+      .flex_1()
+      .min_w(0)
+      .flex_wrap()
+      .gap(4)
+      .items_center()
+      .text_size(11.5)
+      .child(div().text_color(t.muted).whitespace_nowrap().child(name))
+      .child(div().font_semibold().text_color(t.foreground).child(percentText(percent)))
+      .when(Boolean(of), (el) => el.child(div().text_color(t.muted).whitespace_nowrap().child(of)))
+      .when(Boolean(state), (el) => el.child(div().font_semibold().text_color(stateColor(state, t)).whitespace_nowrap().child(`▲ ${state}`)));
+  }
+
   metric(name, percent, history, size, t) {
     const state = level(percent);
-    const color = state === "very high" ? t.ansi1 : state === "high" ? t.ansi3 : t.accent;
+    const color = stateColor(state, t);
     const line = points(history);
     const spark = () => {
       const [[x, y], ...rest] = line;

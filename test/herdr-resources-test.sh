@@ -10,7 +10,7 @@ source "$repo/test/assert.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/run/node_modules/herdr" "$tmp/run/node_modules/gpui-kit" "$tmp/run/node_modules/gpui-base" \
-  "$tmp/fake" "$tmp/proc/sys/kernel" "$tmp/mac"
+  "$tmp/fake" "$tmp/proc/sys/kernel" "$tmp/proc/sys/fs/binfmt_misc" "$tmp/mac" "$tmp/c/Windows/System32/WindowsPowerShell/v1.0"
 
 cp "$repo"/herdr/mods/resources/*.js "$tmp/run/"
 printf '{"type":"module"}\n' > "$tmp/run/package.json"
@@ -51,6 +51,22 @@ cat > "$tmp/mac/iostat" <<'SH'
 printf '      cpu    load average\n us sy id   1m   5m   15m\n 50 10 40  1.50 1.25 1.00\n  9  4 87  1.50 1.25 1.00\n'
 SH
 chmod +x "$tmp/mac"/*
+
+# Windows as WSL shows it: interop registered, C: mounted, and made-up PowerShell and typeperf that
+# log each start. A German Windows: other counter names and a decimal comma.
+echo enabled > "$tmp/proc/sys/fs/binfmt_misc/WSLInterop"
+printf 'rootfs / ext4 rw 0 0\nC:\\134 %s 9p rw 0 0\n' "$tmp/c" > "$tmp/proc/mounts"
+cat > "$tmp/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe" <<'SH'
+#!/bin/sh
+echo powershell >> "$WINLOG"
+printf 'win_total 1000000\r\nwin_cores 12\r\nwin_cpu \\Prozessor(_Total)\\Prozessorzeit (%%)\r\nwin_mem \\Arbeitsspeicher\\Verfügbare Bytes\r\n'
+SH
+cat > "$tmp/c/Windows/System32/typeperf.exe" <<'SH'
+#!/bin/sh
+echo "typeperf $*" >> "$WINLOG"
+printf '\r\n"(PDH-CSV 4.0)","\\\\PC\\cpu","\\\\PC\\mem"\r\n"12/30/2026 22:39:28.099","9,5","250000,000000"\r\nDer Befehl wurde erfolgreich ausgefuehrt.\r\n'
+SH
+chmod +x "$tmp/c/Windows/System32/typeperf.exe" "$tmp/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 
 cat > "$tmp/run/node_modules/gpui-kit/index.js" <<'JS'
 export class View {}
@@ -98,31 +114,58 @@ JS
 cat > "$tmp/run/test.js" <<'JS'
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { app } from "herdr";
 import * as s from "./stats.js";
 import Resources from "./main.js";
 
-const sh = (script, path) =>
-  execFileSync("sh", ["-c", script], { encoding: "utf8", env: { ...process.env, PATH: path ?? process.env.PATH } });
+const sh = (script, path, ...args) =>
+  execFileSync("sh", ["-c", script, "sh", ...args], { encoding: "utf8", env: { ...process.env, PATH: path ?? process.env.PATH } });
 
 // The script: Linux from made-up /proc files.
-const linux = s.parse(sh(s.SCRIPT.replaceAll("/proc/", `${process.env.PROC}/`)));
+const fake = s.SCRIPT.replaceAll("/proc/", `${process.env.PROC}/`);
+const linux = s.parse(sh(fake));
 assert.deepEqual(linux, {
   os: "linux", host: "lin", wsl: true, cores: 2, load: [0.5, 0.4, 0.3], ticks: { busy: 150, total: 1000 }, cpu: null,
-  memory: { used: 2000 * 1024, total: 8000 * 1024 }, swap: { used: 60 * 1024, total: 100 * 1024 },
+  memory: { used: 2000 * 1024, total: 8000 * 1024 }, swap: { used: 60 * 1024, total: 100 * 1024 }, win: null, info: null,
 });
+
+// Windows, through made-up PowerShell and typeperf.
+const starts = () => { const got = existsSync(process.env.WINLOG) ? readFileSync(process.env.WINLOG, "utf8").trim().split("\n") : []; rmSync(process.env.WINLOG, { force: true }); return got; };
+assert.deepEqual(starts(), [], "no mode, no Windows program");
+sh(fake, undefined, "off");
+assert.deepEqual(starts(), []);
+const names = ["\\Prozessor(_Total)\\Prozessorzeit (%)", "\\Arbeitsspeicher\\Verfügbare Bytes"];
+const first = s.parse(sh(fake, undefined, "info"));
+assert.deepEqual(first.info, { total: 1000000, cores: 12, cpuName: names[0], memName: names[1] });
+assert.deepEqual(first.win, { cpu: 9.5, available: 250000 });
+assert.deepEqual(starts(), ["powershell", `typeperf ${names.join(" ")} -sc 1`]);
+const next = s.parse(sh(fake, undefined, "read", ...names));
+assert.deepEqual([next.win, next.info], [first.win, null]);
+assert.deepEqual(starts(), [`typeperf ${names.join(" ")} -sc 1`], "PowerShell only once");
+// No interop, a Windows program that fails or hangs: the WSL reading still comes, without an error.
+const bare = (script) => { const r = s.parse(sh(script, undefined, "info")); assert.ok(r.memory && !r.win && !r.info); starts(); };
+bare(fake.replaceAll("WSLInterop", "NoInterop"));
+bare(fake.replaceAll("-qx enabled", "-qx disabled"));
+bare(fake.replaceAll("powershell.exe", "gone.exe"));
+const ps = `${process.env.WIN}/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`;
+writeFileSync(ps.replace("powershell.exe", "hang.exe"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+const before = Date.now();
+bare(fake.replaceAll("powershell.exe", "hang.exe").replace("-s KILL 4", "-s KILL 0.5"));
+assert.ok(Date.now() - before < 3000, "a hung program is ended");
+const limits = [...s.SCRIPT.matchAll(/timeout -s KILL (\d+)/g)].map((x) => Number(x[1]));
+assert.ok(limits.length === 2 && (limits[0] + limits[1]) * 1000 < s.TIMEOUT_MS, "Windows cannot outlast the whole reading");
 // macOS from made-up tools: anonymous - purgeable + wired + compressor, and iostat's second sample.
 const mac = s.parse(sh(s.SCRIPT.replace("[ -r /proc/meminfo ]", "false"), `${process.env.MAC}:${process.env.PATH}`));
 assert.deepEqual(mac, {
   os: "darwin", host: "mac", wsl: false, cores: 8, load: [1.5, 1.25, 1], ticks: null, cpu: 13,
-  memory: { used: 1000 * 16384, total: 17179869184 }, swap: { used: 512 * 2 ** 20, total: 2048 * 2 ** 20 },
+  memory: { used: 1000 * 16384, total: 17179869184 }, swap: { used: 512 * 2 ** 20, total: 2048 * 2 ** 20 }, win: null, info: null,
 });
 // And once for real, on whatever runs the test.
 const here = s.parse(sh(s.SCRIPT));
 assert.ok(here && here.cores > 0 && here.memory.used > 0 && here.memory.used < here.memory.total, JSON.stringify(here));
 assert.ok(here.cpu !== null || here.ticks, "a CPU reading or counters");
-assert.ok(!/\brm\b|sudo|>[^&=]|\bkill\b/.test(s.SCRIPT.replace(/>&2/g, "")), "the script only reads");
+assert.ok(!/\brm\b|sudo|>[^&=]|\bkill\b/.test(s.SCRIPT.replace(/>&2|2>\/dev\/null|\$n = @\{[^}]*\}/g, "")), "the script only reads");
 
 assert.equal(s.parse(""), null);
 assert.equal(s.parse("os linux\ncpu_ticks 1 2\n"), null, "no memory figure, no reading");
@@ -183,6 +226,49 @@ const old = s.card(Object.assign(s.machine("box"), { reading: linux, at: 0, cpu:
 assert.deepEqual([old.cpu, old.memory, old.problem.title], [null, null, "Reading…"], "no stale figures");
 const lost = s.card(Object.assign(s.machine("box"), { reading: linux, at: 0, cpu: 12, state: "unavailable" }), 120000);
 assert.deepEqual([lost.cpu, lost.problem], [null, { title: "Unreachable", detail: "Last reading 2m ago" }]);
+
+// A WSL machine: Windows takes the main figures, the VM's go below, and each is told apart.
+const pc = s.machine("winbox");
+assert.deepEqual(s.windowsArgs(pc, 0), ["info"]);
+s.succeeded(pc, { ...first, ticks: { busy: 100, total: 1000 } }, 0, 100, "info");
+assert.deepEqual(s.windowsArgs(pc, 200), ["read", ...names]);
+let both = s.card(pc, 200);
+assert.deepEqual([both.tags, both.cpu, both.memory, both.size], [["Windows"], 9.5, 75, "0 / 0 GB"]);
+assert.deepEqual(both.vm, { cpu: null, memory: 25, total: 8000 * 1024 });
+assert.deepEqual([both.cpuHistory, both.memoryHistory], [[9.5], [75]]);
+assert.ok(both.detail[0] === "Windows: 12 logical processors" && both.detail[1].startsWith("WSL VM: 2 cores"), both.detail.join("|"));
+// One missed answer keeps the figures while they are fresh; Windows is asked less and less often.
+s.succeeded(pc, linux, 5000, 5100, "read");
+assert.deepEqual([s.card(pc, 5200).cpu, pc.winNextAt, s.windowsArgs(pc, 5200)], [9.5, 5100 + s.INTERVAL_MS, ["off"]]);
+s.succeeded(pc, linux, 7000, 7100, "off");
+assert.equal(pc.winFails, 1, "not asked, not a failure");
+const waited = [];
+for (let i = 0; i < 8; i++) { s.succeeded(pc, linux, 0, 0, "read"); waited.push(pc.winNextAt); }
+assert.equal(waited.at(-1), s.WINDOWS_MAX_WAIT_MS);
+// Old Windows figures are dropped: the card is the WSL one again, under its old label.
+s.succeeded(pc, linux, s.STALE_MS + 1000, s.STALE_MS + 1000, "off");
+both = s.card(pc, s.STALE_MS + 1100);
+assert.deepEqual([both.tags, both.vm, both.memory], [["WSL VM"], null, 25]);
+assert.ok(both.detail.some((d) => d.includes("not Windows'")));
+s.succeeded(pc, next, 100000, 100100, "read");
+assert.deepEqual([pc.winFails, pc.winNextAt, pc.winCpuHistory], [0, 0, [9.5]], "back, with a new history");
+// A machine that vanishes and returns: nothing shown meanwhile, then everything is asked again.
+const listed = (layout) => [{ name: "winbox", layout }];
+const around = new Map([["winbox", pc]]);
+pc.winNextAt = 1e12;
+s.follow(around, listed("unavailable"));
+assert.deepEqual([s.card(pc, 100200).cpu, s.card(pc, 100200).vm, s.card(pc, 100200).problem.title], [null, null, "Unreachable"]);
+s.follow(around, listed("ready"));
+assert.deepEqual([pc.info, pc.win, pc.winCpuHistory, s.windowsArgs(pc, 100300)], [null, null, [], ["info"]]);
+
+// A record kept from before this version, as a reload leaves it.
+const older = s.machine("winbox");
+for (const key of ["info", "win", "winCpuHistory", "winMemoryHistory", "winFails", "winNextAt"]) delete older[key];
+older.at = 50;
+const [, upgraded] = s.follow(new Map([["winbox", older]]), listed("ready"));
+assert.deepEqual([upgraded === older, upgraded.at, upgraded.winCpuHistory, s.windowsArgs(upgraded, 100)], [true, 50, [], ["info"]]);
+s.succeeded(upgraded, first, 0, 100, "info");
+assert.equal(upgraded.win.cpu, 9.5);
 
 // The mod. Timers run only when the test ticks them.
 const timers = new Set();
@@ -260,6 +346,7 @@ let drawn = panel.render(cx);
 assert.equal(timers.size, 1);
 assert.deepEqual(app.execs.map((e) => e.options.on), [null, "pi"]);
 assert.ok(app.execs.every((e) => e.command === "sh" && e.args[1] === s.SCRIPT && e.options.timeout === s.TIMEOUT_MS));
+assert.deepEqual(app.execs.map((e) => e.args.slice(2)), [["sh", "info"], ["sh", "info"]]);
 panel.render(cx);
 tick();
 assert.deepEqual([app.execs.length, timers.size], [2, 1], "a slow read is not repeated, one timer");
@@ -311,8 +398,19 @@ block.hidden = false;
 panel.render(cx);
 assert.deepEqual([app.execs.length, timers.size], [2, 1], "open again");
 Date.now = realNow;
+
+// A card of a WSL machine says both.
+app.execs.length = 0;
+Date.now = () => realNow() + 500000;
+tick();
+const [wsl, other] = app.execs.splice(0);
+wsl.resolve({ code: 0, stdout: "os linux\nwsl 1\nhost here\nmem 1 4\nwin_total 100\nwin_cpu \\a\nwin_mem \\b\nwin 97 4\n", stderr: "" });
+other.reject(new Error("machine unreachable"));
+await settle();
+assert.match(text(panel.render(cx)), /this computer · Windows .*▲ very high .*97% .*WSL CPU .*WSL memory .*25% .*of /s);
+Date.now = realNow;
 JS
-PROC="$tmp/proc" MAC="$tmp/mac" MOD="$repo/herdr/mods/resources/mod.json" node "$tmp/run/test.js" || assertion_failed 'mod behavior'
+PROC="$tmp/proc" WIN="$tmp/c" WINLOG="$tmp/winlog" MAC="$tmp/mac" MOD="$repo/herdr/mods/resources/mod.json" node "$tmp/run/test.js" || assertion_failed 'mod behavior'
 ! grep -nE 'focus_handle|track_focus|InputState|setInterval|setTimeout' "$repo"/herdr/mods/resources/{main.js,stats.js} ||
   assertion_failed 'something that takes the keyboard or a timer the app does not stop'
 
