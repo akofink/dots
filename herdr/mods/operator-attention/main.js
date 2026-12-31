@@ -1002,7 +1002,7 @@ export default class OperatorAttention extends View {
         .child(h_flex().gap(6).flex_wrap().children(buttons)));
   }
 
-  agentRow(kind, a) {
+  blockedRow(a) {
     const t = theme();
     const age = a.since ? ageText(Date.now() - a.since) : "";
     return h_flex().mx(8).my(2).px(8).py(5).gap(8).items_center().rounded(7).border(1).border_color(t.border).text_size(12)
@@ -1010,7 +1010,7 @@ export default class OperatorAttention extends View {
         .child(div().truncate().text_color(t.foreground).child(a.name))
         .child(div().truncate().text_color(t.dim).child([a.where, age].filter(Boolean).join(" · ")))
         .when(Boolean(a.message), (el) => el.child(div().text_color(t.muted).child(a.message))))
-      .child(this.goButton(`${kind}-${a.terminal}`, a.terminal, a.pane));
+      .child(this.goButton(`blocked-${a.terminal}`, a.terminal, a.pane));
   }
 
   stalledRow(s, cx) {
@@ -1033,7 +1033,7 @@ export default class OperatorAttention extends View {
     const t = theme();
     const decisions = v.decisions.length + v.questions.length;
     const notes = v.notes.length + (v.unread ? 1 : 0);
-    const empty = !decisions && !v.blocked.length && !v.finished.length && !notes && !v.stalled.length;
+    const empty = listed(v) === 0;
     const waiting = store.sources.size === 0 || [...store.sources.values()].some((s) => !s.polled);
     const body = v_flex().pb(12);
     // Each Open's card and its place among the body's children, for Tab and for scrolling to it.
@@ -1059,12 +1059,7 @@ export default class OperatorAttention extends View {
     if (v.blocked.length) {
       body.child(this.heading("Blocked", v.blocked.length));
       item += 1 + v.blocked.length;
-      body.children(v.blocked.map((a) => this.agentRow("blocked", a)));
-    }
-    if (v.finished.length) {
-      body.child(this.heading("Finished", v.finished.length));
-      item += 1 + v.finished.length;
-      body.children(v.finished.map((a) => this.agentRow("finished", a)));
+      body.children(v.blocked.map((a) => this.blockedRow(a)));
     }
     if (notes) {
       body.child(this.heading("Notes", notes));

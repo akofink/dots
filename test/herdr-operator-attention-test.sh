@@ -89,7 +89,6 @@ assert.ok(!step(s, { now: 9000, count: 1 }).close);
 assert.ok(!step(step(s, { now: 9000, errors: ["pc"] }).state, { now: 20000, errors: ["pc"] }).close, "a lost machine is not addressed");
 assert.ok(step(step(null, { count: 1, errors: ["pc"] }).state, { errors: ["pc"], now: 5 }).state.since === 5);
 assert.ok(!step(s, { now: 9000, open: false }).close && !step(step(s, { open: false }).state, { now: 9e9 }).close);
-assert.equal(a.listed({ decisions: [1], questions: [], blocked: [], finished: [], notes: [], unread: 3, stalled: [1], problems: [1] }), 3);
 
 // One row per decision: an asker's chat question gives way to its card, found by listeners.
 const chat = [{ address: "t9", state: "live", labels: { "needs.question": "ship it?" } }, { address: "pc/t9", state: "live", labels: { "needs.question": "other?" } }];
@@ -111,7 +110,7 @@ assert.equal(a.errorText({ code: 1, stdout: '{"error":{"message":"stale revision
 const down = a.parseList({ code: -1, stdout: "", stderr: "machine unreachable" }, now);
 assert.equal(down.error, "machine unreachable");
 
-// Merging machines, ranking, matching asks to terminals, leaving helpers out of Finished.
+// Merging machines, ranking and matching asks to terminals. Only blocked agents add rows.
 const terminals = [
   { address: "t1", state: "live", labels: { "dispatch.launch": "abc" }, argv: ["sh", "AKAGENT_TASK_ID=task-1 x"], report: { msg: "which?" } },
   { address: "t2", state: "live", parent: "t1", labels: {} },
@@ -131,7 +130,9 @@ const view = a.buildView([
 assert.deepEqual(view.decisions.map((d) => [d.id, d.machine]), [["new", null], ["remote", "pd"], ["old", null]], "blocking first, then rank, then oldest");
 assert.equal(view.decisions.find((d) => d.id === "new").terminal, "t1");
 assert.equal(view.decisions.find((d) => d.id === "remote").terminal, null, "a label only matches on the same machine");
-assert.deepEqual(view.finished.map((f) => f.terminal), ["t3"]);
+assert.deepEqual(view.finished, [], "the previous panel can still read finished.length during refresh");
+assert.equal(view.lesser, 6, "one nonblocking ask, chat, notice, two unread messages and one stalled task");
+assert.equal(a.listed(view), 9, "unread messages share a row; completions and errors add none");
 assert.equal(view.blocked[0].message, "which?");
 assert.equal(view.stalled[0].terminal, "t1");
 assert.deepEqual(view.questions, [{ terminal: "pc/t1", name: "pc/t1", text: "ship it?" }]);
@@ -367,8 +368,8 @@ const none = () => ({});
 const host = (name, fallback) => (...args) => (globalThis.host?.[name] ?? fallback)(...args);
 export const props = () => globalThis.host?.props, theme = none, checking = () => !globalThis.host;
 export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
-export const agents = () => [], terminals = host("terminals", () => []), hc = host("hc", none),
-  watchFolder = none, run = host("run", none), shared = none, setShared = host("setShared", none), layout = none, layoutOptions = none,
+export const agents = host("agents", () => []), terminals = host("terminals", () => []), hc = host("hc", none),
+  watchFolder = none, run = host("run", none), shared = none, setShared = host("setShared", none), layout = host("layout", none), layoutOptions = none,
   window = none, notify = none, playSound = none, setBadge = none;
 export const focused = host("focused", () => null), nextCommand = host("nextCommand", () => new Promise(() => {}));
 export const readTextFile = host("readTextFile", async () => null), openOverlay = host("openOverlay", none),
@@ -393,6 +394,46 @@ assert.ok(row(["skip", "done", "later"]).includes(label), "option order does not
 for (const keys of [["done", "skip"], ["done", "later", "skip", "other"], ["y", "n"], null]) {
   assert.ok(!row(keys).includes(label), `${keys} is a decision`);
 }
+
+// Done on both machines: a pending ask still counts, but neither completion keeps the panel open.
+const sources = globalThis[Symbol.for("dots.operator-attention")].sources;
+const remote = { machine: "pc", polled: true, asks: [{ id: "q", type: "text", title: "Which build?", from: "workflow:v1:abc" }] };
+sources.set("", { machine: null, polled: true });
+sources.set("pc", remote);
+const labels = { "dispatch.launch": "abc" };
+const ran = [];
+globalThis.host = {
+  agents: () => [{ address: "t1", status: "done" }, { address: "pc/t1", status: "done" }],
+  terminals: () => [{ address: "t1", state: "live" }, { address: "pc/t1", state: "live", labels }],
+  layout: () => ({ id: "attention" }),
+  run: (name, args) => ran.push([name, args]),
+};
+let now = 1000;
+Date.now = () => now;
+const bell = new Mod();
+bell.part = "chip";
+const pending = text(view.render({}));
+assert.ok(pending.includes("Which build?") && pending.includes("Go to agent"));
+assert.deepEqual(text(bell.render({})), ["1"]);
+bell.closeWhenDone();
+remote.asks = [];
+const empty = text(view.render({}));
+assert.ok(empty.includes("Nothing needs you.") && !empty.includes("FINISHED"));
+assert.deepEqual(text(bell.render({})), []);
+bell.closeWhenDone();
+assert.deepEqual(ran, []);
+now += a.CLOSE_PAUSE_MS;
+bell.closeWhenDone();
+assert.deepEqual(ran, [["layout.hide", { id: "attention" }]]);
+
+// Chat and a notice from the same done agent still appear, as does a failed reading elsewhere.
+labels["needs.question"] = "Try again?";
+remote.asks = [{ id: "n", type: "ack", title: "Build failed", from: "workflow:v1:abc" }];
+sources.get("").error = "Timed out";
+const shown = text(view.render({}));
+assert.ok(shown.includes("Try again?") && shown.includes("Build failed"));
+assert.ok(shown.some((line) => line.includes("Timed out")));
+assert.deepEqual(text(bell.render({})), ["2", "?"]);
 JS
 node "$tmp/run/row.js"
 

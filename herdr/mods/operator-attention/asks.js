@@ -357,16 +357,17 @@ export function buildView(sources, agents, terminals, now = Date.now()) {
     });
   // A decision asked in chat and sent as an ask shows once, as the card.
   const carded = new Set(decisions.map((d) => d.terminal).filter(Boolean));
-  const asked = new Set([...questions.map((q) => q.terminal), ...carded]);
-  const row = (agent) => ({
+  const chat = questions.filter((q) => !carded.has(q.terminal));
+
+  // Completion alone needs no attention. Asks and questions above are independent of agent status.
+  const blocked = agents.filter((a) => a.status === "blocked").map((agent) => ({
     terminal: agent.address,
     pane: agent.pane,
     name: agent.pane_name || agent.title || agent.program?.name || agent.address,
     where: `${agent.space_name} / ${agent.tab_name}`,
     message: byAddress.get(agent.address)?.report?.msg ?? "",
     since: agent.since,
-  });
-  const blocked = agents.filter((a) => a.status === "blocked").map(row);
+  }));
   // A helper has no pane, so Herdr leaves it out of `agents`; a blocked one still needs the person.
   const listed = new Set(agents.map((a) => a.address));
   for (const t of terminals) {
@@ -380,16 +381,11 @@ export function buildView(sources, agents, terminals, now = Date.now()) {
       since: null,
     });
   }
-  // Helpers report to their parent, so only top-level agents count as unread work.
-  const finished = agents
-    .filter((a) => a.status === "done" && !byAddress.get(a.address)?.parent && !asked.has(a.address))
-    .map(row);
-
-  const chat = questions.filter((q) => !carded.has(q.terminal));
 
   const urgent = decisions.filter((a) => a.blocking).length + blocked.length;
-  const lesser = decisions.filter((a) => !a.blocking).length + chat.length + finished.length + notes.length + unread + stalled.length;
-  return { decisions, questions: chat, blocked, finished, notes, unread, stalled, problems, urgent, lesser };
+  const lesser = decisions.filter((a) => !a.blocking).length + chat.length + notes.length + unread + stalled.length;
+  // Refresh writes asks.js first. The previous panel still reads finished.length until main.js lands.
+  return { decisions, questions: chat, blocked, finished: [], notes, unread, stalled, problems, urgent, lesser };
 }
 
 /** A low-urgency ask waits in the bell and the panel: it opens nothing and makes no sound. */
@@ -428,7 +424,7 @@ export function ageText(ms) {
 
 /** How many rows the panel lists; unreachable and switched-off machines are not items. */
 export const listed = (v) =>
-  v.decisions.length + v.questions.length + v.blocked.length + v.finished.length + v.notes.length +
+  v.decisions.length + v.questions.length + v.blocked.length + v.notes.length +
   (v.unread ? 1 : 0) + v.stalled.length;
 
 export const CLOSE_PAUSE_MS = 1500;
