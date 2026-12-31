@@ -5,7 +5,7 @@ this module: it only refreshes mods that are already installed and names missing
 after any other change run `./setup.sh --only herdr`. The module
 merges `settings-fragment.json` into the app's `settings.json`, copies `themes/*.json` into the
 app's `themes/`, and installs or refreshes the vim-peek mod. Without the app it does nothing and
-prints nothing; it needs no network, never prompts, and a failure there does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
+prints nothing. A failure in this module does not fail setup. The app home is `$HERDR_APP_HOME`, the Windows
 profile's `.config/herdr-app` on WSL (remembered in the
 state folder's `herdr-app-home` once found), otherwise `~/.config/herdr-app`.
 
@@ -22,6 +22,17 @@ and `layouts.personal`, and run `herdr/install-vim-peek.sh remove`; without the 
 setup applies them again.
 
 A folded parent can show Done while its helpers are still working; the helper count beside it opens them.
+
+## macOS terminal font
+
+On macOS, Herdr setup installs the Homebrew cask `font-hack-nerd-font` if absent, then sets
+`font_family` to **Hack Nerd Font Mono**. It does not change `font_size`. An existing cask is
+reused without reinstalling, and a failed installation leaves the font setting alone. The first
+install may need network access. On other platforms this Homebrew path does not manage fonts.
+
+To refresh just the macOS package, run `bash herdr/install-font-macos.sh` from the canonical dots
+checkout. If the app is running, back up its settings and wait for a quiet window before applying
+the font setting; do not restart the app from setup.
 
 ## What syncdots refreshes
 

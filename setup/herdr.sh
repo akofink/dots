@@ -78,6 +78,14 @@ herdr_setup() {
   done
   python3 "$herdr_dir/apply-settings.py" "$app" "$herdr_dir/settings-fragment.json" ||
     echo "Herdr settings not applied: the merge failed." >&2
+  if [[ "$(uname -s)" == Darwin ]]; then
+    if bash "$herdr_dir/install-font-macos.sh"; then
+      python3 "$herdr_dir/apply-settings.py" "$app" "$herdr_dir/settings-font-macos.json" ||
+        echo "Herdr font setting not applied: the merge failed." >&2
+    else
+      echo "Herdr font setting left unchanged: Hack Nerd Font is not installed." >&2
+    fi
+  fi
   return 0
 }
 herdr_setup || true

@@ -104,6 +104,16 @@ export const NOTE_MAX_BYTES = 1024;
 /** The note as it is sent; "" sends none. */
 export const noteText = (note) => String(note ?? "").trim();
 
+/** Serialize displayed quotes, not the Markdown source or its hidden link destinations. */
+export function commentNote(note, comments) {
+  return [noteText(note), ...comments.map(({ quote, text }) => {
+    const lines = quote.replace(/\r\n?/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
+    return `${lines}\nComment: ${noteText(text)}`;
+  })].filter(Boolean).join("\n\n");
+}
+
+export const commentable = (ask) => !ask.malformed && !ask.secret && answerKind(ask) !== null;
+
 function utf8Bytes(text) {
   let bytes = 0;
   for (const char of text) {
@@ -208,6 +218,7 @@ export function parseList(result, now) {
     detail: row.detail ?? "",
     changed: row.changed ?? "",
     malformed: Boolean(row.malformed),
+    secret: Boolean(row.secret),
     default: row.default ?? "",
     expires: row.expires ?? "",
     min: row.min ?? 0,

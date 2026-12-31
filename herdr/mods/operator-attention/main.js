@@ -16,6 +16,7 @@ import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
+  commentNote, commentable,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
 
@@ -39,6 +40,9 @@ const COPY_ACTION = "operator-attention.copy-markdown";
 const COPY_CONTEXT = "NeedsYouCard";
 const COPY_KEYS = ["ctrl-c", "cmd-c"];
 let copyBound = false;
+const COMMENT_ACTION = "operator-attention.comment-selection";
+const COMMENT_KEYS = ["ctrl-alt-m", "cmd-alt-m"];
+let commentBound = false;
 // A failed read is tried again after LOCAL_MS, then after twice as long each time, up to this. No
 // longer: this panel is how the operator sees questions.
 const MAX_WAIT_MS = 120_000;
@@ -66,6 +70,10 @@ const ui = (store.ui ??= { picks: {}, texts: {}, opened: new Set(), failures: {}
 const noteId = (ask) => `note:${slotKey(ask)}`;
 const draftId = (ask) => `draft:${slotKey(ask)}`;
 const textOf = (id) => ui.texts[id]?.value ?? "";
+// Keep quoted drafts only in memory, across copies of the mod, not in shared app state.
+const comments = (ui.comments ??= new Map());
+const commentsAt = (ask) => comments.get(slotKey(ask)) ?? [];
+const currentComments = (ask) => commentsAt(ask).filter((comment) => comment.key === askKey(ask));
 // A reload cancels a task midway, so a send is not believed to be running for ever.
 const sending = () => (ui.busy && Date.now() - ui.busy.at < BUSY_MS ? ui.busy.key : null);
 
@@ -235,9 +243,11 @@ export default class OperatorAttention extends View {
     this.part = props()?.part ?? "panel";
     this.drafts = {};
     this.notes = {};
+    this.commentBoxes = new Map();
     this.closing = null;
     this.autoCloses = true;
     this.cards = {};
+    this.readCards = new Set();
     // The open cards' pictures by ask and file name: the copy's path, or "" when it failed.
     this.pictures = {};
     this.confirming = null;
@@ -263,6 +273,10 @@ export default class OperatorAttention extends View {
     // Read once, here: a timer or task must not depend on which copy `props()` answers for later.
     this.slot = props()?.slot;
     this.overlay = props()?.overlay;
+    if (this.part === "card") {
+      this.addCommentFocus = cx.focus_handle();
+      this.clearQuoteFocus = cx.focus_handle();
+    }
     // Text boxes cannot be made while drawing, so they are made here and on a short timer.
     if (this.part === "panel" || this.part === "card") {
       const tick = (cx) => {
@@ -354,6 +368,10 @@ export default class OperatorAttention extends View {
       } else if (kind === "text") {
         wanted.drafts.add(slotKey(ask));
         if (card || textOf(draftId(ask))) give(this.drafts, slotKey(ask), draftId(ask), ask, "Your answer", 4);
+        if (commentable(ask) && (card || textOf(noteId(ask)))) {
+          wanted.notes.add(slotKey(ask));
+          give(this.notes, slotKey(ask), noteId(ask), ask, "Note for the agent", 2);
+        }
       }
     }
     for (const [name, boxes] of [["drafts", this.drafts], ["notes", this.notes]]) {
@@ -366,6 +384,11 @@ export default class OperatorAttention extends View {
         changed = true;
       }
     }
+    if (card && this.pendingQuote && !this.quotedThisCard(only, this.pendingQuote)) {
+      this.pendingQuote = null;
+      changed = true;
+    }
+    if (card && this.syncCommentBoxes(only, cx)) changed = true;
     // The dialog reads its card without being asked.
     if (only && cardPath(only) !== null && this.cards[askKey(only)] === undefined) this.loadCard(only, cx);
     return changed;
@@ -433,7 +456,7 @@ export default class OperatorAttention extends View {
    * pane, or to the large view when that is open. False when no box has it.
    */
   leaveBox() {
-    const box = [...Object.values(this.notes), ...Object.values(this.drafts)].find((b) => b.focused);
+    const box = [...Object.values(this.notes), ...Object.values(this.drafts), ...this.commentBoxes.values()].find((b) => b.focused);
     box?.input.blur();
     return Boolean(box);
   }
@@ -664,7 +687,7 @@ export default class OperatorAttention extends View {
    * A click that acts on an ask. An ask that closed or changed since it was drawn gets nothing.
    * The bell runs the command: closing a dialog cancels its tasks, and the bell is never closed.
    */
-  act(ask, command, cx) {
+  act(ask, command, cx, snapshot = null) {
     const key = askKey(ask);
     // Kept by ask, not revision: the refusal of a revised ask must show on its new row.
     const slot = slotKey(ask);
@@ -680,7 +703,7 @@ export default class OperatorAttention extends View {
     delete ui.failures[slot];
     // The dialog closes once akagent accepted what was sent from it.
     const done = this.part === "card" ? () => this.gone || closeOverlay(this.overlay) : null;
-    ui.jobs.push({ ask, command, mine, done });
+    ui.jobs.push({ ask, command, mine, done, snapshot });
     publish();
     store.wake?.();
     cx.notify();
@@ -688,16 +711,34 @@ export default class OperatorAttention extends View {
 
   runJobs(cx) {
     while (ui.jobs.length) {
-      const { ask, command, mine, done: accepted } = ui.jobs[0];
+      const { ask, command, mine, done: accepted, snapshot } = ui.jobs[0];
       const slot = slotKey(ask);
       cx.spawn(async () => {
         try {
+          if (snapshot) {
+            // Older asks can name files without recording a digest. Re-read the file,
+            // then check the current detail too if any comment quotes it.
+            let fileMatches = !snapshot.path;
+            if (snapshot.path) {
+              try {
+                const fresh = await readTextFile(snapshot.path, { on: ask.machine });
+                fileMatches = typeof fresh === "string" && cardBody(fresh) === snapshot.body;
+              } catch {}
+            }
+            const current = waitingAsk(slot);
+            if (!fileMatches || !current || askKey(current) !== mine.key || cardPath(current) !== snapshot.path ||
+                (snapshot.detail !== undefined && current.detail !== snapshot.detail)) {
+              ui.failures[slot] = "This card changed or could not be checked. Nothing was sent. Close and reopen it to read it again.";
+              return;
+            }
+          }
           const done = await call(command, ask.machine);
           if (done.code !== 0) ui.failures[slot] = errorText(done);
           // A refused answer keeps its text for another try.
           else {
             delete ui.texts[draftId(ask)];
             delete ui.texts[noteId(ask)];
+            comments.delete(slot);
             // Accepted is closed: the ask leaves the list now, not after the next read.
             const s = source(ask.machine);
             s.answered.push({ id: ask.id, revision: ask.revision, at: Date.now() });
@@ -733,6 +774,7 @@ export default class OperatorAttention extends View {
       if (text === null) this.cards[key] = "The card file cannot be read.";
       else {
         this.cards[key] = cardBody(text);
+        this.readCards.add(key);
         ui.opened.add(key);
         cx.spawn(async (cx) => this.loadPictures(ask, cardBody(text), cx));
       }
@@ -837,9 +879,11 @@ export default class OperatorAttention extends View {
   /** The card body with its pictures where the Markdown names them. */
   cardView(ask, card, color) {
     const t = theme();
-    const pictures = this.pictures[askKey(ask)] ?? {};
+    const key = askKey(ask);
+    const pictures = this.pictures[key] ?? {};
+    const owner = this.quoteSource(ask) && this.readCards.has(key) ? ask : null;
     return v_flex().gap(8).children(cardParts(card).map((part, i) => {
-      if (part.text !== undefined) return this.cardText(part.text, i ? `card-body-${i}` : "card-body").text_color(color);
+      if (part.text !== undefined) return this.cardText(part.text, `card-body-${key}-${i}`, owner).text_color(color);
       const path = pictures[part.name];
       return v_flex().gap(4)
         .when(Boolean(path), (el) => el.child(image(path).max_w_full()))
@@ -848,20 +892,171 @@ export default class OperatorAttention extends View {
     }));
   }
 
-  /** A card's text. Copying a selection in it puts its Markdown source on the clipboard. */
-  cardText(card, id) {
+  /** Keep native selection and Markdown copy; comments quote the words actually displayed. */
+  cardText(card, id, ask, plain = false) {
+    const source = this.quoteSource(ask);
     const body = TextView.markdown(id, card).selectable(true).on_selection_change((selection, cx) => {
-      // The source is kept with the offsets: a redraw may bring a newer card.
-      this.selected = selection && { ...selection, card };
-      if (copyBound || !selection) return;
-      copyBound = true;
-      cx.bind_keys(COPY_KEYS.map((keystroke) => ({ keystroke, action: COPY_ACTION, context: `${COPY_CONTEXT} > TextView` })));
+      // Native selection governs copy. A press or focus move can clear it before Comment's click.
+      // Keep the pending quote separate, visible, and attached to the exact source we drew.
+      if (selection) {
+        this.selected = { ...selection, card, id };
+        const quote = selection.text.trim();
+        this.pendingQuote = source && quote ? { ...source, id, range: selection.range, quote,
+          ...(plain ? { detail: ask.detail } : {}) } : null;
+      } else if (this.selected?.id === id) this.selected = null;
+      if (selection && !copyBound) {
+        copyBound = true;
+        cx.bind_keys(COPY_KEYS.map((keystroke) => ({ keystroke, action: COPY_ACTION, context: `${COPY_CONTEXT} > TextView` })));
+      }
+      if (selection && ask && !commentBound) {
+        commentBound = true;
+        cx.bind_keys(COMMENT_KEYS.map((keystroke) => ({ keystroke, action: COMMENT_ACTION, context: `${COPY_CONTEXT} > TextView` })));
+      }
+      cx.notify();
     });
-    return div().key_context(COPY_CONTEXT).on_action(COPY_ACTION, (_event, cx) => {
-      if (!this.selected) return;
-      const { card, range, text } = this.selected;
-      cx.write_to_clipboard((range && markdownSlice(card, range.start, range.end)) || text);
-    }).child(body);
+    // If the host reports Markdown offsets, keep a visible mark after the native selection clears.
+    const pending = this.pendingQuote, range = pending?.range;
+    if (this.selected?.id !== id && pending?.id === id && this.quotedThisCard(ask, pending) &&
+        Number.isInteger(range?.start) && Number.isInteger(range?.end) &&
+        range.start >= 0 && range.start < range.end && range.end <= card.length) {
+      body.highlight_range?.(range.start, range.end, theme().selected);
+    }
+    return div().key_context(COPY_CONTEXT)
+      .on_action(COPY_ACTION, (_event, cx) => {
+        if (this.selected?.id !== id) return;
+        const { card, range, text } = this.selected;
+        cx.write_to_clipboard((!plain && range && markdownSlice(card, range.start, range.end)) || text);
+      })
+      .when(Boolean(ask), (el) => el.on_action(COMMENT_ACTION, (_event, cx) => {
+        if (this.selected?.id !== id || this.pendingQuote?.id !== id) return;
+        this.queueComment(ask, this.pendingQuote, cx);
+      })).child(body);
+  }
+
+  quoteSource(ask) {
+    if (!ask || !commentable(ask)) return null;
+    const key = askKey(ask), path = cardPath(ask);
+    if (path && !this.readCards.has(key)) return null;
+    return { key, path, body: path ? this.cards[key] : null };
+  }
+
+  quotedThisCard(ask, entry) {
+    const source = this.quoteSource(ask);
+    return source && entry && entry.key === source.key && entry.path === source.path && entry.body === source.body &&
+      (entry.detail === undefined || entry.detail === ask.detail);
+  }
+
+  syncCommentBoxes(ask, cx) {
+    const entries = comments.get(this.slot) ?? [];
+    let changed = false;
+    for (const [entry, box] of this.commentBoxes) {
+      if (entries.includes(entry)) continue;
+      box.input?.release();
+      box.remove.release();
+      this.commentBoxes.delete(entry);
+      changed = true;
+    }
+    for (const entry of entries) {
+      let box = this.commentBoxes.get(entry);
+      if (!box) {
+        box = { remove: cx.focus_handle(), input: null, focused: false };
+        this.commentBoxes.set(entry, box);
+        changed = true;
+      }
+      const current = this.quotedThisCard(ask, entry);
+      if (!current && box.input) {
+        box.input.release();
+        box.input = null;
+        box.focused = false;
+        changed = true;
+      }
+      if (!current) continue;
+      if (box.input) {
+        if (box.input.value() !== entry.text) {
+          box.input.set_value(entry.text);
+          changed = true;
+        }
+        continue;
+      }
+      box.input = TextareaState.new({ value: entry.text, placeholder: "Your comment", rows: 2 });
+      box.input.on("change", (_e, cx) => {
+        const current = waitingAsk(this.slot);
+        if (!sending() && this.quotedThisCard(current, entry) && commentsAt(ask).includes(entry)) {
+          const words = box.input.value();
+          if (entry.text === words) return;
+          entry.text = words;
+          cx.notify();
+        }
+      });
+      box.input.on("focus", () => { box.focused = true; });
+      box.input.on("blur", () => { box.focused = false; });
+      changed = true;
+    }
+    return changed;
+  }
+
+  commentGate(ask, pending) {
+    if (sending()) return "Wait for the answer to finish sending";
+    if (!this.quotedThisCard(ask, pending)) return "Select text in the card body or detail";
+    // A new quote needs room for at least one byte of comment text and its separator.
+    const current = currentComments(ask).filter((entry) => this.quotedThisCard(ask, entry));
+    const note = commentNote(textOf(noteId(ask)), [...current, { quote: pending.quote, text: "x" }]);
+    if (noteBlock(ask, note, ask.revision)) return "That quote does not fit in the 1,024-byte note. Select less text or shorten the draft.";
+    return null;
+  }
+
+  queueComment(ask, pending, cx) {
+    const current = waitingAsk(this.slot);
+    if (!current || askKey(ask) !== askKey(current) || pending !== this.pendingQuote || this.commentGate(current, pending)) return;
+    const { key, path, body, detail, quote } = pending;
+    const entry = { key, path, body, detail, id: (ui.commentSequence = (ui.commentSequence ?? 0) + 1), quote, text: "" };
+    comments.set(this.slot, [...commentsAt(current), entry]);
+    this.pendingQuote = null;
+    this.syncCommentBoxes(current, cx);
+    this.commentBoxes.get(entry).input.focus();
+    publish();
+    cx.notify();
+  }
+
+  removeComment(entry, cx) {
+    if (sending()) return;
+    const rest = (comments.get(this.slot) ?? []).filter((comment) => comment !== entry);
+    if (rest.length) comments.set(this.slot, rest);
+    else comments.delete(this.slot);
+    this.addCommentFocus.focus();
+    this.syncCommentBoxes(waitingAsk(this.slot), cx);
+    publish();
+    cx.notify();
+  }
+
+  commentButton(id, label, act, handle, hint, description = label) {
+    return this.button(id, label, act, { handle, disabled: Boolean(hint), tooltip: hint })
+      .role("button").accessibility_label(description)
+      .on_key_down((e, cx) => {
+        if (!handle?.is_focused() || !["enter", "space"].includes(e.key)) return;
+        cx.stop_propagation();
+        if (!hint) act(cx);
+      });
+  }
+
+  commentFields(ask) {
+    const entries = comments.get(this.slot) ?? [];
+    if (!entries.length) return [];
+    const t = theme(), busy = Boolean(sending());
+    return [div().font_semibold().child("Quoted comments"), ...entries.map((entry, i) => {
+      const id = `card-comment-${entry.id}`, box = this.commentBoxes.get(entry), current = this.quotedThisCard(ask, entry);
+      const unchecked = ask && entry.key === askKey(ask) && !this.quoteSource(ask);
+      return v_flex().gap(4).p(6).rounded(5).border(1).border_color(t.border)
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().text_color(current ? t.dim : t.blocked)
+            .child(`Comment ${i + 1}` + (current ? "" : unchecked ? " · card not checked, not sent" : " · earlier card, not sent")))
+          .child(this.commentButton(`${id}-remove`, "Remove", (cx) => this.removeComment(entry, cx), box?.remove,
+            busy ? "Sending…" : null, `Remove comment ${i + 1}`)))
+        .child(div().pl(6).border_l(2).border_color(t.border).child(this.words(`${id}-quote`, entry.quote)))
+        .child(current && box?.input && !busy
+          ? Textarea.new(box.input).accessibility_label(`Your comment ${i + 1}`)
+          : this.words(`${id}-text`, entry.text));
+    })];
   }
 
   /** What answering an ask takes: its choices, text boxes and buttons. `prefix` keeps ids apart. */
@@ -879,13 +1074,30 @@ export default class OperatorAttention extends View {
     const failure = ui.failures[slotKey(ask)];
     const note = this.notes[slotKey(ask)];
     if (note) note.drawn = ask.revision;
-    const written = ui.texts[noteId(ask)]?.revision ?? ask.revision;
-    const early = kind === "text" && textOf(draftId(ask)).trim() !== "" && ui.texts[draftId(ask)].revision !== ask.revision;
-    const blocked = kind === "one" || kind === "many" ? noteBlock(ask, textOf(noteId(ask)), written)
-      : early ? { kind: "stale", text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." } : null;
     if (draft) draft.drawn = ask.revision;
-    const hint = sendHint(ask, value, { sending: Boolean(busy), blocked,
-      note: kind === "text" ? "" : textOf(noteId(ask)) });
+    const allowedNote = kind === "one" || kind === "many" || (kind === "text" && commentable(ask));
+    // The panel has not drawn the file, so it sends no comments. It still
+    // knows to hold Send until the operator opens any draft for this revision.
+    const queued = () => currentComments(ask).filter((entry) => prefix !== "card" || this.quotedThisCard(ask, entry));
+    const unchecked = () => prefix === "card" && !this.quoteSource(ask) && currentComments(ask).length;
+    const words = (kept = queued()) => allowedNote ? commentNote(textOf(noteId(ask)), kept) : "";
+    const check = () => {
+      const answer = textOf(draftId(ask));
+      if (kind === "text" && answer.trim() && ui.texts[draftId(ask)].revision !== ask.revision) {
+        return { kind: "stale", id: draftId(ask), text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." };
+      }
+      if (!allowedNote) return null;
+      const kept = queued();
+      if (kept.length && prefix !== "card") return { text: "Open this card to review and send its quoted comments." };
+      if (unchecked()) return { text: "Read the card to check the queued quotes. If it cannot be read, remove the quotes to send without them." };
+      const held = noteBlock(ask, textOf(noteId(ask)), ui.texts[noteId(ask)]?.revision ?? ask.revision);
+      if (held) return { ...held, id: noteId(ask) };
+      if (kept.some((entry) => !entry.text.trim())) return { text: "Write or remove each quoted comment before sending." };
+      return noteBlock(ask, words(), ask.revision);
+    };
+    const blocked = check();
+    const hint = sendHint(ask, value, { sending: Boolean(busy), blocked, note: words() });
+    const dismissHint = queued().length || unchecked() ? "Remove the queued comments before dismissing, or send them with your answer." : null;
     const box = (name, state) => div().id(`${id}-${name}`).w_full().p(4).rounded(5).border(1).border_color(t.input)
       .text_color(t.foreground).on_click((_e, cx) => cx.stop_propagation()).child(Textarea.new(state.input));
     const fields = [
@@ -906,8 +1118,9 @@ export default class OperatorAttention extends View {
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(c.label))
           .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended"))))),
       draft && box("draft", draft),
-      note && div().text_color(t.dim).child("Note (optional with a pick; sends alone without one)"),
+      note && div().text_color(t.dim).child(kind === "text" ? "Note (optional)" : "Note (optional with a pick; sends alone without one)"),
       note && box("note", note),
+      ...(prefix === "card" ? this.commentFields(ask) : []),
       blocked && div().text_color(t.blocked).child(blocked.text),
       failure && div().text_color(t.blocked).child(failure),
     ].filter(Boolean);
@@ -918,17 +1131,19 @@ export default class OperatorAttention extends View {
         (cx) => {
           if (draft) commit(draft);
           if (note) commit(note);
-          const answer = kind === "text" ? textOf(draftId(ask)) : value;
-          const words = kind === "text" ? "" : textOf(noteId(ask));
-          if (!ready(ask, answer, words)) return;
-          const held = kind === "text" ? (ui.texts[draftId(ask)]?.revision ?? ask.revision) !== ask.revision
-            : noteBlock(ask, words, ui.texts[noteId(ask)]?.revision ?? ask.revision);
-          if (held) cx.notify();
-          else this.act(ask, answerCommand(ask, answer, words), cx);
+          const answer = kind === "text" ? textOf(draftId(ask)) : ui.picks[key] ?? (kind === "many" ? [] : undefined);
+          const kept = queued();
+          const combined = words(kept);
+          if (check()) return cx.notify();
+          if (ready(ask, answer, combined)) {
+            const detail = kept.find((entry) => entry.detail !== undefined)?.detail;
+            const snapshot = kept.length ? { ...this.quoteSource(ask), detail } : null;
+            this.act(ask, answerCommand(ask, answer, combined), cx, snapshot);
+          }
         },
         { primary: true, disabled: Boolean(hint), tooltip: hint }),
-      blocked?.kind === "stale" && this.button(`${id}-keep`, kind === "text" ? "Keep answer" : "Keep note",
-        (cx) => { ui.texts[kind === "text" ? draftId(ask) : noteId(ask)].revision = ask.revision; publish(); cx.notify(); }),
+      blocked?.kind === "stale" && this.button(`${id}-keep`, blocked.id === draftId(ask) ? "Keep answer" : "Keep note",
+        (cx) => { ui.texts[blocked.id].revision = ask.revision; publish(); cx.notify(); }),
       kind === null && this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true }),
       ask.terminal && this.button(`${id}-go`, "Go to agent", () => {
         if (prefix === "card") {
@@ -939,11 +1154,12 @@ export default class OperatorAttention extends View {
         run("agent.focus", { terminal: ask.terminal });
       }),
       this.button(`${id}-dismiss`, this.confirming === key ? "Confirm dismiss" : "Dismiss", (cx) => {
+        if (queued().length || unchecked()) return cx.notify();
         if (this.confirming !== key) {
           this.confirming = key;
           cx.notify();
         } else this.act(ask, dismissCommand(ask), cx);
-      }, { disabled: Boolean(busy) }),
+      }, { disabled: Boolean(busy || dismissHint), tooltip: dismissHint }),
     ].filter(Boolean);
     return { fields, buttons };
   }
@@ -1000,22 +1216,40 @@ export default class OperatorAttention extends View {
       return page.child(v_flex().p(12).gap(8).text_size(13).text_color(t.muted)
         .child(div().child(why))
         .children(unsent.filter(([, words]) => words).map(([kind, words]) =>
-          div().text_color(t.dim).child(this.words(`card-unsent-${kind}`, `Your unsent ${kind}: ${words}`)))));
+          div().text_color(t.dim).child(this.words(`card-unsent-${kind}`, `Your unsent ${kind}: ${words}`))))
+        .children(this.commentFields(null)));
     }
     const card = cardPath(ask) === null ? undefined : this.cards[askKey(ask)] ?? "Loading…";
     const fallback = defaultText(ask);
     const notice = isNotice(ask);
     const failure = ui.failures[slotKey(ask)];
     const { fields, buttons } = notice ? {
-      fields: failure ? [div().text_color(t.blocked).child(failure)] : [],
+      fields: [...this.commentFields(ask), ...(failure ? [div().text_color(t.blocked).child(failure)] : [])],
       buttons: [this.button("card-read", "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(sending()) })],
     } : this.answerParts(ask, cx, "card");
+    const canQuote = this.quoteSource(ask) && (Boolean(ask.detail) || this.readCards.has(askKey(ask)));
+    const pending = this.quotedThisCard(ask, this.pendingQuote) ? this.pendingQuote : null;
+    const quoteHint = canQuote ? this.commentGate(ask, pending) : null;
+    const quoteKeys = pending && this.selected?.id !== pending.id ? "Focus Comment and press Enter" : "Ctrl/Cmd+Alt+M · sent with your answer";
     return page
       .child(div().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(12).gap(8).text_size(13)
         .when(isAction(ask), (el) => el.child(div().font_semibold().text_color(t.accent).child("Action for you")))
         .child(div().text_color(t.dim).child(this.words("card-about", this.about(ask))))
-        .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(this.words("card-detail", ask.detail))))
+        .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(canQuote
+          ? this.cardText(literal(ask.detail), `card-detail-${askKey(ask)}`, ask, true) : this.words("card-detail", ask.detail))))
         .when(card !== undefined, (el) => el.child(this.cardView(ask, card, t.foreground)))))
+      .when(canQuote, (el) => el.child(v_flex().flex_none().px(12).py(4).gap(4).border_t(1).border_color(t.border)
+        .child(h_flex().gap(8).items_center()
+          .child(this.commentButton("card-add-comment", "Comment on selection", (cx) => this.queueComment(ask, pending, cx), this.addCommentFocus, quoteHint))
+          .when(Boolean(pending), (el) => el.child(this.commentButton("card-clear-quote", "Clear", (cx) => {
+            if (this.pendingQuote !== pending) return;
+            this.pendingQuote = null;
+            this.addCommentFocus.focus();
+            cx.notify();
+          }, this.clearQuoteFocus, null, "Clear selected quote")))
+          .child(div().text_size(12).text_color(t.dim).child(quoteHint ?? quoteKeys)))
+        .when(Boolean(pending), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim)
+          .tooltip(pending.quote).child(`Selected quote: ${pending.quote.replace(/\s+/g, " ")}`)))))
       .child(v_flex().id("card-answer").flex_none().max_h(420).overflow_y_scroll().p(12).gap(5).border_t(1).border_color(t.border).text_size(13)
         .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(this.words("card-default", fallback))))
         .children(fields)

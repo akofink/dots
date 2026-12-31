@@ -41,10 +41,10 @@ def main():
     fragment = json.loads(fragment_path.read_text())
     layouts = fragment.pop("layouts", {})
     merge(settings, fragment)
-    shared = layouts.get("main", {})
-    targets = ["main"] + (["personal"] if (app / "layouts" / "personal.json").is_file() else [])
-    for name in targets:
-        merge(settings.setdefault("layouts", {}).setdefault(name, {}), shared)
+    if "main" in layouts:
+        targets = ["main"] + (["personal"] if (app / "layouts" / "personal.json").is_file() else [])
+        for name in targets:
+            merge(settings.setdefault("layouts", {}).setdefault(name, {}), layouts["main"])
     for name, value in layouts.items():
         if name != "main":
             merge(settings.setdefault("layouts", {}).setdefault(name, {}), value)

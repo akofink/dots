@@ -30,19 +30,60 @@ elif sys.argv[1:3] == ["do", "layout.clone"]:
 else:
     sys.exit(2)
 FAKE
-chmod +x "$tmp/fake/herdr-app"
+cat > "$tmp/fake/uname" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "${MOCK_OS:-Linux}"
+FAKE
+cat > "$tmp/fake/brew" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BREW_LOG"
+case "$*" in
+  'list --cask font-hack-nerd-font') [[ -e "$BREW_INSTALLED" ]] ;;
+  'install --cask font-hack-nerd-font')
+    [[ "${BREW_FAIL:-0}" != 1 ]] && touch "$BREW_INSTALLED"
+    ;;
+  *) exit 2 ;;
+esac
+FAKE
+chmod +x "$tmp/fake/"{herdr-app,uname,brew}
 
 run_setup() { # run_setup <app home or empty> [extra env...]
   local app=$1
   shift
-  env -i PATH="$tmp/fake:$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" FAKE_APP="$app" "$@" \
+  env -i PATH="$tmp/fake:$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" FAKE_APP="$app" \
+    BREW_LOG="$tmp/brew.log" BREW_INSTALLED="$tmp/brew-installed" "$@" \
     bash -c 'source "$DOTS_REPO/setup/herdr.sh"' 2>&1
 }
 
 # No app home: silent no-op, nothing created.
 out=$(run_setup "$tmp/none")
 [[ -z "$out" ]] || assertion_failed "output without the app: $out"
-[[ ! -e "$tmp/none" ]] || assertion_failed 'created an app home'
+[[ ! -e "$tmp/none" && ! -e "$tmp/brew.log" ]] || assertion_failed 'created an app home or called brew without the app'
+
+# macOS installs the cask once and sets only the font family, not the size.
+mac=$tmp/mac
+mkdir -p "$mac"
+printf '{"font_size":16,"font_family":"Other"}\n' > "$mac/settings.json"
+run_setup "$mac" MOCK_OS=Darwin >/dev/null
+[[ "$(jq -c '[.font_family,.font_size]' "$mac/settings.json")" == '["Hack Nerd Font Mono",16]' ]] ||
+  assertion_failed 'macOS font or size is wrong'
+run_setup "$mac" MOCK_OS=Darwin >/dev/null
+[[ "$(grep -c '^install --cask font-hack-nerd-font$' "$tmp/brew.log")" == 1 ]] ||
+  assertion_failed 'macOS did not install the cask exactly once'
+
+# Do not configure an unavailable font when Homebrew fails.
+rm "$tmp/brew-installed"
+printf '{"font_size":14,"font_family":"Other"}\n' > "$mac/settings.json"
+out=$(run_setup "$mac" MOCK_OS=Darwin BREW_FAIL=1)
+[[ "$(jq -r .font_family "$mac/settings.json")" == Other && "$out" == *'font setting left unchanged'* ]] ||
+  assertion_failed 'failed cask install changed the font family or was not reported'
+
+# A font-only apply must not add or rewrite layout keys.
+printf '{"font_size":16}\n' > "$mac/settings.json"
+python3 "$repo/herdr/apply-settings.py" "$mac" "$repo/herdr/settings-font-macos.json" >/dev/null
+[[ "$(jq -Sc . "$mac/settings.json")" == '{"font_family":"Hack Nerd Font Mono","font_size":16}' ]] ||
+  assertion_failed 'font-only apply changed other settings'
+rm "$tmp/brew.log"
 
 # Merge keeps unrelated keys and a user's other layout keys; fragment keys win.
 app=$tmp/app
@@ -57,7 +98,7 @@ JSON
 out=$(run_setup "$app")
 want='{"layouts":{"custom":{"x":true},"main":{"helpers":"folded","other":1,"sidebar_button":"rail","space_marks":"letter"}},"sounds":{"enabled":false},"theme":{"dark":"solarized-dark","light":"solarized-light"},"zoom":1.2}'
 got=$(jq -S -c . "$app/settings.json")
-[[ "$got" == "$want" ]] || assertion_failed "merge result: $got"
+[[ "$got" == "$want" && ! -e "$tmp/brew.log" ]] || assertion_failed "non-macOS merge result or unexpected brew call: $got"
 cmp -s "$repo/herdr/mods/vim-peek/mod.json" "$app/mods/vim-peek/mod.json" || assertion_failed 'mod not installed'
 for theme in solarized-light solarized-dark; do
   cmp -s "$repo/herdr/themes/$theme.json" "$app/themes/$theme.json" || assertion_failed "$theme not installed"
@@ -147,9 +188,10 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s"\n' "$wsl" > "$tmp/fakebin/wslp
 printf '#!/usr/bin/env bash\nprintf "C:\\\\Users\\\\x\\r\\n"\n' > "$tmp/fakebin/cmd.exe"
 chmod +x "$tmp/fakebin/wslpath" "$tmp/fakebin/cmd.exe"
 env -i PATH="$tmp/fakebin:$tmp/fake:$PATH" FAKE_APP="$wsl/.config/herdr-app" HOME="$tmp/home2" DOTS_REPO="$repo" \
-  bash -c 'source "$DOTS_REPO/setup/herdr.sh"' >/dev/null 2>&1
+  BREW_LOG="$tmp/brew.log" BREW_INSTALLED="$tmp/brew-installed" bash -c 'source "$DOTS_REPO/setup/herdr.sh"' >/dev/null 2>&1
 [[ "$(jq -c .layouts.main.helpers "$wsl/.config/herdr-app/settings.json")" == '"folded"' ]] || assertion_failed 'WSL app home not used'
-[[ -f "$wsl/.config/herdr-app/mods/vim-peek/mod.json" ]] || assertion_failed 'WSL mod missing'
+[[ -f "$wsl/.config/herdr-app/mods/vim-peek/mod.json" && ! -e "$tmp/brew.log" ]] ||
+  assertion_failed 'WSL mod missing or unexpected brew call'
 
 # Layout: a shown shipped layout is cloned to personal, shown, given the handler; only once.
 lay=$tmp/lay

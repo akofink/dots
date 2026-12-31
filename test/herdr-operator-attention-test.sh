@@ -330,7 +330,8 @@ export const el = () => {
     : name === "tooltip" ? (text) => (target.hint = text, self)
     : name === "border_dashed" ? () => (target.dashed = true, self)
     : name === "on_selection_change" ? (handler) => (target.select = handler, self)
-    : name === "on_action" ? (action, handler) => (target[action === "overlay.close" ? "esc" : "action"] = handler, self)
+    : name === "highlight_range" ? (start, end) => (target.marked = [start, end], self)
+    : name === "on_action" ? (action, handler) => (target[action === "overlay.close" ? "esc" : action.endsWith("comment-selection") ? "comment" : "action"] = handler, self)
     : name === "selectable" ? (on) => (target.selects = on, self)
     : name === "on_mouse_move" ? (handler) => (target.move = handler, self)
     : name === "on_key_down" ? (handler) => (target.key = handler, self)
@@ -350,8 +351,8 @@ import { el } from "../gpui-kit/el.js";
 export const v_flex = el, h_flex = el;
 export const ScrollHandle = { new: () => { const shown = []; return { shown, scroll_to_item: (item) => shown.push(item) }; } };
 // Text state as the app keeps it: every change, typed or set, emits "change".
-export const TextareaState = { new: () => {
-  let value = "";
+export const TextareaState = { new: (options) => {
+  let value = options?.value ?? "";
   const on = {};
   return { value: () => value, set_value: (next) => { value = next; on.change?.({}, { notify: () => {} }); },
     on: (event, handler) => { on[event] = handler; }, focus: () => on.focus?.(), blur: () => on.blur?.(), release: () => { value = undefined; } };
@@ -898,7 +899,10 @@ assert.ok(selectable(carded.render(cx), "The whole card of /c/card.md"));
   body.select({ text: "as shown" }, events);
   copy();
   assert.deepEqual(written, ["whole", "as shown"]);
-  assert.deepEqual(bound.map((k) => [k.keystroke, k.context]), [["ctrl-c", "NeedsYouCard > TextView"], ["cmd-c", "NeedsYouCard > TextView"]]);
+  assert.deepEqual(bound.map((k) => [k.keystroke, k.context]), [
+    ["ctrl-c", "NeedsYouCard > TextView"], ["cmd-c", "NeedsYouCard > TextView"],
+    ["ctrl-alt-m", "NeedsYouCard > TextView"], ["cmd-alt-m", "NeedsYouCard > TextView"],
+  ]);
 }
 
 // A blocking approval with a card sends without the card being opened; its row says it was not.
@@ -1119,6 +1123,7 @@ store.ui.busy = null;
   esc();
   assert.equal(stopped, 1, "no box and no Open: Esc is left alone");
   const shut = [];
+  const savedCloseOverlay = host.closeOverlay;
   host.closeOverlay = (id) => shut.push(id);
   const reading = start({ part: "card", slot: "/q", overlay: "o2" });
   reading.notes["/q"].input.focus();
@@ -1127,7 +1132,7 @@ store.ui.busy = null;
   assert.deepEqual([reading.notes["/q"].focused, reading.notes["/q"].input.value(), shut], [false, "typed", []]);
   page.esc({}, cx);
   assert.deepEqual(shut, ["o2"]);
-  delete host.closeOverlay;
+  host.closeOverlay = savedCloseOverlay;
 
   // "Go to agent" from the large view keeps the keyboard with the agent.
   host.terminals = () => [{ address: "t9", state: "live", labels: { "dispatch.launch": "abc" } }];
@@ -1145,6 +1150,248 @@ store.ui.busy = null;
   delete host.run;
   delete host.focused;
   host.nextCommand = idle;
+}
+
+// Native selection events lead to local drafts, not commands. One answer carries all the kept
+// comments, while a revised card can never use comments from its predecessor.
+{
+  const passage = "First **bold** passage";
+  const reviewed = { ...raw[1], revision: 1, detail: "Another passage" };
+  const cardDrafts = [reviewed, raw[0]];
+  const readFile = host.readTextFile;
+  host.readTextFile = async () => `# Review\n\n${passage}\n\nThird passage`;
+  const execute = host.exec;
+  let failing = true, acceptedResponse;
+  host.exec = async (command, args) => {
+    if (!args.includes("answer")) return execute(command, args);
+    sent.push([command, args]);
+    return failing ? { code: 1, stdout: '{"error":{"message":"Try again"}}', stderr: "" }
+      : acceptedResponse ?? { code: 0, stdout: "", stderr: "" };
+  };
+  const initialSends = sent.length;
+  publishAsks(cardDrafts);
+  panel.syncBoxes(cx);
+  const reader = start({ part: "card", slot: "/c", overlay: "quoted-card" });
+  await settle();
+  const copied = [];
+  const events = { ...cx, bind_keys: () => {}, write_to_clipboard: (text) => copied.push(text) };
+  const nodes = (node, test) => [...(node && typeof node === "object" && test(node) ? [node] : []), ...(node?.kids ?? []).flatMap((kid) => nodes(kid, test))];
+  const select = (reader, from, text, range) => {
+    const tree = reader.render(cx);
+    const node = nodes(tree, (n) => "select" in n && n.markdown.includes(from))[0];
+    assert.ok(node, `the passage must be a selectable text view: ${from}`);
+    node.select({ text, range }, events);
+    return tree;
+  };
+  const add = () => click(reader.render(cx), "Comment on selection");
+  const inputs = () => [...reader.commentBoxes.values()].map((b) => b.input);
+  const take = () => click(reader.render(cx), "Send");
+  type(reader, "/c", "A general note");
+
+  select(reader, passage, "é".repeat(513));
+  assert.match(find(reader.render(cx), "Comment on selection").hint, /1,024-byte/);
+  add();
+  assert.equal(inputs().length, 0, "an overlong quote is rejected, not silently cut");
+
+  select(reader, "Another passage", "Another passage");
+  const redrawn = reader.render(cx);
+  click(redrawn, "Clear");
+  find(redrawn, "Comment on selection").click({}, events);
+  assert.equal(inputs().length, 0, "cleared quotes cannot queue through the old button");
+
+  select(reader, "Another passage", "Another passage");
+  const beforeDetailEdit = find(reader.render(cx), "Comment on selection");
+  publishAsks([{ ...reviewed, detail: "New detail, same revision" }, raw[0]]);
+  beforeDetailEdit.click({}, events);
+  assert.equal(inputs().length, 0, "a callback cannot move a pinned quote onto changed detail");
+  assert.match(find(reader.render(cx), "Comment on selection").hint, /Select text/);
+  reader.syncBoxes(cx);
+  publishAsks(cardDrafts);
+
+  const keyboardSource = select(reader, passage, "First bold passage");
+  const wrapper = nodes(keyboardSource, (n) => "comment" in n && n.kids[0].markdown.includes(passage))[0];
+  wrapper.comment({}, events);
+  inputs()[0].set_value("First draft");
+  const pointerSource = select(reader, "Another passage", "Another passage\n<plain tag>");
+  const detailView = nodes(pointerSource, (n) => "select" in n && n.markdown.includes("Another passage"))[0];
+  const pressedAdd = find(reader.render(cx), "Comment on selection");
+  assert.ok(!("dashed" in pressedAdd), "the settled selection enables the button");
+  detailView.select(null, events); // Native focus or pointer-down can clear before click and redraw.
+  assert.ok(!("dashed" in find(reader.render(cx), "Comment on selection")), "clearing the native highlight does not lose the pending quote");
+  add();
+  pressedAdd.click({}, events); // An older click callback must not queue it again.
+  assert.equal(inputs().length, 2, "the pending quote is consumed once");
+  inputs()[1].set_value("Second comment");
+
+  const third = "Third passage";
+  const bodyView = nodes(reader.render(cx), (n) => "select" in n && n.markdown.includes(third))[0];
+  const startOfThird = bodyView.markdown.indexOf(third);
+  const endOfThird = startOfThird + third.length;
+  const withBody = select(reader, third, third, { start: startOfThird, end: endOfThird });
+  const bodyCopy = nodes(withBody, (n) => "action" in n && n.kids[0]?.markdown?.includes?.(third))[0];
+  const tabToAdd = find(reader.render(cx), "Comment on selection");
+  tabToAdd.handle.focus();
+  bodyView.select(null, events);
+  bodyCopy.action({}, events);
+  assert.deepEqual(copied, [], "pending quote must not re-enable Markdown copy after native focus loss");
+  const afterFocus = reader.render(cx);
+  assert.ok(text(afterFocus).includes(`Selected quote: ${third}`));
+  assert.ok(text(afterFocus).includes("Focus Comment and press Enter"));
+  const quoteStops = nodes(afterFocus, (n) => "handle" in n && "key" in n).map((n) => text(n).join(""));
+  assert.deepEqual(quoteStops.filter((label) => ["Clear", "Comment on selection"].includes(label)), ["Comment on selection", "Clear"]);
+  assert.deepEqual(nodes(afterFocus, (n) => "marked" in n)[0].marked, [startOfThird, endOfThird]);
+  tabToAdd.key({ key: "enter" }, events);
+  assert.equal(inputs().length, 3);
+  assert.equal(nodes(reader.render(cx), (n) => "marked" in n).length, 0, "queued comments no longer mark a pending quote");
+  inputs()[2].set_value("Do not send this");
+  const queued = reader.render(cx);
+  assert.ok(bodies(queued).includes(a.literal("Another passage\n<plain tag>")));
+  const remove = nodes(queued, (n) => "click" in n && text(n).join("") === "Remove").at(-1);
+  remove.handle.focus();
+  remove.key({ key: "enter" }, events);
+  assert.equal(inputs().length, 2);
+  inputs()[0].set_value("First edited comment");
+  inputs()[1].set_value("");
+  assert.match(sendOf(reader.render(cx)).hint, /Write or remove/);
+  inputs()[1].set_value("é".repeat(520));
+  assert.match(sendOf(reader.render(cx)).hint, /limit is 1024/);
+  inputs()[1].set_value("Second comment");
+  assert.match(sendOf(row(panel, "c")).hint, /Open this card/);
+  click(row(panel, "c"), "Send");
+  assert.equal(store.ui.jobs.length, 0);
+  assert.equal(sent.length, initialSends);
+  assert.ok(find(reader.render(cx), "Dismiss").dashed, "dismissing cannot discard queued current comments");
+
+  click(reader.render(cx), "yYes");
+  const changedDetail = { ...reviewed, detail: "New detail, same revision" };
+  const staleSend = sendOf(reader.render(cx));
+  const notClosed = closed.length;
+  publishAsks([changedDetail, raw[0]]);
+  staleSend.click({}, cx);
+  await settle();
+  assert.equal(sent.length, initialSends, "an older Send cannot attach a quote of replaced detail");
+  assert.equal(closed.length, notClosed);
+  assert.equal(store.ui.comments.get("/c").length, 2);
+
+  // The detail can also change during the worker's file check, even if the file did not change.
+  publishAsks(cardDrafts);
+  const previousRead = host.readTextFile;
+  let finishRead;
+  host.readTextFile = () => new Promise((resolve) => (finishRead = resolve));
+  take();
+  bell.runJobs(views.get(bell));
+  assert.equal(typeof finishRead, "function");
+  publishAsks([changedDetail, raw[0]]);
+  finishRead(await previousRead());
+  await settle();
+  assert.equal(sent.length, initialSends);
+  assert.equal(closed.length, notClosed);
+  assert.equal(store.ui.comments.get("/c").length, 2);
+  assert.equal(boxOf(reader, "/c").value(), "A general note");
+  host.readTextFile = previousRead;
+  publishAsks(cardDrafts);
+
+  const sendTwice = sendOf(reader.render(cx));
+  sendTwice.click({}, cx);
+  sendTwice.click({}, cx);
+  assert.equal(store.ui.jobs.length, 1);
+  await settle();
+  assert.equal(sent.length, initialSends + 1);
+  assert.ok(text(reader.render(cx)).includes("Try again"));
+  assert.deepEqual(inputs().map((input) => input.value()), ["First edited comment", "Second comment"]);
+  assert.equal(boxOf(reader, "/c").value(), "A general note");
+  // When the commented card is the last item, the same acceptance closes both views without a tick.
+  const hidden = [];
+  const closedBefore = closed.length;
+  host.layout = () => ({ id: "attention" });
+  host.run = (name, args) => hidden.push([name, args]);
+  store.wake = () => bell.runJobs(views.get(bell));
+  store.check = () => bell.closeWhenDone();
+  bell.autoCloses = true;
+  publishAsks([reviewed]);
+  store.check();
+  let acknowledge;
+  acceptedResponse = new Promise((resolve) => (acknowledge = resolve));
+  failing = false;
+  click(reader.render(cx), "yYes");
+  const acceptOnce = sendOf(reader.render(cx));
+  acceptOnce.click({}, cx);
+  acceptOnce.click({}, cx);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, initialSends + 2, "one commented send starts at the click");
+  assert.deepEqual(hidden, [], "the panel stays open while the commented send awaits acceptance");
+  assert.equal(closed.length, closedBefore);
+  assert.equal(inputs().length, 2);
+  assert.deepEqual(sent.at(-1)[1].slice(-10), ["answer", "c", "--choice", "y", "--note",
+    "A general note\n\n> First bold passage\nComment: First edited comment\n\n> Another passage\n> <plain tag>\nComment: Second comment",
+    "--expected-revision", "1", "--format", "json"]);
+  acknowledge({ code: 0, stdout: "", stderr: "" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(hidden, [["layout.hide", { id: "attention" }]]);
+  assert.deepEqual(closed.slice(closedBefore), ["quoted-card"]);
+  assert.equal(store.ui.texts["note:/c"], undefined);
+  assert.equal(store.ui.comments.has("/c"), false);
+  acceptedResponse = undefined;
+  delete store.wake;
+  delete store.check;
+  delete host.layout;
+  delete host.run;
+  publishAsks(cardDrafts);
+  reader.syncBoxes(cx);
+  assert.equal(inputs().length, 0);
+  assert.equal(boxOf(reader, "/c").value(), "");
+
+  select(reader, passage, "A previous version");
+  add();
+  inputs()[0].set_value("Old quoted comment");
+  select(reader, passage, "Selection before the revision");
+  const oldAdd = find(reader.render(cx), "Comment on selection");
+  click(reader.render(cx), "yYes");
+  const oldSend = sendOf(reader.render(cx));
+  publishAsks([{ ...reviewed, revision: 2 }, raw[0]]);
+  oldAdd.click({}, cx);
+  oldSend.click({}, cx);
+  assert.equal(store.ui.jobs.length, 0);
+  reader.syncBoxes(cx);
+  await settle();
+  assert.ok(text(reader.render(cx)).includes("Comment 1 · earlier card, not sent"));
+  assert.ok(text(reader.render(cx)).includes("Old quoted comment"));
+  assert.equal(inputs()[0], null, "older revision is reviewable but not editable or sendable");
+  assert.match(find(reader.render(cx), "Comment on selection").hint, /Select text/);
+  assert.ok(!text(start({ part: "card", slot: "/q" }).render(cx)).includes("Old quoted comment"));
+  click(reader.render(cx), "nNo");
+  take();
+  await settle();
+  assert.equal(sent.length, initialSends + 3);
+  assert.deepEqual(sent.at(-1)[1].slice(-8), ["answer", "c", "--choice", "n", "--expected-revision", "2", "--format", "json"]);
+
+  // An older ask may list only a card path. If that file changes without a
+  // revision, the bell refuses before calling answer. Reopening shows the
+  // prior quote, but never silently attaches it to the replacement text.
+  publishAsks([{ ...reviewed, revision: 3 }]);
+  const legacy = start({ part: "card", slot: "/c" });
+  await settle();
+  select(legacy, passage, "First bold passage");
+  click(legacy.render(cx), "Comment on selection");
+  [...legacy.commentBoxes.values()][0].input.set_value("From the first file");
+  click(legacy.render(cx), "yYes");
+  host.readTextFile = async () => "Replacement passage";
+  click(legacy.render(cx), "Send");
+  await settle();
+  assert.equal(sent.length, initialSends + 3);
+  assert.ok(text(legacy.render(cx)).some((line) => line.includes("Nothing was sent. Close and reopen")));
+  assert.equal([...legacy.commentBoxes.values()][0].input.value(), "From the first file");
+  const reread = start({ part: "card", slot: "/c" });
+  assert.match(sendOf(reread.render(cx)).hint, /Read the card to check/);
+  await settle();
+  reread.syncBoxes(cx);
+  assert.ok(text(reread.render(cx)).includes("Comment 1 · earlier card, not sent"));
+  click(reread.render(cx), "Send");
+  await settle();
+  assert.equal(sent.length, initialSends + 4);
+  assert.deepEqual(sent.at(-1)[1].slice(-8), ["answer", "c", "--choice", "y", "--expected-revision", "3", "--format", "json"]);
+  host.readTextFile = readFile;
+  host.exec = execute;
 }
 
 // The terminal dialogs name the machine they run on, this computer included.
@@ -1290,6 +1537,9 @@ layout --attention >/dev/null
 printf '%s\n' "$original" > "$app/layouts/personal.json"
 
 # Setup: mod, nodes and hook by default; nothing with the opt-out or without the app.
+# On macOS, stand in for an already installed font cask instead of calling real Homebrew.
+printf '#!/usr/bin/env bash\n[[ "$*" == "list --cask font-hack-nerd-font" ]]\n' > "$tmp/fake/brew"
+chmod +x "$tmp/fake/brew"
 setup() {
   env -i DOTS_HERDR_CHIP_SIDE=right PATH="$tmp/fake:$PATH" HOME="$tmp/home" DOTS_REPO="$repo" HERDR_APP_HOME="$app" FAKE_APP="$app" "$@" \
     bash -c 'source "$DOTS_REPO/setup/herdr.sh"' >/dev/null 2>&1

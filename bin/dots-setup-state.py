@@ -17,7 +17,7 @@ DEPENDENCIES = {
     "power-log": ("bin/power-log.py",),
     "drop-cache": ("bin/drop-cache.py",),
     "llm": ("bin/claude-resume.py", "bin/folder-trust.py"),
-    "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/ensure-layout.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/themes/solarized-dark.json", "herdr/themes/solarized-light.json", "herdr/install-mod.sh"),
+    "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/ensure-layout.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/install-font-macos.sh", "herdr/settings-font-macos.json", "herdr/themes/solarized-dark.json", "herdr/themes/solarized-light.json", "herdr/install-mod.sh"),
 }
 
 
