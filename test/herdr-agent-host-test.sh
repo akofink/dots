@@ -35,6 +35,7 @@ JS
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
 export const app = { panes: [], overlays: [], props: null };
 export const panes = () => app.panes;
+export const terminals = () => app.terminals ?? [];
 export const openOverlay = (spec) => (app.overlays.push(spec), "o1");
 export const shared = {};
 export const setShared = (key, value) => { shared[key] = value; };
@@ -65,6 +66,7 @@ import { addHosts, carryOver } from "./hosts.js";
 import { withPeek } from "./peek.js";
 import AgentHost from "./main.js";
 import SheetSide from "./shipped.js";
+import { addStates, lookOf } from "./states.js";
 
 // Stands for the shipped list: records what a row was asked to draw.
 class AgentList {
@@ -157,6 +159,62 @@ assert.deepEqual(list.changed, { t1: { s: "working", at: 1 }, t2: { s: "idle", a
 assert.deepEqual(JSON.parse(kept.get("helpers.folded")), { t1: false, t9: true });
 assert.equal(list.idleOpen, true);
 assert.equal(kept.get("idle.open"), "true");
+
+// How each Claude Code agent is waiting.
+const claude = (labels, msg) => ({ address: "t1", report: { app: "claude-code", msg }, labels });
+const look = (status, terminal) => lookOf(status, terminal, 1000)?.kind ?? null;
+const text = (status, terminal) => lookOf(status, terminal, 1000)?.text;
+// A turn that only left background work running is named by Claude Code itself.
+assert.deepEqual(lookOf("working", claude({}, "1 shell still running"), 1000),
+  { kind: "waiting", count: 1, text: "Waiting on background work: 1 shell" });
+assert.equal(lookOf("working", claude({}, "2 shells, 1 monitor still running"), 1000).count, 3);
+// Mid-turn, and while a subagent runs, the spinner stays, whatever the labels still say.
+assert.equal(look("working", claude({ "agent.bg": "shell:1" })), null);
+assert.equal(look("working", claude({ "agent.wake": "off", "agent.bg": "none" }, "Running tests")), null);
+// Idle: background work first, then a scheduled or message wake, then nothing.
+assert.equal(text("idle", claude({ "agent.bg": "shell:2,monitor:1,mcp-task:1,cron:1", "agent.wake": "off" })),
+  "Waiting on background work: 2 shells, 1 monitor, 1 MCP task");
+assert.equal(text("idle", claude({ "agent.bg": "cron:1", "agent.wake": "off" })), "Idle. A scheduled prompt will wake it");
+assert.equal(text("idle", claude({ "agent.bg": "none", "agent.wake": "on:1001" })), "Idle. A message will wake it");
+assert.equal(look("idle", claude({ "agent.bg": "none", "agent.wake": "off" })), "stopped");
+// Unknown keeps the shipped look: no labels, a lapsed wake, a garbled one, another program.
+for (const labels of [undefined, {}, { "agent.wake": "off" }, { "agent.bg": "none" },
+  { "agent.bg": "none", "agent.wake": "on:999" }, { "agent.bg": "none", "agent.wake": "soon" }]) {
+  assert.equal(look("idle", claude(labels)), null, JSON.stringify(labels));
+}
+assert.equal(look("idle", { address: "t1", report: { app: "codex" }, labels: { "agent.bg": "none", "agent.wake": "off" } }), null);
+assert.equal(look("idle", undefined), null);
+for (const status of ["blocked", "done", "error"]) {
+  assert.equal(look(status, claude({ "agent.bg": "shell:1", "agent.wake": "off" }, "1 shell still running")), null, status);
+}
+
+// The wrapped rows: the shipped slot is emptied and the glyph goes over it, with its words.
+class Drawn {
+  row(t, a, names, members) { const row = element(); row.drew = { t, status: a.status, members }; return row; }
+  subRow(t, parent, kid) { const row = element(); row.drew = { t, status: kid.status }; return row; }
+}
+addStates(Drawn, () => 1000);
+const theme = { idle: "#111111", dim: "#222222", working: "#333333" };
+const drawn = new Drawn();
+const row = (status, terminal, members = []) => {
+  app.terminals = [terminal];
+  return drawn.row(theme, { address: "t1", status }, {}, members);
+};
+const tooltip = (r) => r.kids[0]?.set.tooltip;
+let r = row("working", claude({}, "1 shell still running"));
+assert.equal(r.drew.status, "background", "no spinner");
+assert.ok(r.set.relative && r.kids[0].set.absolute);
+assert.equal(tooltip(r), "Waiting on background work: 1 shell");
+r = row("idle", claude({ "agent.bg": "none", "agent.wake": "off" }), [{ status: "idle" }, { status: "working" }]);
+assert.equal(r.drew.status, "idle", "the title stays muted");
+assert.equal(r.drew.t.idle, "#00000000", "the shipped ring is drawn clear");
+assert.deepEqual(r.drew.members.map((k) => k.status), [null, "working"]);
+assert.equal(tooltip(r), "Stopped. Nothing will wake it");
+r = row("working", claude({}));
+assert.deepEqual([r.drew.status, r.kids.length, r.drew.t], ["working", 0, theme], "the shipped row");
+app.terminals = [{ ...claude({ "agent.bg": "none", "agent.wake": "on:2000" }), address: "pi/t5" }];
+const helper = drawn.subRow(theme, "t1", { terminal: { address: "pi/t5" }, status: "idle" });
+assert.equal(tooltip(helper), "Idle. A message will wake it");
 JS
 node "$tmp/run/test.js" || assertion_failed 'mod behavior'
 
@@ -179,7 +237,7 @@ add() { PATH="$tmp/fake:$PATH" HERDR_APP_HOME="$app" XDG_STATE_HOME="$tmp/state"
   "$repo/herdr/install-mod.sh" agent-host add 2>&1; }
 
 out=$(add) || assertion_failed "add failed: $out"
-for file in mod.json main.js hosts.js peek.js; do
+for file in mod.json main.js hosts.js peek.js states.js; do
   cmp -s "$repo/herdr/mods/agent-host/$file" "$app/mods/agent-host/$file" || assertion_failed "$file not installed"
 done
 cmp -s "$app/mods/sheet-side/main.js" "$app/mods/agent-host/shipped.js" &&

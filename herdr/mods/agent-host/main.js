@@ -1,6 +1,7 @@
 // The sidebar's Agents list with each agent's machine on its row and on the window a detached
 // helper opens in. It is the shipped `sheet-side` list with two methods wrapped (hosts.js), and the
-// shipped `peek` header with one (peek.js says why). A mod may not import another mod's files, so
+// shipped `peek` header with one (peek.js says why). states.js adds how each Claude Code agent is
+// waiting. A mod may not import another mod's files, so
 // install-mod.sh and refresh-mods.py copy those modules in beside this one, their main.js as
 // shipped.js and shipped-peek.js. See herdr/README.md.
 import { AgentList } from "./agents.js";
@@ -10,8 +11,10 @@ import { appHome, checking, exec, props, setShared } from "herdr";
 import * as fs from "fs/promises";
 import { addHosts, carryOver, named } from "./hosts.js";
 import { withPeek } from "./peek.js";
+import { addStates } from "./states.js";
 
 addHosts(AgentList, withPeek);
+addStates(AgentList);
 
 // The shipped peek header shows what `term()` says.
 class HostPeek extends Peek {

@@ -142,6 +142,34 @@ an update renames them, names go missing or the Agents block fails to load (`her
 `herdr/install-mod.sh agent-host remove`; the next setup puts it back. On first use the mod takes
 over the shipped list's helper folds, Idle fold and ages. Folds made afterwards stay with this mod.
 
+## agent-host: what a Claude Code agent is waiting for
+
+The shipped list draws the same spinner for a turn that is running and for one that ended with a
+shell or monitor still going, and one ring for every idle agent. `agent-host` (`states.js`) tells
+them apart on agent and helper rows. The shapes differ, so color is not needed, and hovering one
+says it in words.
+
+| Mark | State | How it is known |
+| --- | --- | --- |
+| spinner | working: the model, a tool or a subagent is running | the shipped mark |
+| box with a number | only shells, monitors or other background tasks run | Claude Code reports "1 shell still running"; after you have seen it finish, the `agent.bg` label |
+| ring with a dot | idle, and a message or a scheduled prompt will wake it | `agent.wake=on:<expiry>`, or a `cron` in `agent.bg` |
+| square | stopped: nothing will wake it | `agent.wake=off` and `agent.bg=none` |
+| plain ring | idle, not known which of the two | anything missing or stale |
+
+"Needs you" and a finish you have not seen keep their marks and come first. A subagent that runs
+after its agent's turn ended counts as working, since a model is generating; Claude Code reports it
+that way. Idle rows, marked or not, are still in the folded Idle group. The folded sidebar keeps the
+shipped marks.
+
+The two labels come from the agent's inbox hook (`agent-inbox-mcp`, in the agent skills), on each
+machine where the agent runs, with no polling: a Stop writes them, a new turn or the session's end
+removes them, and a waiting inbox hook renews `agent.wake` every four minutes for ten, so one that
+died reads as unknown within ten minutes. A background task killed without a new turn can leave its
+count on a seen row until the next turn. Codex, Pi, other programs, work machines (no inbox hook)
+and a session that has not ended a turn since this arrived keep the shipped marks, except the
+box, which needs only Claude Code's own message.
+
 ## nav-history: back and forward
 
 Setup installs `mods/nav-history` and places its two arrows at the left of the tab bar. They move
