@@ -4,7 +4,7 @@
 # (bin/drop-cache.py), on every WSL2 host with systemd. Left out elsewhere (checked 2026-12-31):
 # native Linux and macOS have no Windows host to give memory back to, and WSL1 has no Linux kernel
 # or cache of its own. Never prompts: without passwordless sudo it says so and installs nothing.
-# It removes nothing. To turn it off, `sudo systemctl mask --now dots-drop-cache.timer`; setup
+# It removes nothing. To turn it off, stop and then mask dots-drop-cache.timer (README.md); setup
 # leaves a masked timer alone.
 if [[ -n "${DROP_CACHE_SETUP_COMPLETE:-}" ]]; then
   return

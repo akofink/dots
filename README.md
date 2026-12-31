@@ -411,7 +411,7 @@ Setup installs it with passwordless sudo and otherwise says how to; it never pro
 
 ```sh
 /usr/local/libexec/dots/drop-cache status                # figures now, timer state, last drops
-sudo systemctl mask --now dots-drop-cache.timer          # off (setup leaves it off)
+sudo systemctl stop dots-drop-cache.timer && sudo systemctl mask dots-drop-cache.timer    # off (setup leaves it off)
 sudo systemctl unmask dots-drop-cache.timer && sudo systemctl enable --now dots-drop-cache.timer
 ```
 
