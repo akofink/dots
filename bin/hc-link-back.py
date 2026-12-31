@@ -30,6 +30,9 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "U
        "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=5"]
 # Run there over SSH, whose shell may not have ~/.local/bin on PATH.
 WHO = 'PATH="$HOME/.local/bin:$PATH" hc server status --json'
+# Runs the other machine's copy of this file, found beside its syncdots link: that link is on every machine,
+# while a link to this file appears only with a full setup.
+THERE = 'sync=$(readlink "$HOME/.local/bin/syncdots") && exec python3 "${sync%/*}/hc-link-back.py" "$@"'
 
 
 def say(message):
@@ -128,7 +131,7 @@ def candidates(short, machines):
 
 def link_back(name, own, own_class, short, machines):
     """(linked, settled, why). Settled means there is nothing to try again."""
-    theirs = parsed(*on(name, "hc-link-back", "--facts", own))
+    theirs = parsed(*on(name, "sh", "-c", THERE, "hc-link-back", "--facts", own))
     if theirs is None:
         return False, False, "it has no working hc-link-back yet (run syncdots there)"
     if not own_class or not theirs.get("class"):
@@ -154,7 +157,7 @@ def link_back(name, own, own_class, short, machines):
             errors.append(f"{target}: {why}")
             continue
         status, out, err = run(*on(name, "hc", "machine", "add", target, "--name", short))
-        theirs = parsed(*on(name, "hc-link-back", "--facts", own))
+        theirs = parsed(*on(name, "sh", "-c", THERE, "hc-link-back", "--facts", own))
         if theirs and own in theirs.get("machines", []):
             say(f"added the link back on {name}: {target}")
             return True, True, ""
@@ -186,7 +189,7 @@ def check(retry):
         name = entry["name"]
         linked, settled, why = link_back(name, core["id"], own_class, short, machines)
         if not linked:
-            say(f"{name} has no link back to this machine: {why}. A reply from there is collected instead")
+            say(f"no link back added on {name}: {why}. Until there is one, a reply from there is collected instead")
         # Kept after each one, so an interrupted run does not forget a link it saw.
         remember(entry["id"], {"name": name, "linked": linked, "settled": settled, "tried": now})
 

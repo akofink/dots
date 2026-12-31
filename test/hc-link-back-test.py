@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -38,7 +39,7 @@ class Fake:
         if argv[:3] == ("hc", "server", "status"):
             return 0, json.dumps({"core": {"id": "here-id"}}), ""
         remote = argv[argv.index("--") + 1:]
-        if remote[0] == "hc-link-back":
+        if remote[:3] == ("sh", "-c", link.THERE):
             if self.old:
                 return 127, "", "no such file"
             return 0, json.dumps({"class": self.far_class, "machines": self.far_machines}), ""
@@ -123,9 +124,9 @@ class LinkBack(unittest.TestCase):
         self.fake.calls.clear()
         self.assertEqual(self.check(), "")
         self.assertEqual(self.fake.calls, [("hc", "machine", "ls", "--json")])
-        self.assertIn("no link back", self.check("--retry"))
+        self.assertIn("no link back added", self.check("--retry"))
         with mock.patch.object(link.time, "time", lambda: 10 ** 10):
-            self.assertIn("no link back", self.check())
+            self.assertIn("no link back added", self.check())
 
     def test_another_machine_of_that_name_is_not_added(self):
         def other(*argv, timeout=30):
@@ -151,6 +152,15 @@ class LinkBack(unittest.TestCase):
         self.fake.old = True
         self.assertIn("run syncdots there", self.check("--retry"))
         self.assertEqual(self.fake.remote("ssh") + self.fake.remote("hc"), [])
+
+    def test_the_other_machine_is_asked_through_its_syncdots_link(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / ".local/bin").mkdir(parents=True)
+            (home / ".local/bin/syncdots").symlink_to(REPO / "bin/dots-sync.sh")
+            done = subprocess.run(["sh", "-c", link.THERE, "hc-link-back", "--help"], capture_output=True, text=True,
+                                  env={"HOME": folder, "PATH": os.environ["PATH"]}, check=False)
+        self.assertEqual((done.returncode, "hc-link-back [--retry]" in done.stderr), (0, True), done.stderr)
 
     def test_no_machines_added_means_no_hc_call(self):
         (self.state / "herdr-core/default/machines.json").unlink()
