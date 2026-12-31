@@ -28,8 +28,8 @@ out=$(run HERDR_APP_HOME="$tmp/none")
 out=$(run)
 [[ -z "$(ls -A "$app/mods")" && -z "$(ls "$app/layouts")" ]] || assertion_failed "installed an absent mod: $out"
 # One line each for the mods `add` installs, naming the command; none for vim-peek.
-[[ "$(wc -l <<<"$out" | tr -d ' ')" == 3 && "$out" != *vim-peek* ]] || assertion_failed "absent mods: $out"
-for mod in agent-host nav-history operator-attention; do
+[[ "$(wc -l <<<"$out" | tr -d ' ')" == 4 && "$out" != *vim-peek* ]] || assertion_failed "absent mods: $out"
+for mod in agent-host nav-history operator-attention resources; do
   grep -qF "Herdr mod $mod is not installed here; to install it: $src/herdr/install-mod.sh $mod add" <<<"$out" ||
     assertion_failed "no command for $mod: $out"
 done
@@ -37,6 +37,11 @@ done
 # Taken out on purpose, even before it was ever installed: silent.
 HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" agent-host remove >/dev/null
 HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" nav-history remove >/dev/null
+# Its removal asks the running app for something first: never a real one.
+mkdir -p "$tmp/bin"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/herdr-app"
+chmod +x "$tmp/bin/herdr-app"
+PATH="$tmp/bin:$PATH" HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" resources remove >/dev/null
 [[ "$(run)" != *nav-history* ]] || assertion_failed 'named a removed mod'
 
 HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" operator-attention >/dev/null

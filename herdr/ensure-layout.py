@@ -9,8 +9,10 @@ Usage: ensure-layout.py <app home>                    the vim-peek link handler
        ensure-layout.py <app home> --remove-nav        take them out of every layout
        ensure-layout.py <app home> --hosts             show each agent's machine in the Agents list
        ensure-layout.py <app home> --remove-hosts      give every layout the shipped list back
+       ensure-layout.py <app home> --resources         the machine resources panel, in place of Files and Changes
+       ensure-layout.py <app home> --remove-resources  take it out and put Files and Changes back
 
-`--attention`, `--nav` and `--hosts` also take `--backup <dir>`, for `install-mod.sh <name> add`: copy the
+`--attention`, `--nav`, `--hosts` and `--resources` also take `--backup <dir>`, for `install-mod.sh <name> add`: copy the
 layout there before changing it, say where, and exit 1 when the blocks are not in place.
 
 Only as needed: a shipped layout (one without `cloned_from`) cannot run link handlers, so it is
@@ -25,6 +27,12 @@ The back and forward buttons are a `nav-history` block at the left of the tab ba
 
 The machine names come from mod `agent-host`, which takes over the block of the shown personal layout
 that draws the shipped Agents list (`sheet-side`, part `agents`).
+
+The resources nodes go only into the shown personal layout: a `resources-chip` button beside node `tabs`
+(same side as the attention chip) and a hidden `resources` block where node `panel` was. A `panel` that
+holds only the shipped Files and Changes is taken out, with what the layout options set on it moved to the
+new block; both are kept in `.resources-replaced.json` in the app home for `--remove-resources`. Any
+other `panel` stays, and the new block goes after it.
 
 The attention nodes go only into the shown personal layout: an `attention-chip` block beside node
 `tabs` (right of it on macOS and in a layout with a title bar, else left, clear of the window buttons the
@@ -56,6 +64,16 @@ NAV = {"id": "nav-history", "type": "block", "size": {"px": 64}, "content": {"mo
 NAV_BAR = "nav-bar"
 HOSTS_MOD = "agent-host"
 SIDE_MOD = "sheet-side"
+RES_MOD = "resources"
+RES_PANEL = {"id": "resources", "type": "block", "size": {"px": 272}, "min": 220, "max": 480, "hidden": True,
+             "content": {"mod": RES_MOD, "props": {"part": "panel"}}}
+RES_CHIP = {"id": "resources-chip", "type": "block", "size": {"px": 40},
+            "content": {"mod": RES_MOD, "props": {"part": "chip"}}}
+RES_BAR = "resources-bar"
+# The nodes `--resources` replaces, and the only mods a `panel` may hold for it to be replaced.
+FILES_PANEL = "panel"
+FILES_MODS = {"files", "changes"}
+REPLACED = ".resources-replaced.json"
 OPTIONS = {
     "attention_auto_close": {"kind": "switch", "label": "Close Needs you when done",
                              "description": "The panel closes itself after its last item is addressed.", "default": True},
@@ -208,7 +226,7 @@ def unwrap_bar(data):
     for node, _ in list(nodes(data)):
         children = node.get("children") or []
         for index, bar in enumerate(children):
-            if bar.get("id") not in (BAR, NAV_BAR) or len(bar.get("children") or []) != 1:
+            if bar.get("id") not in (BAR, NAV_BAR, RES_BAR) or len(bar.get("children") or []) != 1:
                 continue
             only = bar["children"][0]
             for key in SIZING:
@@ -251,7 +269,7 @@ def add_nav(app, backup=None):
         return 0 if backup is None else 1
     if parent["type"] == "row":
         # First in our own bar, left of anything else there; in another row, right before the tabs.
-        index = 0 if parent.get("id") in (BAR, NAV_BAR) else parent["children"].index(tabs)
+        index = 0 if parent.get("id") in (BAR, NAV_BAR, RES_BAR) else parent["children"].index(tabs)
         parent["children"].insert(index, dict(NAV))
     else:
         wrap(tabs, parent, NAV_BAR, [dict(NAV), tabs])
@@ -336,7 +354,8 @@ def add_attention(app, backup=None):
             chip = True
     dropped = chip and drop_pill(data)
     if PANEL["id"] not in ids:
-        panel, row = found.get("panel", (None, None))
+        # Where the resources panel took the Files and Changes panel's place, it marks the spot.
+        panel, row = found.get(FILES_PANEL) or found.get(RES_PANEL["id"]) or (None, None)
         if row is None or row.get("type") != "row":
             print(f"Herdr layout {path.name} has no \"panel\" node in a row; add the attention panel by hand.")
         else:
@@ -359,6 +378,144 @@ def add_attention(app, backup=None):
         print(f"Herdr layout {path.name}: {', '.join(done)}.")
     placed = {CHIP["id"], PANEL["id"]} <= every_id(data)
     return 0 if backup is None or placed else 1
+
+
+def option_sets(data):
+    """Each option value's patches: ((option, value), {node id: patch})."""
+    options = data.get("options")
+    for name, option in options.items() if isinstance(options, dict) else []:
+        sets = option.get("set") if isinstance(option, dict) else None
+        for value, patches in sets.items() if isinstance(sets, dict) else []:
+            if isinstance(patches, dict):
+                yield (name, value), patches
+
+
+def only_files(panel):
+    mods = [node["content"].get("mod") for node, _ in nodes(panel) if isinstance(node.get("content"), dict)]
+    return bool(mods) and set(mods) <= FILES_MODS
+
+
+def read_replaced(app):
+    return load(app / REPLACED) or {}
+
+
+def take_files_panel(data, panel, row):
+    """Put the resources block where the Files and Changes panel is; return what was taken."""
+    gone = every_id(panel)
+    taken = {"panel": panel, "sets": []}
+    for (name, value), patches in option_sets(data):
+        for node_id in [i for i in patches if i in gone]:
+            taken["sets"].append([name, value, node_id, patches.pop(node_id)])
+            if node_id == FILES_PANEL:
+                # The app rejects these on a block, and with them the whole layout.
+                patches[RES_PANEL["id"]] = {key: value for key, value in taken["sets"][-1][3].items()
+                                            if key not in ("corners", "gap", "divider")}
+    row["children"][row["children"].index(panel)] = dict(RES_PANEL)
+    return taken
+
+
+def add_resources(app, backup=None):
+    path, data = shown_personal(app)
+    if data is None:
+        no_personal(app, RES_MOD)
+        return 0 if backup is None else 1
+    ids = every_id(data)
+    found = {node.get("id"): (node, parent) for node, parent in nodes(data)}
+    added = []
+    taken = None
+    if RES_CHIP["id"] not in ids:
+        tabs, parent = found.get("tabs", (None, None))
+        if parent is None or parent.get("type") not in ("column", "row"):
+            print(f"Herdr layout {path.name} has no \"tabs\" node in a row or column; add the resources button by hand.")
+        elif parent["type"] == "row":
+            index = parent["children"].index(tabs)
+            if chip_side(data) == "right":
+                index += 1
+            elif index and parent["children"][index - 1].get("id") == CHIP["id"]:
+                # Keep the attention chip next to the tabs, where `move_chip` looks for it.
+                index -= 1
+            parent["children"].insert(index, dict(RES_CHIP))
+            added.append("button")
+        else:
+            pair = [tabs, dict(RES_CHIP)] if chip_side(data) == "right" else [dict(RES_CHIP), tabs]
+            wrap(tabs, parent, RES_BAR, pair)
+            added.append("button")
+    # Without the button, Files and Changes stay: nothing else would take their place.
+    if RES_PANEL["id"] not in ids and RES_CHIP["id"] in every_id(data):
+        panel, row = found.get(FILES_PANEL, (None, None))
+        if row is not None and row.get("type") == "row" and only_files(panel):
+            taken = take_files_panel(data, panel, row)
+            added.append("panel, in place of Files and Changes")
+        else:
+            beside, row = (panel, row) if panel else found.get("main", (None, None))
+            if row is None or row.get("type") != "row":
+                print(f"Herdr layout {path.name} has no \"panel\" or \"main\" node in a row; add the resources panel by hand.")
+            else:
+                row["children"].insert(row["children"].index(beside) + 1, dict(RES_PANEL))
+                added.append("panel")
+    if added:
+        keep_copy(path, backup)
+        replaced = read_replaced(app)
+        # Written before the layout: once the panel is gone from it, this is what `remove` restores. A panel
+        # placed without taking one is recorded too, so `remove` does not invent one.
+        if taken:
+            save(app / REPLACED, {**replaced, path.stem: taken})
+        elif RES_PANEL["id"] not in ids and path.stem not in replaced:
+            save(app / REPLACED, {**replaced, path.stem: {"panel": None, "sets": []}})
+        save(path, data)
+        print(f"Herdr layout {path.name}: added the resources {' and '.join(added)}.")
+    placed = {RES_CHIP["id"], RES_PANEL["id"]} <= every_id(data)
+    return 0 if backup is None or placed else 1
+
+
+def shipped_files_panel(app):
+    for node, _ in nodes(load(app / "layouts" / "main.json") or {}):
+        if node.get("id") == FILES_PANEL and only_files(node):
+            return node
+    return None
+
+
+def remove_resources(app):
+    replaced = read_replaced(app)
+    for path in sorted((app / "layouts").glob("*.json")):
+        data = load(path)
+        if data is None:
+            continue
+        taken = replaced.get(path.stem)
+        changed = False
+        for node, _ in list(nodes(data)):
+            entries = node.get("children")
+            if not isinstance(entries, list) or not any(is_ours(e, RES_MOD) for e in entries):
+                continue
+            kept = []
+            for entry in entries:
+                if not is_ours(entry, RES_MOD):
+                    kept.append(entry)
+                elif entry.get("id") == RES_PANEL["id"] and FILES_PANEL not in every_id(data):
+                    # No record at all: the shipped layout's panel.
+                    back = shipped_files_panel(app) if taken is None else taken.get("panel")
+                    if back:
+                        kept.append(back)
+            node["children"] = kept
+            changed = True
+        if not changed:
+            continue
+        for _, patches in option_sets(data):
+            patches.pop(RES_PANEL["id"], None)
+            patches.pop(RES_CHIP["id"], None)
+        for name, value, node_id, patch in (taken or {}).get("sets", []):
+            patches = dict(option_sets(data)).get((name, value))
+            if patches is not None:
+                patches[node_id] = patch
+        unwrap_bar(data)
+        save(path, data)
+        replaced.pop(path.stem, None)
+        print(f"Herdr layout {path.name}: removed the resources button and panel.")
+    if replaced:
+        save(app / REPLACED, replaced)
+    else:
+        (app / REPLACED).unlink(missing_ok=True)
+    return 0
 
 
 def is_ours(entry, mod=MOD):
@@ -411,7 +568,7 @@ def remove_attention(app):
 
 def main():
     app = Path(sys.argv[1])
-    adds = {"--nav": add_nav, "--attention": add_attention, "--hosts": add_hosts}
+    adds = {"--nav": add_nav, "--attention": add_attention, "--hosts": add_hosts, "--resources": add_resources}
     if len(sys.argv) == 5 and sys.argv[3] == "--backup" and sys.argv[2] in adds:
         return adds[sys.argv[2]](app, Path(sys.argv[4]))
     if sys.argv[2:] == ["--attention"]:
@@ -428,6 +585,10 @@ def main():
         return add_hosts(app)
     if sys.argv[2:] == ["--remove-hosts"]:
         return remove_hosts(app)
+    if sys.argv[2:] == ["--resources"]:
+        return add_resources(app)
+    if sys.argv[2:] == ["--remove-resources"]:
+        return remove_resources(app)
     layouts = app / "layouts"
     shown = shown_layout()
     if not shown:

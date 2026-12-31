@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Copy one of these mods into the Herdr app's home, or take it out again. Copies rather than
-# links: on WSL the app is a Windows program. Removing operator-attention, nav-history or agent-host takes its
-# layout nodes out first, so a layout never names a missing mod. See herdr/README.md.
+# links: on WSL the app is a Windows program. Removing operator-attention, nav-history, agent-host or
+# resources takes its layout nodes out first, so a layout never names a missing mod. See herdr/README.md.
 # Usage: herdr/install-mod.sh <name> [install|add|remove]
-# `install` copies the files. `add` (nav-history, operator-attention and agent-host) also places the layout
+# `install` copies the files. `add` (nav-history, operator-attention, agent-host and resources) also places the layout
 # blocks, after saving a copy of the layout. `remove` is remembered, so `syncdots` stops naming it.
 set -euo pipefail
 
@@ -35,7 +35,8 @@ if [[ "$action" == add ]]; then
     nav-history) layout_flag=--nav ;;
     operator-attention) layout_flag=--attention ;;
     agent-host) layout_flag=--hosts ;;
-    *) echo "add is for nav-history, operator-attention and agent-host; use: $0 $name install" >&2; exit 2 ;;
+    resources) layout_flag=--resources ;;
+    *) echo "add is for nav-history, operator-attention, agent-host and resources; use: $0 $name install" >&2; exit 2 ;;
   esac
 fi
 
@@ -95,7 +96,13 @@ case $action in
     fi
     ;;
   remove)
-    if [[ "$name" == operator-attention ]]; then
+    if [[ "$name" == resources ]]; then
+      # The running button gives the Files and Changes buttons back before its block goes. Only a button
+      # that is on screen hears this, so always name the other way too.
+      herdr-app "do" resources.restore-panels >/dev/null 2>&1 || true
+      echo "If the Files and Changes buttons are not back, choose them in: herdr-app do app.welcome"
+      python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-resources
+    elif [[ "$name" == operator-attention ]]; then
       python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-attention
     elif [[ "$name" == nav-history ]]; then
       python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-nav

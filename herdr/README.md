@@ -31,7 +31,7 @@ operator-attention, declares new layout options in layouts that already hold its
 existing ones. It never installs an absent mod, adds layout blocks, changes settings or restarts
 anything, and prints nothing when all is current or there is no app.
 
-For agent-host, nav-history or operator-attention that the app home does not have, each sync prints one line
+For agent-host, nav-history, operator-attention or resources that the app home does not have, each sync prints one line
 with the command that installs it, `herdr/install-mod.sh <name> add`. That copies the mod and adds
 its layout blocks to the shown personal layout, after saving a copy under the state folder's
 `dots-herdr/layout-backups`, and prints how to undo both. It needs the app running with a personal
@@ -163,6 +163,37 @@ The arrows and their list never take the keyboard; close the list by pressing ou
 History is in memory, so a restart of the app clears it. A jump only moves focus: nothing is sent
 to a terminal. To remove it, run `herdr/install-mod.sh nav-history remove`; the next setup puts it
 back.
+
+## resources: CPU and memory of each machine
+
+Setup installs `mods/resources`. One button in the tab row (also "Toggle the Machines panel" in the
+command palette) shows a panel with a card for this computer and for each machine in `hc machine ls`:
+CPU and memory as a percentage and a bar, with a short history line. A click on a card adds cores,
+load and swap. A figure of 80% or more is marked "▲ high", 95% or more "▲ very high". A machine that
+does not answer says so and keeps no figures.
+
+The panel takes the place of the Files and Changes panel and its two buttons. The layout's `panel`
+node is replaced, and the app's `workspace.panels` choice (the welcome screen's "Choose your panels")
+is emptied; both are remembered. That choice is app-wide, so shipped layouts lose the two buttons too.
+A `panel` changed by hand is kept, with its buttons. To bind a key, use `resources.toggle`:
+`layout.toggle` may show a panel that is not reading.
+
+Only an open panel runs anything: every 5 seconds, one read-only `sh` script on each machine through
+herdr-core, at most one at a time per machine, ended after 8 seconds. A closed panel has no timer.
+While the window is minimized,
+covered or on a sleeping display it asks nothing. After a machine fails to answer, the wait doubles
+up to a minute.
+
+- Memory used leaves out cache the system can take back: `MemTotal - MemAvailable` on Linux, and on
+  macOS what Activity Monitor calls Memory Used (app, wired and compressed). "GB" means 1024³ bytes.
+- CPU on Linux is the share of the time since the last reading that was not idle or waiting for disk;
+  on macOS it is a one-second `iostat` sample.
+- On WSL the figures are the virtual machine's, not Windows', and the card is tagged "WSL VM".
+- The history covers only the time the panel was open, about the last three minutes.
+
+It runs no other commands, installs nothing on the machines and needs no sudo. To remove it and get
+Files and Changes back, run `herdr/install-mod.sh resources remove` with the app running; setup then
+leaves it out until `herdr/install-mod.sh resources add`.
 
 ## operator-attention: what needs you
 

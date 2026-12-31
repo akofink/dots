@@ -28,7 +28,7 @@ ATTENTION = "operator-attention"
 TIME_LIMIT = 60
 # The mods `install-mod.sh <name> add` installs whole.
 HOSTS = "agent-host"
-ADDABLE = (HOSTS, "nav-history", ATTENTION)
+ADDABLE = (HOSTS, "nav-history", ATTENTION, "resources")
 
 
 def git(*args, data=None):

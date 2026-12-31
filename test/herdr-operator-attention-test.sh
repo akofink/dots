@@ -1182,6 +1182,7 @@ if [[ "$(uname)" != Darwin ]]; then
   [[ "$(jq -r .titlebar "$app/layouts/personal.json")" == null ]] || assertion_failed 'machine.env opt-in not applied'
   rm "$tmp/home/.config/dots/machine.env"
 fi
-# Setup also places the back and forward buttons, first in the row the earlier opted-out run made.
-with_nav='["nav-bar","row",46,[["nav-history",{"px":64}],["tabs",{"weight":1}],["attention-chip",{"px":56}]]]'
+# Setup also places the back and forward buttons, first in the row the earlier opted-out run made, which
+# already held the resources button.
+with_nav='["nav-bar","row",46,[["nav-history",{"px":64}],["tabs",{"weight":1}],["attention-chip",{"px":56}],["resources-chip",{"px":40}]]]'
 [[ "$(bar)" == "$with_nav" ]] || assertion_failed "no nodes by default: $(bar)"

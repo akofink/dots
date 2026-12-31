@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Machines",
+  "palette": [
+    { "title": "Toggle the Machines panel", "command": "resources.toggle", "words": "resources cpu memory ram load" }
+  ]
+}
