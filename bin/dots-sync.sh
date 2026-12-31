@@ -670,6 +670,19 @@ sweep_session_scratch() {
   fi
 }
 
+# Gives each machine hc connects to from here a link back, where existing SSH keys and host keys allow it.
+# Never fails the sync; the script says what it could not link.
+link_hc_machines_back() {
+  local check="$dots_repo/bin/hc-link-back.py"
+  [[ "$notes_only" != 1 && "$home_allowed" == 1 && -f "$check" ]] && command -v python3 >/dev/null && command -v hc >/dev/null || return 0
+  phase_begin link-back
+  if python3 "$check"; then
+    phase_end ok
+  else
+    phase_end incomplete
+  fi
+}
+
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.
 notes_task="$dots_repo/bin/notes-task.py"
@@ -704,6 +717,7 @@ if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; t
   fi
 fi
 sweep_session_scratch
+link_hc_machines_back
 sync_llm_skill_links || sync_status=$?
 refresh_herdr_mods
 

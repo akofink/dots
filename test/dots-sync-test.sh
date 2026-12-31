@@ -257,6 +257,21 @@ sweep_output=$(SWEEP_EXIT=1 sweep_sync --quiet) || assertion_failed 'a failed sc
 [[ "$sweep_output" == *'  sweep,incomplete,'* ]] || assertion_failed 'a failed scratch sweep was not reported'
 rm -rf "$notes_repo/agents/skills" "$prune_log"
 
+# The link-back check runs in a full sync where hc and the script exist, and never fails the sync.
+link_log="$tmpdir/link.log"
+printf '#!/bin/sh\nexit 0\n' > "$tmpdir/sweep-bin/hc"
+chmod +x "$tmpdir/sweep-bin/hc"
+mkdir -p "$dots_repo/bin"
+printf 'import os\nopen(os.environ["LINK_LOG_FILE"], "a").write("checked\\n")\nraise SystemExit(int(os.environ.get("LINK_EXIT", "0")))\n' \
+  > "$dots_repo/bin/hc-link-back.py"
+DOTS_SYNC_NOTES_ONLY=1 LINK_LOG_FILE="$link_log" sweep_sync --quiet >/dev/null
+[[ ! -e "$link_log" ]] || assertion_failed 'the link-back check ran in a notes-only sync'
+link_output=$(LINK_LOG_FILE="$link_log" sweep_sync --quiet)
+[[ $(<"$link_log") == checked && "$link_output" == *'  link-back,ok,'* ]] || assertion_failed 'a full sync did not check links back'
+link_output=$(LINK_EXIT=1 LINK_LOG_FILE="$link_log" sweep_sync --quiet) || assertion_failed 'a failed link-back check failed the sync'
+[[ "$link_output" == *'  link-back,incomplete,'* ]] || assertion_failed 'a failed link-back check was not reported'
+rm "$dots_repo/bin/hc-link-back.py" "$tmpdir/sweep-bin/hc"
+
 # Unknown options fail before state or Git mutation, not silently ignore a misspelled safety flag.
 if XDG_STATE_HOME="$tmpdir/unknown-state" "$script" --no-prun >/dev/null 2>&1; then
   echo 'unknown preservation flag was accepted' >&2; exit 1

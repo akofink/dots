@@ -49,6 +49,7 @@ install_symlink "$DOTS_REPO/bin/dots-sync.sh" "$HOME/.local/bin/syncdots"
 install_symlink "$DOTS_REPO/bin/agent-board" "$HOME/.local/bin/agent-board"
 install_symlink "$DOTS_REPO/bin/card-open" "$HOME/.local/bin/card-open"
 install_symlink "$DOTS_REPO/bin/herdr-child" "$HOME/.local/bin/herdr-child"
+install_symlink "$DOTS_REPO/bin/hc-link-back.py" "$HOME/.local/bin/hc-link-back"
 install_symlink "$DOTS_REPO/bin/take-turn" "$HOME/.local/bin/take-turn"
 # Under WSL with Docker Desktop, docker's credsStore names a Windows helper, which a shell without the
 # Windows PATH (an agent's) cannot find. One link, not a /mnt/c folder on PATH: those are slow to search.

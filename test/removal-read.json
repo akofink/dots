@@ -269,7 +269,7 @@
     "power_log_setup_macos": ["b97512e5db657835", "power-log-hosts independent reviewer (Claude Sonnet)", "2026-12-31"]
   },
   "setup/zsh.sh": {
-    "<top level>": ["a7e41626f3c413b7", "host-tidy-akwin-20261231 reviewer (Claude Sonnet)", "2026-12-31"]
+    "<top level>": ["c364a78ffc0a63f4", "reply-default-akwin-20261231 reviewer (Claude Sonnet)", "2026-12-31"]
   },
   "setup/gh.sh": {
     "dots_add_gh_apt_source": ["6f37b86fdeafdcfd", "independent reviewer (Claude Sonnet)", "2026-12-27"],
