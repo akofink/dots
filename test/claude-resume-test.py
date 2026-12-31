@@ -246,13 +246,20 @@ class Command(Fixture):
         (self.home / f".claude/sessions/{pid}.json").write_text(json.dumps({"pid": pid, **fields}))
 
     def test_a_parked_window_reports_the_background_session(self):
-        self.talk(NEXT)
         entry = {"sessionId": SESSION, "cwd": str(self.cwd), "parkedJobId": "job1"}
         job = {"transcripts": str(self.transcripts), "cwd": str(self.cwd), "project": str(self.cwd)}
         self.assertIsNone(resume.command(self.env, job, entry, ["claude"], print), "keeps the last report")
-        self.session(12, sessionId=NEXT, kind="bg", jobId="job1")
+        self.session(os.getpid(), sessionId=NEXT, kind="bg", jobId="job1")
+        self.assertIsNone(resume.command(self.env, job, entry, ["claude"], print), "no transcript yet")
+        self.talk(NEXT)
         self.assertEqual((["claude", "--resume", NEXT], str(self.cwd)),
                          resume.command(self.env, job, entry, ["claude"], print))
+
+    def test_a_parked_child_keeps_its_saved_launch_until_the_new_transcript_exists(self):
+        _, job = self.child()
+        entry = {"sessionId": SESSION, "parkedJobId": "job1"}
+        self.session(os.getpid(), sessionId=NEXT, kind="bg", jobId="job1")
+        self.assertIsNone(self.command(["claude"], job=job, entry=entry))
 
     def test_the_background_session_corrects_the_parked_windows_record(self):
         self.talk(NEXT)

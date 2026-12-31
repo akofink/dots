@@ -256,11 +256,13 @@ def command(env, job, entry, argv, note):
     moved = entry.get("parkedJobId")
     if moved:
         # The window is parked: its conversation goes on in that background job.
-        session = next((other.get("sessionId") for _, other in sessions(env)
-                        if other.get("kind") == "bg" and other.get("jobId") == moved), None)
+        session = next((other.get("sessionId") for pid, other in sessions(env)
+                        if other.get("kind") == "bg" and other.get("jobId") == moved and alive(pid)), None)
     if not isinstance(session, str) or not SESSION.fullmatch(session):
         return None
     resumable = has_messages(Path(job["transcripts"]) / f"{session}.jsonl")
+    if moved and not resumable:
+        return None  # the background session's transcript is not written yet; the last report stands
     child = job.get("child")
     if child:
         record = saved_launch(env, child, env.get("HC_TERMINAL_ID"))
