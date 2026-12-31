@@ -42,6 +42,7 @@ export function openOverlay(spec) {
 JS
 cat > "$tmp/run/test.js" <<'JS'
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { calls, live } from "herdr";
 import { candidates, dirname, peekName, vimArgv } from "./path.js";
@@ -97,6 +98,10 @@ assert.equal(run[run.indexOf("--parent") + 1], "t1");
 assert.deepEqual(run.slice(run.indexOf("--") + 1), ["vim", "+call cursor(2,1)", "+normal! zz", "--", name]);
 assert.deepEqual(calls.overlays[0].layout.children[1].content, { terminal: "t9" });
 assert.ok(!calls.overlays[0].modal, "a click outside hides it");
+// The title names the machine the file is on, this computer included.
+const titleOf = () => calls.overlays.at(-1).layout.children[0].content.props.title;
+const here = spawnSync("hostname", ["-s"], { encoding: "utf8" }).stdout.trim();
+assert.equal(titleOf(), `${here}: ${name}:2`);
 
 // A second click shows the running vim instead of starting another.
 live[peekName(name)] = { address: "t7", state: "live", argv: ["vim", "--", name] };
@@ -110,6 +115,7 @@ assert.equal(await handleLink({ link: remote("~/h.txt"), source: { ...source, ma
 assert.equal(calls.exec.at(-1).options.on, "akmac");
 assert.equal(calls.hc[1][calls.hc[1].indexOf("--on") + 1], "akmac");
 assert.equal(calls.hc[1].at(-1), `${dir}/h.txt`);
+assert.equal(titleOf(), `akmac: ${dir}/h.txt`);
 JS
 (cd "$tmp/files" && node "$tmp/run/test.js" "$tmp/files")
 [[ -z "$(find "$tmp/files" -name nope)" ]] || assertion_failed 'a path was run as shell text'

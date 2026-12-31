@@ -24,6 +24,16 @@ async function running(name, path) {
   return t.state === "live" && t.argv?.at(-1) === path ? t.address : null;
 }
 
+/** This computer's name, as the Agents list gives it, or null. */
+async function thisComputer() {
+  try {
+    const result = await exec("hostname", ["-s"]);
+    return result.code === 0 ? result.stdout.trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
 async function start(name, target, { machine, terminal }) {
   const started = await hc([
     "run", "--bg", "--rm", "--no-notify", "--json",
@@ -53,7 +63,8 @@ export async function handleLink({ link, source }) {
   const terminal =
     (await running(on ? `${on}/${name}` : name, target.path)) ?? (await start(name, target, source));
 
-  const title = `${on ? `${on}: ` : ""}${target.path}${target.line ? `:${target.line}` : ""}`;
+  const host = on ?? (await thisComputer());
+  const title = `${host ? `${host}: ` : ""}${target.path}${target.line ? `:${target.line}` : ""}`;
   // A dialog, not a window: only a dialog takes the keyboard when it opens. A window
   // would be draggable, but typing would still reach the terminal that was clicked.
   openOverlay({

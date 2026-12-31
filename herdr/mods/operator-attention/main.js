@@ -46,6 +46,16 @@ const EARLY_MS = 1000;
 // A reload or a closed copy cancels a poll midway. Longer than `call`'s timeout, so never a live try.
 const BUSY_MS = 60_000;
 
+/** " on <machine>" for a dialog's title. This computer (null) goes by the Agents list's name. */
+async function onMachine(machine) {
+  let name = machine;
+  try {
+    const result = name ? null : await exec("hostname", ["-s"]);
+    if (result?.code === 0) name = result.stdout.trim();
+  } catch {}
+  return name ? ` on ${name}` : "";
+}
+
 // One data set for every copy of this mod. Only a revision number goes to shared state.
 const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: new Map(), rev: 0 });
 // What the person picked and typed, shared by the panel and the card dialog. Text boxes belong to one
@@ -767,7 +777,7 @@ export default class OperatorAttention extends View {
         }
         address = JSON.parse(started.stdout).address;
       }
-      this.openDialog(address, `akagent task inspect ${row.task_id}${row.machine ? ` on ${row.machine}` : ""}`);
+      this.openDialog(address, `akagent task inspect ${row.task_id}${await onMachine(row.machine)}`);
     });
   }
 
@@ -791,7 +801,7 @@ export default class OperatorAttention extends View {
         }
         address = JSON.parse(started.stdout).address;
       }
-      this.openDialog(address, machine ? `Operator inbox on ${machine}` : "Operator inbox");
+      this.openDialog(address, `Operator inbox${await onMachine(machine)}`);
     });
   }
 

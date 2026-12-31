@@ -46,7 +46,7 @@ JS
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
 export const app = { focused: null, terminals: [], machines: [{ name: null, layout: "ready" }], agents: [],
   panes: [], spaces: [], props: null, layout: null, window: { platform: "windows" }, runs: [], overlays: [],
-  closed: [], commands: [] };
+  closed: [], commands: [], shared: {} };
 export const focused = () => app.focused;
 export const terminals = () => app.terminals;
 export const machines = () => app.machines;
@@ -59,6 +59,7 @@ export const window = () => app.window;
 export const theme = () => ({});
 export const settings = () => ({ zoom: 1 });
 export const checking = () => false;
+export const shared = (key) => app.shared[key];
 export const run = (name, args) => app.runs.push([name, args]);
 export const openOverlay = (spec) => `o${app.overlays.push(spec)}`;
 export const closeOverlay = (id) => app.closed.push(id);
@@ -237,6 +238,15 @@ render();
 app.runs.length = 0;
 press("back");
 assert.deepEqual(app.runs.splice(0)[0], ["overlay.close", undefined]);
+
+// agent-host's window is closed by the id it recorded when the keyboard is not in it.
+app.shared["agent-host.peek"] = "o7";
+focus("t2");
+stay();
+app.runs.length = 0;
+press("back");
+assert.deepEqual(app.runs.splice(0).slice(0, 2), [["overlay.close", { id: "terminal-peek" }], ["overlay.close", { id: "o7" }]]);
+delete app.shared["agent-host.peek"];
 
 // A helper in a peek (no pane) or borrowing a pane is never counted, listed or jumped to.
 focus("t2");

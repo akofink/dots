@@ -47,22 +47,32 @@ case $action in
     [[ -e "$target" ]] || dest=$app_home/.installing-$name
     mkdir -p "$app_home/mods" "$dest"
     changed=0
-    # agent-host runs a copy of the shipped sidebar mod's modules (refresh-mods.py keeps it current).
+    # agent-host runs a copy of the shipped sidebar and peek mods' modules (refresh-mods.py keeps
+    # it current).
     if [[ "$name" == agent-host ]]; then
       shipped=$app_home/mods/sheet-side
-      [[ -f "$shipped/agents.js" && -f "$shipped/main.js" ]] || {
+      peek=$app_home/mods/peek/main.js
+      [[ -f "$shipped/agents.js" && -f "$shipped/main.js" && -f "$peek" ]] || {
         [[ "$dest" == "$target" ]] || rmdir -- "$dest"
-        echo "agent-host needs the app's sheet-side mod in $shipped; start the app once, then rerun." >&2
+        echo "agent-host needs the app's sheet-side and peek mods in $app_home/mods; start the app once, then rerun." >&2
         exit 1
       }
-      for path in "$shipped"/*.js; do
-        file=${path##*/}
-        [[ "$file" != main.js ]] || file=shipped.js
+      for path in "$shipped"/*.js "$peek"; do
+        case $path in
+          "$peek") file="shipped-peek.js" ;;
+          */main.js) file="shipped.js" ;;
+          *) file=${path##*/} ;;
+        esac
         cmp -s "$path" "$dest/$file" || { cp "$path" "$dest/$file"; changed=1; }
       done
     fi
-    # mod.json last: it is what makes the app offer the mod.
-    for path in "$source_dir"/*.js "$source_dir"/*.svg "$source_dir"/mod.json; do
+    # main.js after what it imports, since the app reloads on each save; mod.json last: it is what
+    # makes the app offer the mod.
+    paths=()
+    for path in "$source_dir"/*.js "$source_dir"/*.svg; do
+      [[ "$path" == */main.js ]] || paths+=("$path")
+    done
+    for path in ${paths[@]+"${paths[@]}"} "$source_dir"/main.js "$source_dir"/mod.json; do
       [[ -e "$path" ]] || continue
       file=${path##*/}
       cmp -s "$path" "$dest/$file" || { cp "$path" "$dest/$file"; changed=1; }

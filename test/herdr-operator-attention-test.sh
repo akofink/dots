@@ -367,7 +367,7 @@ const none = () => ({});
 const host = (name, fallback) => (...args) => (globalThis.host?.[name] ?? fallback)(...args);
 export const props = () => globalThis.host?.props, theme = none, checking = () => !globalThis.host;
 export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
-export const agents = () => [], terminals = host("terminals", () => []), hc = none,
+export const agents = () => [], terminals = host("terminals", () => []), hc = host("hc", none),
   watchFolder = none, run = host("run", none), shared = none, setShared = host("setShared", none), layout = none, layoutOptions = none,
   window = none, notify = none, playSound = none, setBadge = none;
 export const focused = host("focused", () => null), nextCommand = host("nextCommand", () => new Promise(() => {}));
@@ -1011,6 +1011,20 @@ store.ui.busy = null;
   delete host.run;
   delete host.focused;
   host.nextCommand = idle;
+}
+
+// The terminal dialogs name the machine they run on, this computer included.
+{
+  overlays.length = 0;
+  host.exec = async (command) => ({ code: 0, stdout: command === "hostname" ? "box\n" : "", stderr: "" });
+  host.hc = async (args) => ({ code: 0, stdout: args[0] === "get" ? '{"state":"live","address":"t8"}' : '{"address":"t9"}', stderr: "" });
+  for (const machine of [null, "pi"]) {
+    view.openInbox(machine, context());
+    view.inspect({ task_id: "task-9", machine }, context());
+    await settle();
+  }
+  assert.deepEqual(overlays.map((o) => o.layout.children[0].content.props.title).sort(), [
+    "Operator inbox on box", "Operator inbox on pi", "akagent task inspect task-9 on box", "akagent task inspect task-9 on pi"]);
 }
 JS
 PATH="$tmp/answer:$PATH" ANSWER_ARGS="$tmp/answer/args" node "$tmp/run/card.js"

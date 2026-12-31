@@ -3,7 +3,16 @@
 
 const machineOf = (address, host) => (address.includes("/") ? address.split("/")[0] : host);
 
-export function addHosts(AgentList) {
+/** A terminal with its machine before the name it is shown by. */
+export function named(k, host) {
+  const machine = machineOf(k.address, host);
+  if (!machine) return k;
+  return { ...k, name: `${machine} · ${k.name || k.template || k.program?.name || k.address}` };
+}
+
+// `peek` is peek.js's withPeek: it takes a helper's row and gives it our window. It defaults to the
+// row as it is, for a main.js from before the parameter that the app reloads beside this file.
+export function addHosts(AgentList, peek = (row) => row) {
   const proto = AgentList.prototype;
   // Kept on the prototype: a reload must wrap the shipped methods again, not the last wrappers.
   const base = (proto.withoutHosts ??= { row: proto.row, subRow: proto.subRow });
@@ -24,14 +33,10 @@ export function addHosts(AgentList) {
 
   // Helper rows, detached ones included, show only a name. The machine goes first: a long name is
   // cut at its end.
-  proto.subRow = function (t, parent, kid, ...rest) {
+  proto.subRow = function (t, parent, kid, shown, listed, ...rest) {
     const k = kid.terminal;
-    const machine = machineOf(k.address, this.host);
-    if (machine) {
-      const name = k.name || k.template || k.program?.name || k.address;
-      kid = { ...kid, terminal: { ...k, name: `${machine} · ${name}` } };
-    }
-    return base.subRow.call(this, t, parent, kid, ...rest);
+    const row = base.subRow.call(this, t, parent, { ...kid, terminal: named(k, this.host) }, shown, listed, ...rest);
+    return peek(row, k.address, this.host, Boolean(listed?.has(k.address)));
   };
 }
 

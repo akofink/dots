@@ -1,22 +1,43 @@
-// The sidebar's Agents list with each agent's machine on its row. It is the shipped `sheet-side`
-// list with two methods wrapped (hosts.js). A mod may not import another mod's files, so
-// install-mod.sh and refresh-mods.py copy that mod's modules in beside this one, its main.js as
-// shipped.js. See herdr/README.md.
+// The sidebar's Agents list with each agent's machine on its row and on the window a detached
+// helper opens in. It is the shipped `sheet-side` list with two methods wrapped (hosts.js), and the
+// shipped `peek` header with one (peek.js says why). A mod may not import another mod's files, so
+// install-mod.sh and refresh-mods.py copy those modules in beside this one, their main.js as
+// shipped.js and shipped-peek.js. See herdr/README.md.
 import { AgentList } from "./agents.js";
 import SheetSide from "./shipped.js";
-import { appHome, checking, exec } from "herdr";
+import Peek from "./shipped-peek.js";
+import { appHome, checking, exec, props, setShared } from "herdr";
 import * as fs from "fs/promises";
-import { addHosts, carryOver } from "./hosts.js";
+import { addHosts, carryOver, named } from "./hosts.js";
+import { withPeek } from "./peek.js";
 
-addHosts(AgentList);
+addHosts(AgentList, withPeek);
+
+// The shipped peek header shows what `term()` says.
+class HostPeek extends Peek {
+  term() {
+    const k = super.term();
+    return k && named(k, this.host);
+  }
+}
 
 const CARRIED = "carried";
 
 export default class AgentHost extends SheetSide {
   init(initial, cx) {
+    // The header of the window peek.js opens, which hands over this computer's name.
+    const options = props();
+    if (options?.part === "peek") {
+      this.bar = new HostPeek();
+      this.bar.host = options.host;
+      this.bar.init?.(initial, cx);
+      return;
+    }
     super.init(initial, cx);
     const list = this.agents;
     if (!list) return;
+    // The id of the window last opened outlives a restart of the app, which counts ids anew.
+    if (!checking()) setShared("agent-host.peek", undefined);
     cx.spawn(async (cx) => {
       if (!checking() && !localStorage.getItem(CARRIED)) {
         try {
@@ -39,5 +60,9 @@ export default class AgentHost extends SheetSide {
       } catch {}
       cx.notify();
     });
+  }
+
+  render(cx) {
+    return this.bar ? this.bar.render(cx) : super.render(cx);
   }
 }

@@ -14,7 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   focused, terminals, machines, agents, panes, spaces, run, props, theme, layout, settings, window,
-  checking, openOverlay, closeOverlay, nextCommand,
+  checking, openOverlay, closeOverlay, nextCommand, shared,
 } from "herdr";
 import {
   DWELL_MS, empty, visit, prune, targets, moveTo, machineOf, describe, findNode, lightsPadding,
@@ -68,9 +68,13 @@ function jump({ address, index }) {
   store.history = moveTo(store.history, at);
   store.current = address;
   // A side button works while a dialog is open; close it, or the jump happens behind it. With the
-  // keyboard in one (a peek, vim-peek), that is the top one; a peek under the palette is by name.
+  // keyboard in one (a peek, vim-peek), that is the top one; a peek under the palette is by name,
+  // and agent-host's window by the id it recorded.
   const here = focused();
-  run("overlay.close", here && here.pane === null ? undefined : { id: "terminal-peek" });
+  const inOverlay = here && here.pane === null;
+  run("overlay.close", inOverlay ? undefined : { id: "terminal-peek" });
+  const ours = shared("agent-host.peek");
+  if (ours && !inOverlay) run("overlay.close", { id: ours });
   run("pane.focus", { terminal: address });
 }
 

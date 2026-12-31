@@ -146,11 +146,32 @@ out=$(sync "$app") || assertion_failed "sync failed: $out"
 out=$(sync "$tmp/none") || assertion_failed "sync failed without the app: $out"
 
 # agent-host also follows the app's shipped sidebar modules.
-mkdir -p "$app/mods/sheet-side"
+mkdir -p "$app/mods/sheet-side" "$app/mods/peek"
 for file in main.js agents.js; do echo "// shipped $file" > "$app/mods/sheet-side/$file"; done
+echo '// shipped peek' > "$app/mods/peek/main.js"
 HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" agent-host >/dev/null
 [[ "$(run)" != *agent-host* ]] || assertion_failed 'a current agent-host is not silent'
 echo '// app updated' >> "$app/mods/sheet-side/main.js"
 out=$(run)
 grep -q 'Herdr mod agent-host refreshed' <<<"$out" || assertion_failed "shipped change: $out"
 cmp -s "$app/mods/sheet-side/main.js" "$app/mods/agent-host/shipped.js" || assertion_failed 'shipped module not refreshed'
+# An install from before the peek window gets the header's module with the new code.
+rm "$app/mods/agent-host/shipped-peek.js"
+echo '// app updated' >> "$app/mods/peek/main.js"
+out=$(run)
+grep -q 'Herdr mod agent-host refreshed' <<<"$out" || assertion_failed "shipped peek: $out"
+cmp -s "$app/mods/peek/main.js" "$app/mods/agent-host/shipped-peek.js" || assertion_failed 'shipped peek not copied'
+# Without a shipped mod, what is installed stays whole: nothing is written.
+echo '// local' > "$app/mods/agent-host/shipped.js"
+rm "$app/mods/agent-host/peek.js"
+mv "$app/mods/peek" "$tmp/no-peek"
+out=$(run)
+grep -q 'Herdr mod agent-host not refreshed: ' <<<"$out" || assertion_failed "no shipped peek: $out"
+[[ "$(<"$app/mods/agent-host/shipped.js")" == '// local' && ! -e "$app/mods/agent-host/peek.js" ]] ||
+  assertion_failed 'wrote without the shipped peek'
+mv "$tmp/no-peek" "$app/mods/peek"
+# main.js is written after what it imports.
+python3 -I -c 'import importlib.util as u, sys
+spec = u.spec_from_file_location("refresh", sys.argv[1]); module = u.module_from_spec(spec); spec.loader.exec_module(module)
+assert list(module.committed("agent-host"))[-2:] == ["main.js", "mod.json"]' "$src/herdr/refresh-mods.py" ||
+  assertion_failed 'main.js not written after its imports'

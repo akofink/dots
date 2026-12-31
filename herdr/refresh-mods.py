@@ -4,7 +4,7 @@
 Usage: refresh-mods.py    (app home from app-home.sh; HERDR_APP_HOME wins)
 
 Copies only: it never installs an absent mod, runs setup, or restarts anything. A mod is installed
-when the app home has its mod.json. agent-host also gets the app's shipped sheet-side
+when the app home has its mod.json. agent-host also gets the app's shipped sheet-side and peek
 modules, which are not in the checkout, whenever the app's differ. A mod listed in ADDABLE that is not installed, and was not taken
 out with `install-mod.sh <name> remove`, gets one line with the command that installs it; so does one
 whose `add` could not place its blocks. The source is what the checkout has committed (HEAD). An
@@ -52,7 +52,8 @@ def exists(path):
 
 
 def committed(name):
-    """File name to blob id for the mod's files at HEAD, mod.json last: the app loads by it."""
+    """File name to blob id for the mod's files at HEAD. The app reloads on each write and loads by
+    mod.json, so main.js comes after the modules it imports and mod.json last."""
     files = {}
     for line in git("ls-tree", "-z", "HEAD", f"herdr/mods/{name}/").decode().split("\0"):
         if line:
@@ -60,7 +61,7 @@ def committed(name):
             file = path.rsplit("/", 1)[1]
             if file.endswith((".js", ".svg")) or file == "mod.json":
                 files[file] = meta.split()[2]
-    return dict(sorted(files.items(), key=lambda item: (item[0] == "mod.json", item[0])))
+    return dict(sorted(files.items(), key=lambda item: (item[0] == "mod.json", item[0] == "main.js", item[0])))
 
 
 def once_committed(name, file):
@@ -82,13 +83,18 @@ def write(path, data):
 
 
 def borrow(app, target):
-    """Bring agent-host's copy of the shipped sidebar's modules up to what the app now ships."""
+    """Bring agent-host's copy of the shipped sidebar and peek modules up to what the app now ships.
+
+    None, with nothing written, when the app no longer has one of them."""
     shipped = app / "mods" / "sheet-side"
-    if not (exists(shipped / "agents.js") and exists(shipped / "main.js")):
-        return {}
+    peek = app / "mods" / "peek" / "main.js"
+    if not (exists(shipped / "agents.js") and exists(shipped / "main.js") and exists(peek)):
+        return None
+    wanted = {"shipped.js" if path.name == "main.js" else path.name: path
+              for path in sorted(shipped.glob("*.js"))}
+    wanted["shipped-peek.js"] = peek
     changed = {}
-    for path in sorted(shipped.glob("*.js")):
-        file = "shipped.js" if path.name == "main.js" else path.name
+    for file, path in wanted.items():
         data = path.read_bytes()
         if not exists(target / file) or (target / file).read_bytes() != data:
             write(target / file, data)
@@ -124,10 +130,14 @@ def refresh(app, name):
         print(f"Herdr mod {name} not refreshed, local edits in {', '.join(edited)}; "
               f"to replace them: {HERDR}/install-mod.sh {name}")
         return
+    # The app's modules first: ours import them. Without them ours would not load, so keep the old.
+    borrowed = borrow(app, target) if name == HOSTS else {}
+    if borrowed is None:
+        print(f"Herdr mod {name} not refreshed: the app's sheet-side or peek mod is missing from {app / 'mods'}")
+        return
     for file, blob in stale.items():
         write(target / file, git("cat-file", "blob", blob))
-    if name == HOSTS:
-        stale.update(borrow(app, target))
+    stale.update(borrowed)
     if stale:
         print(f"Herdr mod {name} refreshed in {target}")
     if name == ATTENTION:

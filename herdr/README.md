@@ -73,6 +73,7 @@ No separate focus layout: `Ctrl+Shift+B` in the stock `main` layout already hide
 
 `mods/vim-peek` is a link mod: Ctrl-click (Cmd-click on macOS) a file in a terminal and it opens in
 vim, at the clicked line and column, on the machine that has the file, in a dialog with the keyboard.
+The dialog's title names that machine, this computer included.
 Click outside to hide it: vim keeps running as a child of the terminal that showed the link, and
 clicking the same file again, or its row in that agent's helper list, brings it back (the cursor
 stays where you left it). `:q` closes the dialog and removes the terminal; **✕ end vim** kills vim, leaving unsaved
@@ -122,11 +123,21 @@ layout's Agents block:
 - A top row on this computer gets `machine ·` before its title; this computer is named by
   `hostname -s`. Other machines' top rows keep the shipped tag, named as in `hc machine ls`.
 - The rail (folded sidebar) shows icons only, as before.
+- A helper the app would open in its peek window (a detached agent or shell, or a helper's pane
+  with no agent status) opens in a window whose header reads `machine · name`, this computer's too.
 
-The mod is the shipped `sheet-side` list with two methods wrapped (`hosts.js`). A mod may not import
-another mod's files, so the install copies the app's `sheet-side` modules into it (its `main.js` as
-`shipped.js`), and each `syncdots` or setup copies them again when the app's have changed. After a
-Herdr update the list is the old one until then. The wrapped methods are not a public interface: if
+That window is a copy of the app's own peek, opened by `agent-host` (`peek.js`), because Herdr
+0.1.21 names no machine in its header and lets no layout or mod change it: there is a root key for
+the terminal menu and the toasts but none for the peek, an edit to a shipped mod is moved aside at
+the next start, and a mod cannot replace `terminal.peek`. So the app's own window, without the
+machine, still opens from a Ctrl/Cmd-clicked terminal address, from keyboard agent navigation and
+from "Go to agent" in the Needs you panel.
+
+The mod is the shipped `sheet-side` list with two methods wrapped (`hosts.js`) and the shipped
+`peek` header with one. A mod may not import another mod's files, so the install copies the app's
+`sheet-side` modules and `peek/main.js` into it (as `shipped.js` and `shipped-peek.js` for the two
+`main.js`), and each `syncdots` or setup copies them again when the app's have changed. After a
+Herdr update the list and the header are the old ones until then. The wrapped methods are not a public interface: if
 an update renames them, names go missing or the Agents block fails to load (`herdr-app status` says why). To give the shipped list back, run
 `herdr/install-mod.sh agent-host remove`; the next setup puts it back. On first use the mod takes
 over the shipped list's helper folds, Idle fold and ages. Folds made afterwards stay with this mod.
@@ -252,6 +263,8 @@ chat questions do not. Turn it off under Settings > Look, "Open Needs you for ne
 a second and a half. It stays open if you opened it empty, while an answer is being typed or sent,
 and when items vanish because a machine stopped answering. Turn it off under Settings > Look,
 "Close Needs you when done" (layout option `attention_auto_close`).
+
+The inbox and Inspect dialogs name in their title the machine they run on, this computer included.
 
 A stalled row opens on click to say what `akagent task stalled` reports, with "Inspect" (a terminal
 running `akagent task inspect <id>` on the owning machine) and "Go to agent" when a terminal is
