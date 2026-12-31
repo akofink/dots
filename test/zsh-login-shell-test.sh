@@ -59,6 +59,22 @@ changed="-s $stubs/zsh tester"
 [[ "$(run_zsh_setup PLATFORM=Darwin DSCL_SHELL=/bin/bash PASSWD_SHELL="$stubs/zsh")" == "$changed" ]] ||
   assertion_failed 'macOS did not change a different login shell'
 
+# Docker Desktop's Windows credential helper is linked on Linux, where it exists.
+helper="$tmpdir/docker-credential-desktop.exe"
+printf '#!/bin/sh\n' >"$helper"
+chmod +x "$helper"
+linked_helper() {
+  # shellcheck disable=SC2016
+  env -i HOME="$home" PATH="$stubs:$PATH" USER=tester DOTS_REPO="$repo_root" REPOS_SETUP_COMPLETE=1 \
+    CHSH_LOG="$tmpdir/chsh.log" PASSWD_SHELL="$stubs/zsh" "$@" bash -c 'set -e; SUDO=(); ZSH_BUILD_DEPS=()
+      eval_template() { :; }; install_symlink() { case $2 in *docker*) echo "$1";; esac; }
+      source "$DOTS_REPO/setup/zsh.sh"'
+}
+[[ "$(linked_helper PLATFORM=Linux DOTS_DOCKER_HELPER="$helper")" == "$helper" ]] ||
+  assertion_failed 'Linux did not link the Docker credential helper'
+[[ -z "$(linked_helper PLATFORM=Linux DOTS_DOCKER_HELPER="$helper.missing")" ]] ||
+  assertion_failed 'a missing Docker credential helper was linked'
+
 # A month-old oh-my-zsh is refreshed in place: custom plugins and themes survive, even when the refresh fails.
 mkdir -p "$home/.oh-my-zsh/.git"
 touch -t 202001010000 "$home/.oh-my-zsh/.git/FETCH_HEAD"

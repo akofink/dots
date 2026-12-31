@@ -50,6 +50,12 @@ install_symlink "$DOTS_REPO/bin/agent-board" "$HOME/.local/bin/agent-board"
 install_symlink "$DOTS_REPO/bin/card-open" "$HOME/.local/bin/card-open"
 install_symlink "$DOTS_REPO/bin/herdr-child" "$HOME/.local/bin/herdr-child"
 install_symlink "$DOTS_REPO/bin/take-turn" "$HOME/.local/bin/take-turn"
+# Under WSL with Docker Desktop, docker's credsStore names a Windows helper, which a shell without the
+# Windows PATH (an agent's) cannot find. One link, not a /mnt/c folder on PATH: those are slow to search.
+docker_helper=${DOTS_DOCKER_HELPER:-"/mnt/c/Program Files/Docker/Docker/resources/bin/docker-credential-desktop.exe"}
+if [[ "$PLATFORM" == "Linux" && -x "$docker_helper" ]]; then
+  install_symlink "$docker_helper" "$HOME/.local/bin/docker-credential-desktop.exe"
+fi
 if [[ "${MACHINE_CLASS:-}" == personal ]]; then
   install_symlink "$DOTS_REPO/bin/quota-axi" "$HOME/.local/bin/quota-axi"
 fi

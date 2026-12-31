@@ -266,7 +266,7 @@
     "remove_symlink_if_points_to": ["97a622717dc896fe", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
   "setup/zsh.sh": {
-    "<top level>": ["0fb995b317aace64", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"]
+    "<top level>": ["a7e41626f3c413b7", "host-tidy-akwin-20261231 reviewer (Claude Sonnet)", "2026-12-31"]
   },
   "setup/gh.sh": {
     "dots_add_gh_apt_source": ["6f37b86fdeafdcfd", "independent reviewer (Claude Sonnet)", "2026-12-27"],
