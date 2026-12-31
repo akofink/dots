@@ -221,16 +221,10 @@ up to a minute.
   `Cached`, and it does not change the percentage, bar, history or marks.
 - CPU on Linux is the share of the time since the last reading that was not idle or waiting for disk;
   on macOS it is a one-second `iostat` sample.
-- On a machine whose Linux is WSL the card is tagged "Windows": the big figures and history are the
-  whole PC's, which includes the VM, and a second line gives the WSL VM's CPU and memory. Where
-  Windows does not answer (interop off, say), the card shows the VM alone, tagged "WSL VM", and
-  Windows is asked again after 5 seconds, then twice as long each time up to 5 minutes.
-- Windows is read with one `typeperf.exe` sample per reading (about 1.3 s, mostly waiting; about
-  0.3 s of CPU). Once per machine, and again after it was unreachable, `powershell.exe` reads the total
-  memory and the counter names in Windows' language.
+- On WSL the figures are the virtual machine's, not Windows', and the card is tagged "WSL VM".
 - The history covers only the time the panel was open, about the last three minutes.
 
-It runs no other commands (the two Windows programs above are part of that script), installs nothing on the machines and needs no sudo. To remove it and get
+It runs no other commands, installs nothing on the machines and needs no sudo. To remove it and get
 Files and Changes back, run `herdr/install-mod.sh resources remove` with the app running; setup then
 leaves it out until `herdr/install-mod.sh resources add`.
 
