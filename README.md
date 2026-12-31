@@ -585,8 +585,11 @@ Use `eval "$(make clean)"` to clear those guards while iterating in the same she
 Do not edit it directly.
 The pre-commit hook regenerates and stages it when a staged `setup/*.sh` change affects the generated bootstrap.
 
-`make verify` (`make check` plus `make test`) runs on every push to `main` in GitHub Actions
-(`.github/workflows/check.yml`) and locally in the pre-commit hook. Cross-distribution Docker testing is manual.
+`make verify` (`make check` plus `make test`) runs on every push to `main` in GitHub Actions, on Linux
+(`.github/workflows/check.yml`) and macOS (`.github/workflows/macos.yml`), and locally in the pre-commit hook.
+When GitHub has no macOS runner, the `macos` run ends cancelled rather than failed and is retried on a
+schedule; `bin/ci-status.py` says whether a commit passed, failed or has not run.
+Cross-distribution Docker testing is manual.
 
 ### Backup audit and pruning
 

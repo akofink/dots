@@ -37,6 +37,7 @@ grep -qx 'x= echo hi' a.sh || fail 'the hook changed an unstaged edit'
 [[ ! -e "$repo_root/.githooks/pre-push" ]] || fail 'the repository gained a pre-push hook'
 grep -qx 'verify: check test notes-consumers' "$repo_root/Makefile"
 grep -q 'run: make verify' "$repo_root/.github/workflows/check.yml"
+grep -q 'run: PATH=.* make verify$' "$repo_root/.github/workflows/macos.yml"
 grep -q 'entry: ./bin/verify-staged.sh' "$repo_root/.pre-commit-config.yaml"
 grep -q 'make -C "$snapshot" --no-print-directory verify' "$repo_root/bin/verify-staged.sh"
 printf 'git-hooks-test: ok\n'

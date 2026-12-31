@@ -1,0 +1,85 @@
+# The macOS tests, apart from `check` because GitHub often has no macOS runner and then cancels the
+# job after about 15 minutes. A run that could not get one ends `cancelled`, not `failure` (see
+# bin/ci-status.py, which also tells whether a commit's tests ran), and the schedule retries it.
+name: macos
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time and one waiting, which a newer one replaces. A running check is left to finish,
+# so that frequent pushes cannot keep every check from ending.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # A scheduled run starts the tests only if this commit's have not run.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 bin/ci-status.py plan
+
+  # Cancels the run if the test job gets no runner, before GitHub fails it.
+  guard:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 bin/ci-status.py guard
+
+  # One job, not parts: it needs one scarce runner, and either gets it or does not. With parts, GitHub
+  # could give up on one while the others ran, and fail the run.
+  verify-macos:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-latest
+    # Above the steps' limits together: a step over its limit fails, a job over its limit is cancelled.
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        timeout-minutes: 8
+        run: |
+          brew install coreutils gettext ripgrep shellcheck tmux
+          npm install -g @openai/codex@0.173.0
+      # The system's own tools come first, as on a fresh Mac: /bin/bash 3.2, BSD sed, stat and find.
+      - name: Verify (same target as the pre-commit hook)
+        timeout-minutes: 35
+        env:
+          TEST_TIMEOUT: 300
+        run: PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" make verify
+      # Those two tests need tomllib, which the system's Python 3.9 has not got.
+      - name: Codex config tests with a newer Python
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          mkdir "$RUNNER_TEMP/python"
+          ln -s "$(brew --prefix)/bin/python3" "$RUNNER_TEMP/python/python3"
+          export PATH="$RUNNER_TEMP/python:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+          python3 test/codex-hooks-state-test.py
+          python3 test/retire-llm-routes-test.py
