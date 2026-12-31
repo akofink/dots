@@ -58,7 +58,7 @@ export default class AgentHost extends SheetSide {
         cx.notify();
       }
       try {
-        const result = await exec("hostname", ["-s"]);
+        const result = await exec("hostname", []);
         if (result.code === 0) list.host = result.stdout.trim();
       } catch {}
       cx.notify();

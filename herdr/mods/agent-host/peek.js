@@ -25,7 +25,7 @@ export function openPeek(terminal, host) {
 
 // Lays a hit area over a helper row that would open the app's peek. The shipped row goes to the pane
 // of an agent that has one; every other helper row opens a peek.
-export function withPeek(row, terminal, host, agent) {
+export function withPeek(row, terminal, host, agent, tooltip) {
   if (agent && panes().some((p) => p.terminal === terminal)) return row;
   return row.relative().child(
     div()
@@ -35,6 +35,7 @@ export function withPeek(row, terminal, host, agent) {
       .left(0)
       .size_full()
       .cursor_pointer()
+      .when(Boolean(tooltip), el => el.tooltip(tooltip))
       .on_click((_e, cx) => {
         cx.stop_propagation();
         openPeek(terminal, host);

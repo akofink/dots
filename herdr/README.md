@@ -119,9 +119,11 @@ The shipped Agents list names the machine only on a top row of another machine. 
 detached ones included, show none. Setup installs `mods/agent-host` and gives it the personal
 layout's Agents block:
 
-- A helper row reads `machine · name`.
-- A top row on this computer gets `machine ·` before its title; this computer is named by
-  `hostname -s`. Other machines' top rows keep the shipped tag, named as in `hc machine ls`.
+- Top and helper rows keep the title first and show a small monitor for this computer or a server
+  for a remote machine. A long hostname does not take space from the title.
+- Hover the row for the full title and machine name: this computer's `hostname`, or the full
+  configured remote name as in `hc machine ls`. Priority and pinned rows give the space name
+  room before the secondary detail.
 - The rail (folded sidebar) shows icons only, as before.
 - A helper the app would open in its peek window (a detached agent or shell, or a helper's pane
   with no agent status) opens in a window whose header reads `machine · name`, this computer's too.
@@ -133,8 +135,9 @@ the next start, and a mod cannot replace `terminal.peek`. So the app's own windo
 machine, still opens from a Ctrl/Cmd-clicked terminal address, from keyboard agent navigation and
 from "Go to agent" in the Needs you panel.
 
-The mod is the shipped `sheet-side` list with two methods wrapped (`hosts.js`) and the shipped
-`peek` header with one. A mod may not import another mod's files, so the install copies the app's
+The mod uses the shipped `sheet-side` list. It replaces the top-row renderer (the native row API
+cannot replace a child after it is built), adds host information to the shipped helper renderer
+(`hosts.js`), and wraps the shipped `peek` header. A mod may not import another mod's files, so the install copies the app's
 `sheet-side` modules and `peek/main.js` into it (as `shipped.js` and `shipped-peek.js` for the two
 `main.js`), and each `syncdots` or setup copies them again when the app's have changed. After a
 Herdr update the list and the header are the old ones until then. The wrapped methods are not a public interface: if
