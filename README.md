@@ -486,7 +486,8 @@ hidden behind an abstraction layer. When changing durable defaults, check the co
 - On every machine class, `setup/llm.sh` sets Claude Code's `permissions.defaultMode` to `auto` and disables auto memory, so new sessions start in auto mode and the classifier, rather than the operator, approves routine actions.
 - Global agent instructions link to a generated class-specific file; skills link to their notes sources.
 - Each tool receives the canonical global instructions at one native path; setup does not alias the same file under multiple names for one tool.
-- Tool-specific auth, cache, history, project trust, missing features, and one-off permission/access grants remain local.
+- On personal machines, `setup/llm.sh` pre-trusts `~/dev` and each git clone directly under `~/dev/repos` (`bin/folder-trust.py`), so Claude Code, Codex and Pi start there without a folder trust question and those folders' hooks and project config run unasked. That covers every clone there, upstream code such as the ones setup builds from included, and their worktrees; Pi's `~/dev` entry covers everything below `~/dev`. A new clone is picked up by the next LLM setup run. Work machines keep asking: relaxing that prompt there is a corporate policy call (checked 2026-12-30). Clones in `~/clones` stay untrusted.
+- Tool-specific auth, cache, history, other project trust, missing features, and one-off permission/access grants remain local.
 
 Shared agent instructions are canonical in the notes repo and differ by machine role. Setup combines
 `agents/global-personal.md`, `agents/global-work.md`, or `agents/global-agent.md` with matching entries

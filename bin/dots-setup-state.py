@@ -15,7 +15,7 @@ DEPENDENCIES = {
     "glow": ("setup/go.sh",),
     "akagent": ("setup/go.sh",),
     "power-log": ("bin/power-log.py",),
-    "llm": ("bin/claude-resume.py",),
+    "llm": ("bin/claude-resume.py", "bin/folder-trust.py"),
     "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/ensure-layout.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/themes/solarized-dark.json", "herdr/themes/solarized-light.json", "herdr/install-mod.sh"),
 }
 

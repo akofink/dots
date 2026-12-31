@@ -456,6 +456,13 @@ seed_agent_workflow_defaults() {
     (umask 077; mkdir -p "$(dirname -- "$config")"; set -o noclobber
       printf '%s\n' '{"schema":1,"enabled":true}' > "$config")
   fi
+  # The inbox adapter refuses its state directory unless it is 700. On a new host, a hook or a dispatch
+  # that makes a folder below it first would create it with the login umask.
+  local state="${XDG_STATE_HOME:-$HOME/.local/state}/agent-workflow"
+  if [[ ! -L "$state" ]]; then
+    (umask 077; mkdir -p "$state")
+    chmod 700 "$state"
+  fi
 }
 
 seed_model_route_overrides() {
@@ -993,6 +1000,14 @@ sync_claude_pi_mcp_servers() {
   done
 }
 
+# Agents in ~/dev and the clones in ~/dev/repos start without a folder trust question, so those folders'
+# hooks and project config run unasked. Personal machines only: work machines keep asking, because
+# relaxing that prompt there is a corporate policy call (checked 2026-12-30). Codex: render_codex_config.
+sync_dev_folder_trust() {
+  [[ "${MACHINE_CLASS:-personal}" == personal ]] || return 0
+  python3 "$DOTS_REPO/bin/folder-trust.py" apply || warn "Claude Code and Pi dev folder trust not recorded"
+}
+
 # The file or its directory is a symlink, so it may belong to another host.
 codex_config_symlinked() {
   [[ -L "$1" || -L "${1%/*}" ]]
@@ -1072,6 +1087,10 @@ render_codex_config() {
     # Use the same native HTTP endpoint as Pi. Do not start an OAuth flow during setup.
     jq -er '.mcpServers["atlassian-remote"].url | strings | "\n[mcp_servers.atlassian-remote]\nurl = \(@json)"' \
       "$DOTS_REPO/templates/dot_pi/agent/mcp.json" >> "$staged" || fatal "Failed to render Codex Atlassian MCP config"
+  fi
+  # Project trust is part of the render: it keeps only hooks.state from the live file.
+  if [[ "${MACHINE_CLASS:-personal}" == personal ]]; then
+    python3 "$DOTS_REPO/bin/folder-trust.py" codex "$staged" || warn "Codex dev folder trust not added"
   fi
   if [[ ! -e "$config" ]]; then
     # Nothing to preserve; still never install unvalidated TOML or a trust entry.
@@ -1264,6 +1283,7 @@ sync_codex_personal_hooks
 sync_claude_agent_inbox
 sync_claude_resume_hook
 sync_claude_pi_mcp_servers
+sync_dev_folder_trust
 
 if [[ $has_notes_agents -eq 1 ]]; then
   install_symlink "$agents_template" "$HOME/.agents/AGENTS.md"

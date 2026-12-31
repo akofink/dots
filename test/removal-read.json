@@ -276,7 +276,7 @@
     "<top level>": ["f3416fa4bb4a6bf0", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
   "setup/llm.sh": {
-    "<top level>": ["6622fefef33ad6dc", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
+    "<top level>": ["9271489b26abb99d", "akpi5-setup-akwin-20261230 review (Claude Sonnet)", "2026-12-30"],
     "backup_codex_config": ["84501109e0e9ef7d", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "create_codex_config": ["0595148e30383035", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "install_codex_config": ["cb19e9ba7d8b9630", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
@@ -284,7 +284,7 @@
     "install_pi_coding_agent": ["8563e9c697de521f", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "remove_managed_rovodev_config": ["c88bcdbc1af0a4dc", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "remove_obsolete_skill_set": ["2fe01403a7913d20", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"],
-    "render_codex_config": ["fbfd4af04d7c6187", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
+    "render_codex_config": ["8ec6a83024514501", "akpi5-setup-akwin-20261230 review (Claude Sonnet)", "2026-12-30"],
     "set_claude_base_settings": ["ca0a35a8ce67bbf4", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "sync_claude_agent_inbox": ["e162a41d874a3d40", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "sync_claude_personal_settings": ["bf68c9201f12a8ac", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
@@ -316,6 +316,9 @@
     "legacy_plan": ["b8adbc3de3f6818f", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "maintain": ["3bca80376bb3dc71", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "move_exclusive": ["8a1e187beeb3212e", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+  },
+  "bin/folder-trust.py": {
+    "update_json": ["0c41ac6e8bf9c310", "akpi5-setup-akwin-20261230 review (Claude Sonnet)", "2026-12-30"]
   },
   "bin/claude-resume.py": {
     "COMMAND": ["345cca214765dd70", "resume-hook-akwin-20261230 reviewer (Claude Opus)", "2026-12-30"],
