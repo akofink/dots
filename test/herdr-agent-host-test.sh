@@ -91,6 +91,7 @@ import { withPeek } from "./peek.js";
 import AgentHost from "./main.js";
 import SheetSide from "./shipped.js";
 import { addStates, lookOf } from "./states.js";
+import { addFolds } from "./folds.js";
 import { AgentList as LoadedList, ShippedList } from "./agents.js";
 
 class AgentList extends ShippedList {}
@@ -367,6 +368,79 @@ const reloaded = idleRow();
 const slots = row => row.kids.map(k => [k.set.id, k.set.size, k.set.w]);
 assert.deepEqual(slots(reloaded), slots(inactive), "reload does not add duplicate slots");
 assert.equal(stateOn(reloaded, "t1").set.tooltip, stateOn(inactive, "t1").set.tooltip);
+
+// Folds at every level. The list draws every descendant in one flat tree, three levels here:
+// h1 > (h2 > h3 > h4), h5; h2 and h5 are h1's, and h6 is another helper of the agent.
+class Tree extends ShippedList {
+  row() {}
+  rows(t, rail) {
+    if (rail) return "shipped rail";
+    const forced = this.kids.some(k => k.status === "blocked");
+    const folded = Boolean(JSON.parse(storage.getItem("helpers.folded") ?? "{}").t1) && !forced;
+    return [this.row(theme, { ...agent }, names, this.kids, 180000, true, folded, forced),
+      ...(folded ? [] : this.kids.map(k => this.subRow(theme, "t1", k, null, this.listed, true)))];
+  }
+  track() { storage.setItem("helpers.folded", "{}"); } // as if every address had gone
+}
+addHosts(Tree, withPeek);
+addStates(Tree, () => 1000);
+addFolds(Tree);
+addHosts(Tree, withPeek); // a reload
+addStates(Tree, () => 1000);
+addFolds(Tree);
+const tree = new Tree();
+tree.host = host;
+tree.changed = { t1: { at: 60000 } };
+tree.listed = new Map();
+const kid = (address, lines, status = "working") => ({ terminal: { address, name: address }, status, lines });
+tree.kids = [kid("h1", ["├"]), kid("h2", ["│", "├"]), kid("h3", ["│", "│", "└"]), kid("h4", ["│", "│", "", "└"]),
+  kid("h5", ["│", "└"]), kid("h6", ["└"])];
+app.terminals = [];
+app.panes = [];
+const find = (el, id) => el?.set?.id === id ? el : el?.kids?.map(k => find(k, id)).find(Boolean);
+const draw = () => tree.rows(theme);
+const shownIds = () => draw().slice(1).map(row => row.set.id.replace("helper-t1-", ""));
+const control = address => draw().map(row => find(row, `helper-fold-${address}`)).find(Boolean);
+const press = address => control(address).set.on_click({}, eventContext);
+const all = ["h1", "h2", "h3", "h4", "h5", "h6"];
+storage.setItem("helpers.folded", "{}");
+assert.deepEqual(shownIds(), all, "below the top level helpers show until hidden");
+assert.deepEqual(all.filter(a => control(a)), ["h1", "h2", "h3"], "a control on each helper with helpers");
+assert.equal(control("h1").set.tooltip, "Hide helpers");
+press("h3");
+assert.deepEqual(shownIds(), ["h1", "h2", "h3", "h5", "h6"], "the third level folds its own");
+press("h1");
+assert.deepEqual(shownIds(), ["h1", "h6"]);
+assert.ok(textNodes(control("h1")).includes("4"), "a folded row counts all below it");
+assert.equal(control("h1").set.text_color, theme.working);
+assert.equal(control("h1").set.tooltip, "Show helpers");
+press("h1");
+assert.deepEqual(shownIds(), ["h1", "h2", "h3", "h5", "h6"], "the choice further down is kept");
+press("t1");
+assert.deepEqual(shownIds(), []);
+press("t1");
+assert.deepEqual(JSON.parse(kept.get("helpers.folded")), { h3: true, h1: false, t1: false });
+// A helper that needs you, four levels down, opens every row above it, with nothing to press.
+storage.setItem("helpers.folded", '{"t1":true,"h1":true,"h2":true,"h3":true}');
+tree.kids[3].status = "blocked";
+assert.deepEqual(shownIds(), all);
+for (const a of ["t1", "h1", "h2", "h3"]) assert.equal(control(a).set.on_click, undefined, a);
+tree.kids[3].status = "working";
+assert.deepEqual(shownIds(), [], "and they fold again once it no longer does");
+// The control is drawn after the peek's hit area, so it is over it, and the mark stays last.
+storage.setItem("helpers.folded", "{}");
+const parentOf = draw()[1];
+const ids = parentOf.kids.map(k => k.set?.id);
+assert.ok(ids.indexOf("peek-h1") >= 0 && ids.indexOf("peek-h1") < ids.indexOf("helper-fold-h1"));
+assert.equal(ids.filter(id => id === "peek-h1").length, 1);
+assert.equal(parentOf.kids.at(-2).set.w, 14, "before only the absolute machine icon");
+assert.equal(parentOf.set.tooltip, `h1 · ${host}`);
+assert.equal(tree.rows(theme, true), "shipped rail");
+// A live helper keeps its choice when the shipped list forgets it; one that is gone does not.
+storage.setItem("helpers.folded", '{"h1":true,"gone":true}');
+app.terminals = [{ address: "h1", state: "live" }];
+tree.track([], 0);
+assert.deepEqual(JSON.parse(kept.get("helpers.folded")), { h1: true });
 JS
 node "$tmp/run/test.js" || assertion_failed 'mod behavior'
 
@@ -389,7 +463,7 @@ add() { PATH="$tmp/fake:$PATH" HERDR_APP_HOME="$app" XDG_STATE_HOME="$tmp/state"
   "$repo/herdr/install-mod.sh" agent-host add 2>&1; }
 
 out=$(add) || assertion_failed "add failed: $out"
-for file in mod.json main.js hosts.js peek.js states.js; do
+for file in mod.json main.js hosts.js peek.js states.js folds.js; do
   cmp -s "$repo/herdr/mods/agent-host/$file" "$app/mods/agent-host/$file" || assertion_failed "$file not installed"
 done
 cmp -s "$app/mods/sheet-side/main.js" "$app/mods/agent-host/shipped.js" &&

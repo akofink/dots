@@ -125,6 +125,10 @@ layout's Agents block:
   configured remote name as in `hc machine ls`. Priority and pinned rows give the space name
   room before the secondary detail.
 - The rail (folded sidebar) shows icons only, as before.
+- Every row with helpers can hide and show its own subtree, at any depth, by its chevron or icon
+  (`folds.js`). The layout's `helpers` option sets the default for top rows only: below them helpers
+  show until you hide them, so opening a top row still shows its whole tree. A helper that needs you
+  keeps every row above it open. Choices are saved and kept while the terminal is live.
 - A helper the app would open in its peek window (a detached agent or shell, or a helper's pane
   with no agent status) opens in a window whose header reads `machine · name`, this computer's too.
 
@@ -137,7 +141,7 @@ from "Go to agent" in the Needs you panel.
 
 The mod uses the shipped `sheet-side` list. It replaces the top-row renderer (the native row API
 cannot replace a child after it is built), adds host information to the shipped helper renderer
-(`hosts.js`), and wraps the shipped `peek` header. A mod may not import another mod's files, so the install copies the app's
+(`hosts.js`, which draws a helper that has helpers itself), and wraps the shipped `peek` header. A mod may not import another mod's files, so the install copies the app's
 `sheet-side` modules and `peek/main.js` into it (as `shipped.js` and `shipped-peek.js` for the two
 `main.js`), and each `syncdots` or setup copies them again when the app's have changed. After a
 Herdr update the list and the header are the old ones until then. The wrapped methods are not a public interface: if

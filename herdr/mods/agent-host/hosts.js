@@ -8,6 +8,57 @@ const machineOf = (address, host) => (address.includes("/") ? address.split("/")
 const terminalTitle = k => k.name || k.template || k.program?.name || k.address;
 const chrome = "mods/workspace-chrome";
 const urgency = status => ({ blocked: 4, done: 3, working: 2, idle: 1 })[status] ?? 0;
+export const busiest = kids => kids.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
+
+// Agent address -> helpers folded, shared with the shipped list's rules. Read fresh each time.
+export function helperChoices() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("helpers.folded") ?? "{}");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
+  } catch {}
+  return {};
+}
+export const saveHelperChoices = choices => localStorage.setItem("helpers.folded", JSON.stringify(choices));
+
+const toggleHelpers = (address, folded) => (_e, cx) => {
+  cx.stop_propagation();
+  saveHelperChoices({ ...helperChoices(), [address]: !folded });
+  cx.notify();
+};
+
+// The chevron of a row with helpers, on a top row or a helper's: `count` shows while folded, and
+// `forced` (a helper below needs you) leaves it open with nothing to press.
+function foldControl(t, address, { folded, forced, count, status }) {
+  return h_flex().id(`helper-fold-${address}`).gap(2).flex_none().items_center()
+    .text_size(11.5).text_color(folded && status !== "idle" ? t[status] ?? t.dim : t.dim)
+    .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_click(toggleHelpers(address, folded)).tooltip(folded ? "Show helpers" : "Hide helpers"))
+    .child(svg(`${chrome}/chevron-${folded ? "right" : "down"}.svg`).size(11))
+    .when(folded, btn => btn.child(String(count)));
+}
+
+const picture = (t, program, size) => program?.icon && (program.tint
+  ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
+  : image(program.icon).size(size).flex_none());
+
+// The shipped helper row with a fold control before its mark, for a helper with helpers of its own.
+// The peek's hit area goes on before the control, so that the control is over it and can be pressed.
+function parentRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority, fold, peek, tooltip) {
+  const pic = picture(t, k.program, 14);
+  const row = h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()
+    .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+    .on_click(() => run(listed?.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
+    .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+      .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
+      .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
+    .when(Boolean(pic), el => el.child(div().id(`helper-icon-${k.address}`).mr(8).child(pic)
+      .when(!fold.forced, icon => icon.on_click(toggleHelpers(k.address, fold.folded)))))
+    .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(terminalTitle(k)));
+  return peek(row, k.address, this.host, Boolean(listed?.has(k.address)), tooltip)
+    .child(foldControl(t, k.address, fold).mr(4))
+    .child(statusMark(t, status, byPriority));
+}
 
 function machineIcon(address, machine, t) {
   const remote = address.includes("/");
@@ -28,20 +79,9 @@ function topRow(t, a, { label, detail }, members, now, byPriority, folded, force
   const minutes = Math.floor((now - this.changed[address].at) / 60000);
   const duration = minutes < 1 ? "<1m" : minutes < 60 ? `${minutes}m`
     : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
-  const pic = a.program?.icon && (a.program.tint
-    ? svg(a.program.icon).size(15).flex_none().text_color(t.foreground)
-    : image(a.program.icon).size(15).flex_none());
-  const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-  const toggle = (_e, cx) => {
-    cx.stop_propagation();
-    let choices = {};
-    try {
-      const saved = JSON.parse(localStorage.getItem("helpers.folded") ?? "{}");
-      if (saved && typeof saved === "object" && !Array.isArray(saved)) choices = saved;
-    } catch {}
-    localStorage.setItem("helpers.folded", JSON.stringify({ ...choices, [address]: !folded }));
-    cx.notify();
-  };
+  const pic = picture(t, a.program, 15);
+  const fold = { folded, forced, count: members.length, status: busiest(members) };
+  const toggle = toggleHelpers(address, folded);
   return h_flex().id(`agent-${address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
     .when(a.focused, el => el.bg(t.selected))
     .hover(s => s.bg(t.hover)).cursor_pointer().tooltip(tooltip)
@@ -58,13 +98,7 @@ function topRow(t, a, { label, detail }, members, now, byPriority, folded, force
       .when(full && Boolean(detail) && detail !== title, el => el.child(
         div().flex_1().min_w(0).truncate().text_color(t.dim).child(` · ${detail}`))))
     .when(Boolean(machine), el => el.child(machineIcon(address, machine, t)))
-    .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${address}`).gap(2).flex_none().items_center()
-      .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
-      .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
-        .hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
-      .child(svg(`${chrome}/chevron-${folded ? "right" : "down"}.svg`).size(11))
-      .when(folded, btn => btn.child(String(members.length)))))
+    .when(members.length > 0, el => el.child(foldControl(t, address, fold)))
     .when(this.hovered === address, el => el.child(
       div().id(`pin-${address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
         .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(a.pinned ? "Unpin" : "Pin to the top")
@@ -106,11 +140,14 @@ export function addHosts(AgentList, peek = (row) => row) {
     const k = kid.terminal;
     const machine = machineOf(k.address, this.host);
     const tooltip = [terminalTitle(k), machine].filter(Boolean).join(" · ");
-    const row = base.subRow.call(this, t, parent, kid, shown, listed, ...rest).tooltip(tooltip);
+    const fold = this.helperFolds?.get(k.address); // folds.js's, for a helper with helpers
+    const row = (fold
+      ? parentRow.call(this, t, parent, kid, shown, listed, rest[0], fold, peek, tooltip)
+      : base.subRow.call(this, t, parent, kid, shown, listed, ...rest)).tooltip(tooltip);
     // Use the shipped helper's left indent. Its right edge is the slot for the state mark.
     if (machine) row.relative().child(div().absolute().left(8).top(0).bottom(0).flex().items_center()
       .child(machineIcon(k.address, machine, t)));
-    return peek(row, k.address, this.host, Boolean(listed?.has(k.address)), tooltip);
+    return fold ? row : peek(row, k.address, this.host, Boolean(listed?.has(k.address)), tooltip);
   };
 }
 
