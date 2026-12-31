@@ -32,6 +32,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -75,6 +76,10 @@ CARRIED = ("CLAUDE_CONFIG_DIR", "AKAGENT_TASK_ID", "AKAGENT_EXECUTION_ID", "AGEN
 LIMIT = 8192  # herdr-core's limit on one report, in bytes
 ARGUMENTS = 64  # and on the arguments in it
 LOG_LIMIT = 256 * 1024
+# The reported command: start through `launch` when the hook and a Python that runs are there, else plain claude, so
+# that a hook removed since the report never stops a resume. $0 is the hook.
+START = ('[ -f "$0" ] && python3 -c "" 2>/dev/null && exec python3 "$0" launch "$@"; '
+         'exec claude "$@"')
 
 
 def state_dir(env):
@@ -270,26 +275,46 @@ def runs(path):
         return False
 
 
+def named_claude(env, version):
+    """A path to this version file whose name is `claude`: hc and ps name a process after the file it ran."""
+    path = own_dir(env) / "bin" / version.name / "claude"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.is_symlink():
+            path.symlink_to(version)
+    except OSError:
+        pass
+    return str(path if path.exists() else version)
+
+
 def launch(env, words, execute=os.execve):
     """Start Claude with these words. The link is left as it is: it belongs to Claude Code's installer, whose
     updater points it back by itself once an interactive session runs."""
     home = Path(env.get("HOME") or Path.home())
     link = home / ".local/bin/claude"
     dead = link.is_symlink() and not link.exists()
-    found = None if dead else shutil.which("claude", path=env.get("PATH"))
+    on_path = shutil.which("claude", path=env.get("PATH"))  # skips a dead link
+    found = None if dead else on_path
     if not found:
-        found = next((str(path) for path in installed_versions(home) if runs(path)), None)
         why = f"{link} points at {os.readlink(link)}, which is gone" if dead else "claude is not on PATH"
-        if not found:
+        version = next((path for path in installed_versions(home) if runs(path)), None)
+        if version:
+            found = named_claude(env, version)
+            message = f"claude-resume: {why}; started {version} instead."
+            if dead:
+                message += f" If the link stays broken: ln -sfn {shlex.quote(str(version))} {shlex.quote(str(link))}"
+        elif on_path:
+            found = on_path
+            message = f"claude-resume: {why}; started {on_path} instead."
+        else:
             message = f"claude-resume: {why}, and no version under ~/.local/share/claude/versions runs."
-            print(message, file=sys.stderr, flush=True)
-            log(env, message)
-            sys.exit(127)
-        message = f"claude-resume: {why}; started {found} instead."
-        if dead:
-            message += f" If the link stays broken: ln -sfn {shlex.quote(found)} {shlex.quote(str(link))}"
         print(message, file=sys.stderr, flush=True)
         log(env, message)
+        if not found:
+            sys.exit(127)
+    # Python ignores these two, and exec would hand that on to Claude and every command it runs.
+    for number in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(number, signal.SIG_DFL)
     execute(found, ["claude", *words], dict(env))
 
 
@@ -325,7 +350,7 @@ def command(env, job, entry, argv, note):
     variables = [f"{name}={value}" for name, value in job.get("env", {}).items() if value.isprintable()]
     script = Path(env.get("HOME") or Path.home()) / ".claude/hooks/claude-resume.py"
     # Without the installed hook (a run from a checkout) there is nothing to start through.
-    start = ["python3", str(script), "launch"] if script.is_file() else ["claude"]
+    start = ["sh", "-c", START, str(script)] if script.is_file() else ["claude"]
     head = (["env", *variables] if variables else []) + start
     tail = ["--resume", session] if resumable else []
     groups = carried_flags(argv, note, ARGUMENTS - len(head) - len(tail))

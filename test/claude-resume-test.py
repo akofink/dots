@@ -12,6 +12,7 @@ import pty
 import select
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -180,10 +181,23 @@ class Launch(Fixture):
         self.version("2.1.11", status=1)
         self.link.symlink_to(self.root / "cleared/2.1.12")
         started, said = self.launch()
-        self.assertEqual([(str(good), ["claude", "--resume", SESSION])], started)
+        [(path, argv)] = started
+        self.assertEqual(("claude", good, ["claude", "--resume", SESSION]),
+                         (Path(path).name, Path(path).resolve(), argv), "hc names the process after the file")
+        self.assertEqual(started, self.launch()[0], "a second start reuses the name")
         self.assertIn("which is gone", said)
         self.assertIn("which is gone", (self.home / ".local/state/claude-resume/log").read_text())
         self.assertEqual(str(self.root / "cleared/2.1.12"), os.readlink(self.link), "the link is not repaired")
+
+    def test_with_no_version_another_claude_on_path_is_started(self):
+        self.link.symlink_to(self.root / "cleared")
+        other = self.bin / "claude"
+        other.write_text("#!/bin/sh\n")
+        other.chmod(0o755)
+        self.env["PATH"] += f":{self.bin}"
+        started, said = self.launch()
+        self.assertEqual([(str(other), ["claude", "--resume", SESSION])], started)
+        self.assertIn("which is gone", said)
 
     def test_with_nothing_that_runs_it_says_so_and_fails(self):
         self.link.symlink_to(self.root / "cleared")
@@ -198,7 +212,22 @@ class Launch(Fixture):
         script.symlink_to(SCRIPT)
         job = {"transcripts": str(self.transcripts), "cwd": str(self.cwd), "project": str(self.cwd), "env": {}}
         argv, _ = resume.command(self.env, job, {"sessionId": SESSION}, ["claude", "--model", "haiku"], print)
-        self.assertEqual(["python3", str(script), "launch", "--model", "haiku", "--resume", SESSION], argv)
+        self.assertEqual(["sh", "-c", resume.START, str(script), "--model", "haiku", "--resume", SESSION], argv)
+
+    def test_the_reported_command_runs_the_hook_or_else_plain_claude(self):
+        claude = self.bin / "claude"
+        claude.write_text('#!/bin/sh\necho "plain $*"\n')
+        claude.chmod(0o755)
+        path = f"{self.bin}:{os.environ['PATH']}"
+
+        def run(script):
+            return subprocess.run(["sh", "-c", resume.START, str(script), "--resume", "a b"], capture_output=True,
+                                  text=True, env={"HOME": str(self.home), "PATH": path}, timeout=60).stdout
+
+        self.assertEqual("plain --resume a b\n", run(self.root / "removed"))
+        hook = self.root / "hook.py"
+        hook.write_text("import sys\nprint(sys.argv[1:])\n")
+        self.assertEqual("['launch', '--resume', 'a b']\n", run(hook))
 
 
 class Command(Fixture):

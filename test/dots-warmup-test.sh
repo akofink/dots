@@ -94,7 +94,7 @@ assert_no_match grep -q 'akwin action' "$tmp/report.out"
 grep -q '^Dots setup pending interactive modules:' "$tmp/report.out"
 grep -q '^Dots background warmup failed: warmup.log$' "$tmp/report.err"
 PERSONAL_ACTION_LIST_FILE="$tmp/actions/source.md" PERSONAL_ACTION_HOST=akmac \
-  XDG_STATE_HOME="$tmp/pending-state" HOME="$tmp/home" bash "$repo/bin/dots-warmup-report.sh" > "$tmp/report-again.out" 2> "$tmp/report-again.err"
+  XDG_STATE_HOME="$tmp/pending-state" HOME="$tmp/home" PATH=/usr/bin:/bin bash "$repo/bin/dots-warmup-report.sh" > "$tmp/report-again.out" 2> "$tmp/report-again.err"
 grep -q 'akmac action' "$tmp/report-again.out"
 grep -q 'shared action' "$tmp/report-again.out"
 [[ ! -s "$tmp/report-again.err" ]] || assertion_failed 'the report repeated a previously shown failure'

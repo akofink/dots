@@ -15,7 +15,8 @@ spec.loader.exec_module(check)
 
 class LinkCheck(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        # Not under TMPDIR: an agent's holds a "scratchpad" folder, which the check flags wherever it is.
+        temporary = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.home = self.root / "home"
