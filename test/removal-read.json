@@ -265,6 +265,9 @@
     "install_symlink": ["f248bbd8404478c2", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"],
     "remove_symlink_if_points_to": ["97a622717dc896fe", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
+  "setup/power-log.sh": {
+    "power_log_setup_macos": ["b97512e5db657835", "power-log-hosts independent reviewer (Claude Sonnet)", "2026-12-31"]
+  },
   "setup/zsh.sh": {
     "<top level>": ["a7e41626f3c413b7", "host-tidy-akwin-20261231 reviewer (Claude Sonnet)", "2026-12-31"]
   },

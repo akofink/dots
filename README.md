@@ -376,22 +376,33 @@ akagent task inspect my-task
 
 #### Power and load log
 
-`setup/power-log.sh` does nothing unless the host opts in with `export DOTS_POWER_LOG=1` in
-`~/.config/dots/machine.env`. On such a Linux host it links `~/.local/bin/power-log` and enables a
-systemd user timer that samples once a minute into `${XDG_STATE_HOME:-~/.local/state}/power-log/`,
-one CSV a month (under 55 MB a year; nothing is deleted). Install or update it without the package
-step with `REPOS_SETUP_COMPLETE=1 ./setup.sh --only power-log`.
+`setup/power-log.sh` installs on every host where `power-log probe` finds a power source: it links
+`~/.local/bin/power-log` and samples once a minute into
+`${XDG_STATE_HOME:-~/.local/state}/power-log/`, one CSV a month (under 80 MB a year; logging stops
+at 200 MB, nothing is deleted). Linux uses a systemd user timer, macOS a launchd agent. Install or
+update it without the package step with `REPOS_SETUP_COMPLETE=1 ./setup.sh --only power-log`.
 
 ```sh
 power-log report               # all samples, by day
 power-log report --since 7d    # or 12h, or 2026-01-31
 ```
 
-The figures cover the processor and graphics card only, not the whole computer. Under WSL the
-processor energy comes from the Windows RAPL counter, read every 15 minutes; on native Linux from
-`/sys/class/powercap`, whose energy files many kernels let only root read, leaving those fields
-empty. Samples are taken only while the system (or WSL) is running. To turn it off, remove the
-variable and run `systemctl --user disable --now power-log.timer`.
+The sources cover different parts of a machine, so never compare figures from different kinds as if
+they measured the same thing; the report names its coverage. A meter at the wall is the reference.
+
+| Host | Source | Covers |
+| --- | --- | --- |
+| WSL2, x86 Linux | RAPL counter (Windows or powercap), `nvidia-smi` | processor package and graphics card |
+| Raspberry Pi 5 | `vcgencmd pmic_read_adc`, one instant a minute | board rails; not USB, conversion or supply loss |
+| macOS laptop | battery driver's `SystemLoad` telemetry (undocumented) | whole laptop; not charging or adapter loss |
+
+Native Linux powercap energy files are often readable only by root. Samples are taken only while the
+system (or WSL) is awake.
+
+To turn it off, set `export DOTS_POWER_LOG=0` in `~/.config/dots/machine.env` (so that setup leaves
+it off), then on Linux run `systemctl --user disable --now power-log.timer`, or on macOS
+`launchctl bootout gui/$(id -u)/com.github.akofink.power-log` and delete
+`~/Library/LaunchAgents/com.github.akofink.power-log.plist`.
 
 #### File cache release on WSL2
 
