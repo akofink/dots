@@ -330,9 +330,13 @@ taking the keyboard. Low-urgency asks, notices, finished agents, stalled tasks, 
 chat questions do not. Turn it off under Settings > Look, "Open Needs you for new decisions" (layout option
 `attention_auto_open`).
 
-**Auto-close** (on by default): when the open panel's last item is addressed, it closes after about
-a second and a half. It stays open if you opened it empty, while an answer is being typed or sent,
-and when items vanish because a machine stopped answering. Turn it off under Settings > Look,
+**Auto-close** (on by default): when the open panel's last item is addressed, it closes at once. An
+answered or dismissed ask leaves the list as soon as akagent accepts it, so what you wait for is
+that one command, on the ask's machine. It stays open if you opened it empty, while an answer is
+being sent, and when items vanish because a machine stopped answering. An ask you are typing into is
+still listed, so the panel stays; if that ask closes elsewhere, nothing is left to answer. An ask that is
+withdrawn and sent again under a new id can close the panel and open it again. Turn it off under
+Settings > Look,
 "Close Needs you when done" (layout option `attention_auto_close`).
 
 The inbox and Inspect dialogs name in their title the machine they run on, this computer included.

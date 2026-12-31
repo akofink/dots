@@ -24,6 +24,7 @@ const PICTURES = "data/operator-attention-pictures";
 const PANEL = "attention";
 const CHIP = "attention-chip";
 const CHIP_PX = 56;
+// A change closes the panel itself. This notices it being opened, which redraws nothing.
 const CLOSE_CHECK_MS = 500;
 const SYNC_MS = 300;
 // How far a press may move and still be a click.
@@ -60,7 +61,7 @@ async function onMachine(machine) {
 const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: new Map(), rev: 0 });
 // What the person picked and typed, shared by the panel and the card dialog. Text boxes belong to one
 // view each and copy from here, so a half-typed note outlives a refresh, a closed dialog and a reload.
-const ui = (store.ui ??= { picks: {}, texts: {}, opened: new Set(), failures: {}, busy: null, jobs: [], accepted: new Set() });
+const ui = (store.ui ??= { picks: {}, texts: {}, opened: new Set(), failures: {}, busy: null, jobs: [] });
 
 const noteId = (ask) => `note:${slotKey(ask)}`;
 const draftId = (ask) => `draft:${slotKey(ask)}`;
@@ -95,7 +96,7 @@ const waitingAsk = (slot) => {
 function source(machine) {
   const key = machine ?? "";
   const fresh = { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [],
-    polled: false, busy: 0, again: false, delay: 0, retryAt: 0, good: 0, since: 0, stalledRead: 0 };
+    polled: false, busy: 0, again: false, answered: [], delay: 0, retryAt: 0, good: 0, since: 0, stalledRead: 0 };
   const kept = store.sources.get(key);
   if (!kept) store.sources.set(key, fresh);
   // The store outlives a reload, so a source made by an older version may lack newer fields.
@@ -105,6 +106,7 @@ function source(machine) {
 
 function publish() {
   setShared("operator-attention.rev", ++store.rev);
+  store.check?.();
 }
 
 async function call([command, args], on) {
@@ -146,7 +148,11 @@ async function poll(machine, { changed = false, force = false } = {}) {
       // Taken for cancelled and replaced: the newer try reports.
       if (s.busy !== turn) return;
       const list = parseList(got.list, Date.now());
-      const unread = list.disabled || list.error ? 0 : parseJson(got.threads, "unread", 0);
+      // A read that started before an answer was accepted may still list that ask.
+      s.answered = s.answered.filter((done) => done.at >= turn);
+      list.asks = list.asks.filter((ask) => !s.answered.some((done) => done.id === ask.id && done.revision === ask.revision));
+      // A query that failed leaves what it listed before: nothing was addressed.
+      const unread = list.disabled || list.error ? 0 : parseJson(got.threads, "unread", s.unread);
       // Which terminal each asker sits in; an older akagent answers nothing and costs no row.
       const listeners = list.asks.length ? parseJson(got.listeners, "rows", [])
         .map((r) => ({ address: r.address, where: r.where })) : [];
@@ -160,7 +166,7 @@ async function poll(machine, { changed = false, force = false } = {}) {
         backOff(s);
       } else {
         Object.assign(s, { delay: 0, retryAt: 0, good: Date.now() });
-        if (wantStalled) s.stalled = parseJson(got.stalled, "stalled", []);
+        if (wantStalled) s.stalled = parseJson(got.stalled, "stalled", s.stalled);
       }
       // Asked for at most every five minutes, answered or not: a slow one must not fail every reading.
       if (wantStalled) s.stalledRead = turn;
@@ -246,7 +252,6 @@ export default class OperatorAttention extends View {
     this.wantsKeys = false;
     if (checking()) return;
     if (this.part === "panel") {
-      store.panel = this;
       // The palette entry in mod.json: the one way to get the keyboard here from a terminal.
       cx.spawn(async () => {
         for (;;) {
@@ -261,8 +266,6 @@ export default class OperatorAttention extends View {
     // Text boxes cannot be made while drawing, so they are made here and on a short timer.
     if (this.part === "panel" || this.part === "card") {
       const tick = (cx) => {
-        // The dialog closes once akagent accepted what was sent from it.
-        if (this.sent && ui.accepted.delete(this.sent)) return closeOverlay(this.overlay);
         const boxes = this.syncBoxes(cx);
         const opens = this.part === "panel" && this.syncOpens(cx);
         if (boxes || opens) cx.notify();
@@ -283,7 +286,15 @@ export default class OperatorAttention extends View {
     cx.spawn(async () => read(remote()));
     cx.timer.every(LOCAL_MS, (cx) => cx.spawn(async () => read(local())));
     cx.timer.every(REMOTE_MS, (cx) => cx.spawn(async () => read(remote())));
-    cx.timer.every(CLOSE_CHECK_MS, () => this.closeWhenDone());
+    store.check = () => this.closeWhenDone();
+    cx.timer.every(CLOSE_CHECK_MS, store.check);
+    // A click wakes this copy at once; the timer covers a wake that never arrives.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        this.runJobs(cx);
+        await new Promise((resolve) => (store.wake = resolve));
+      }
+    });
     cx.timer.every(SYNC_MS, (cx) => this.runJobs(cx));
     // The watch starts after the first read, so this computer never has two starts at once.
     cx.spawn(async (cx) => {
@@ -297,21 +308,17 @@ export default class OperatorAttention extends View {
     const open = panelShown() && this.autoCloses;
     let count = 0;
     let errors = [];
+    let away = [];
     if (open) {
       const v = view();
       count = listed(v);
+      // The app drops a lost machine's agents before a read of it fails, so ask the app too.
       errors = v.problems.filter((p) => !p.off).map((p) => p.machine ?? "");
+      away = machines().filter((m) => m.name !== null && m.layout !== "ready").map((m) => m.name);
     }
-    const next = autoClose(this.closing, { now: Date.now(), open, count, errors, holding: Boolean(store.panel?.holding()) });
+    const next = autoClose(this.closing, { open, count, errors, away, holding: Boolean(sending()) });
     this.closing = next.state;
     if (next.close) run("layout.hide", { id: PANEL });
-  }
-
-  /** An answer is being sent, or typed: a box has the keyboard, or a listed ask has typed text. */
-  holding() {
-    if (sending()) return true;
-    if ([...Object.values(this.drafts), ...Object.values(this.notes)].some((box) => box.focused)) return true;
-    return view().decisions.some((ask) => [noteId(ask), draftId(ask)].some((id) => textOf(id).trim() !== ""));
   }
 
   /** Never called from `render`, where a text box cannot be made. */
@@ -473,6 +480,7 @@ export default class OperatorAttention extends View {
 
   /** The large view closed, by Esc, its button, a click outside or a sent answer. */
   async close() {
+    this.gone = true;
     if (this.part === "card" && ui.back?.slot === this.slot) ui.back.closed = true;
     const copies = Object.values(this.pictures).flatMap((byName) => Object.values(byName)).filter(Boolean);
     this.pictures = {};
@@ -573,6 +581,8 @@ export default class OperatorAttention extends View {
   chip(v) {
     const t = theme();
     this.autoCloses = layoutOptions()?.attention_auto_close !== false;
+    // Drawn again on every change to what is listed, Herdr's own agents and terminals included.
+    if (!checking()) this.closeWhenDone();
     const badge = v.urgent ? String(v.urgent) : null;
     if (!checking() && badge !== this.badge) {
       this.badge = badge;
@@ -668,15 +678,17 @@ export default class OperatorAttention extends View {
     const mine = (ui.busy = { key, at: Date.now() });
     this.confirming = null;
     delete ui.failures[slot];
-    ui.accepted.delete(key);
-    if (this.part === "card") this.sent = key;
-    ui.jobs.push({ ask, command, mine });
+    // The dialog closes once akagent accepted what was sent from it.
+    const done = this.part === "card" ? () => this.gone || closeOverlay(this.overlay) : null;
+    ui.jobs.push({ ask, command, mine, done });
     publish();
+    store.wake?.();
     cx.notify();
   }
 
   runJobs(cx) {
-    for (const { ask, command, mine } of ui.jobs.splice(0)) {
+    while (ui.jobs.length) {
+      const { ask, command, mine, done: accepted } = ui.jobs[0];
       const slot = slotKey(ask);
       cx.spawn(async () => {
         try {
@@ -686,7 +698,13 @@ export default class OperatorAttention extends View {
           else {
             delete ui.texts[draftId(ask)];
             delete ui.texts[noteId(ask)];
-            ui.accepted.add(mine.key);
+            // Accepted is closed: the ask leaves the list now, not after the next read.
+            const s = source(ask.machine);
+            s.answered.push({ id: ask.id, revision: ask.revision, at: Date.now() });
+            s.asks = s.asks.filter((a) => a.id !== ask.id || a.revision !== ask.revision);
+            if (ui.busy === mine) ui.busy = null;
+            accepted?.();
+            publish();
           }
           delete ui.picks[mine.key];
           // An answer that went through shows that a start works, so do not wait to re-read.
@@ -697,6 +715,8 @@ export default class OperatorAttention extends View {
           publish();
         }
       });
+      // Taken off only once started: a closed copy's `spawn` throws, and another copy runs the job.
+      ui.jobs.shift();
     }
   }
 

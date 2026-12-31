@@ -427,21 +427,18 @@ export const listed = (v) =>
   v.decisions.length + v.questions.length + v.blocked.length + v.notes.length +
   (v.unread ? 1 : 0) + v.stalled.length;
 
-export const CLOSE_PAUSE_MS = 1500;
-
 /**
  * Whether the open panel should close itself: only after it listed something and now lists nothing,
- * once that has lasted a moment. Items lost because a machine stopped answering were not addressed.
- * `state` is what the last call returned; `errors` names the machines that cannot be read;
- * `holding` is true while an answer is being typed or sent.
+ * at once. Items lost because a machine stopped answering were not addressed. `state` is what the
+ * last call returned; `errors` names the machines whose reading failed, `away` those the app has
+ * lost, whose items may not have been dropped yet; `holding` is true while an answer is being sent,
+ * and the panel then closes on the first call after that ends.
  */
-export function autoClose(state, { now, open, count, errors, holding }) {
-  const idle = { had: false, errors: [], since: null };
+export function autoClose(state, { open, count, errors, away = [], holding }) {
+  const idle = { had: false, errors: [] };
   if (!open) return { state: idle, close: false };
-  if (count > 0) return { state: { had: true, errors, since: null }, close: false };
-  if (!state?.had || errors.some((machine) => !state.errors.includes(machine))) return { state: idle, close: false };
-  if (holding) return { state: { ...state, since: null }, close: false };
-  const since = state.since ?? now;
-  if (now - since >= CLOSE_PAUSE_MS) return { state: idle, close: true };
-  return { state: { ...state, since }, close: false };
+  if (count > 0) return { state: { had: true, errors }, close: false };
+  if (!state?.had || [...errors, ...away].some((machine) => !state.errors.includes(machine))) return { state: idle, close: false };
+  if (holding) return { state, close: false };
+  return { state: idle, close: true };
 }

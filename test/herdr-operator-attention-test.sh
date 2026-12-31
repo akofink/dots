@@ -75,20 +75,17 @@ assert.match(a.defaultText({ ...fresh, default: "y", expires: "2026-01-02T00:00:
 const bounded = a.parseList(ok({ asks: [row("m", { type: "multi", min: 1, max: 2, default: "a" })] }), now).asks[0];
 assert.deepEqual([bounded.min, bounded.max, bounded.default], [1, 2, "a"]);
 
-// Auto-close: only from something listed to nothing, after a pause, never while typing or sending.
-const step = (state, extra) => a.autoClose(state, { now: 0, open: true, count: 0, errors: [], holding: false, ...extra });
-assert.ok(!step(null, { now: 9e9 }).close && !step(step(null).state, { now: 9e9 }).close, "opened while empty");
-let s = step(null, { count: 2 }).state;
-s = step(s, { now: 1000 }).state;
-assert.ok(!step(s, { now: 2000 }).close);
-assert.ok(step(s, { now: 1000 + a.CLOSE_PAUSE_MS }).close);
-const held = step(s, { now: 9000, holding: true });
-assert.ok(!held.close && !step(held.state, { now: 9100 }).close, "the pause restarts after typing");
-assert.ok(step(step(held.state, { now: 9100 }).state, { now: 9100 + a.CLOSE_PAUSE_MS }).close);
-assert.ok(!step(s, { now: 9000, count: 1 }).close);
-assert.ok(!step(step(s, { now: 9000, errors: ["pc"] }).state, { now: 20000, errors: ["pc"] }).close, "a lost machine is not addressed");
-assert.ok(step(step(null, { count: 1, errors: ["pc"] }).state, { errors: ["pc"], now: 5 }).state.since === 5);
-assert.ok(!step(s, { now: 9000, open: false }).close && !step(step(s, { open: false }).state, { now: 9e9 }).close);
+// Auto-close: only from something listed to nothing, at once, never while typing or sending.
+const step = (state, extra) => a.autoClose(state, { open: true, count: 0, errors: [], holding: false, ...extra });
+assert.ok(!step(null).close && !step(step(null).state).close, "opened while empty");
+const s = step(null, { count: 2 }).state;
+assert.ok(step(s).close && !step(step(s).state).close, "once, with no pause");
+const held = step(s, { holding: true });
+assert.ok(!held.close && step(held.state).close, "closes as soon as typing or sending ends");
+assert.ok(!step(s, { count: 1 }).close);
+assert.ok(!step(step(s, { errors: ["pc"] }).state, { errors: ["pc"] }).close, "a lost machine is not addressed");
+assert.ok(step(step(null, { count: 1, errors: ["pc"] }).state, { errors: ["pc"] }).close);
+assert.ok(!step(s, { open: false }).close && !step(step(s, { open: false }).state).close);
 
 // One row per decision: an asker's chat question gives way to its card, found by listeners.
 const chat = [{ address: "t9", state: "live", labels: { "needs.question": "ship it?" } }, { address: "pc/t9", state: "live", labels: { "needs.question": "other?" } }];
@@ -415,15 +412,21 @@ bell.part = "chip";
 const pending = text(view.render({}));
 assert.ok(pending.includes("Which build?") && pending.includes("Go to agent"));
 assert.deepEqual(text(bell.render({})), ["1"]);
-bell.closeWhenDone();
+assert.deepEqual(ran, []);
+// The app loses a machine before its asks are dropped, and may drop its rows before any read fails.
+globalThis.host.machines = [{ name: "pc", layout: "unavailable" }];
+bell.render({});
+remote.asks = [];
+assert.deepEqual(text(bell.render({})), []);
+assert.deepEqual(ran, []);
+globalThis.host.machines = [];
+remote.asks = [{ id: "q", type: "text", title: "Which build?", from: "workflow:v1:abc" }];
+bell.render({});
 remote.asks = [];
 const empty = text(view.render({}));
 assert.ok(empty.includes("Nothing needs you.") && !empty.includes("FINISHED"));
+// The redraw that shows nothing hides the panel: no tick, no pause.
 assert.deepEqual(text(bell.render({})), []);
-bell.closeWhenDone();
-assert.deepEqual(ran, []);
-now += a.CLOSE_PAUSE_MS;
-bell.closeWhenDone();
 assert.deepEqual(ran, [["layout.hide", { id: "attention" }]]);
 
 // Chat and a notice from the same done agent still appear, as does a failed reading elsewhere.
@@ -436,6 +439,98 @@ assert.ok(shown.some((line) => line.includes("Timed out")));
 assert.deepEqual(text(bell.render({})), ["2", "?"]);
 JS
 node "$tmp/run/row.js"
+
+# From the click to the hidden panel: only akagent's acceptance is waited for.
+cat > "$tmp/run/accept.js" <<'JS'
+import assert from "node:assert/strict";
+import * as a from "./asks.js";
+import Mod from "./main.js";
+
+const ask = { id: "q", revision: 1, type: "confirm", title: "Ship?", choices: [{ key: "y", label: "Yes" }] };
+let listed = [ask], unread = 0, threadsCode = 0, held = null, answer = null;
+const reply = (asks, script) => ({ code: 0, stderr: "", stdout: [
+  [JSON.stringify({ asks }), 0], [JSON.stringify({ unread }), threadsCode], ['{"rows":[]}', 0],
+  ...(script.includes("task stalled") ? [['{"stalled":[]}', 0]] : []),
+].map(([out, code]) => `${out}\x1e${code}\x1e`).join("") });
+const ran = [], timers = {};
+let hang = false;
+globalThis.host = {
+  props: { part: "chip" },
+  layout: () => ({ id: "attention" }),
+  run: (name) => ran.push(name),
+  exec: (_command, args) => {
+    if (args.includes("answer")) return new Promise((resolve) => (answer = resolve));
+    const script = args.at(-1);
+    if (!script.includes("operator list")) return Promise.resolve({ code: 1, stdout: "" });
+    if (!hang) return Promise.resolve(reply(listed, script));
+    return new Promise((resolve) => (held = (asks) => { held = null; resolve(reply(asks, script)); }));
+  },
+};
+globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const cx = { notify: () => {}, sleep: async () => {}, spawn: (task) => task(cx),
+  timer: { every: (ms, task) => (timers[ms] ??= []).push(task) } };
+const bell = new Mod();
+bell.init(undefined, cx);
+await settle();
+const store = globalThis[Symbol.for("dots.operator-attention")];
+const panel = new Mod();
+Object.assign(panel, { part: "panel", drafts: {}, notes: {} });
+const source = store.sources.get("");
+const send = (row) => panel.act(row, a.answerCommand(row, "y"), cx);
+const read = () => timers[10_000][0](cx);
+bell.closeWhenDone();
+
+// A read is on its way when the answer is clicked; no tick runs the answer.
+hang = true;
+read();
+send(source.asks[0]);
+await settle();
+assert.ok(answer, "the click itself starts the send");
+assert.deepEqual(ran, [], "not before akagent accepted");
+answer({ code: 0, stdout: "{}" });
+await settle();
+assert.deepEqual(ran, ["layout.hide"], "hidden with the read still out");
+// What that older read saw does not bring the ask back. The read after it is akagent's truth.
+hang = false;
+listed = [];
+const seen = [];
+globalThis.host.setShared = () => seen.push(source.asks.length);
+held([ask]);
+await settle();
+assert.deepEqual(source.asks, []);
+assert.ok(!seen.includes(1), "never listed again, not even between the two reads");
+delete globalThis.host.setShared;
+
+// A refused answer leaves the ask and the panel.
+ran.length = 0;
+listed = [{ ...ask, revision: 2 }];
+read();
+await settle();
+bell.closeWhenDone();
+answer = null;
+send(source.asks[0]);
+await settle();
+answer({ code: 1, stdout: "", stderr: "stale revision" });
+await settle();
+assert.equal(source.asks.length, 1);
+assert.deepEqual(ran, []);
+
+// A query that failed is not an item that was addressed.
+listed = [];
+unread = 2;
+read();
+await settle();
+assert.equal(source.unread, 2);
+threadsCode = 1;
+unread = 0;
+ran.length = 0;
+read();
+await settle();
+assert.equal(source.unread, 2);
+assert.deepEqual(ran, []);
+JS
+node "$tmp/run/accept.js"
 
 # A card's PNG is read beside it on its machine, copied where the app draws from, and removed on close.
 cat > "$tmp/run/picture.js" <<'JS'
@@ -701,7 +796,6 @@ panel.syncBoxes(cx);
 publishAsks(raw);
 panel.syncBoxes(cx);
 assert.equal(boxOf(panel, "/q").value(), words);
-assert.ok(panel.holding(), "typed text keeps the panel open");
 assert.equal(boxOf(start({ part: "panel" }), "/q").value(), words);
 
 // A click on an ask opens it large; one on something that acts, or one that ends a drag, does not.
@@ -886,7 +980,6 @@ click(modal.render(cx), "Send");
 assert.equal(sent.length, 0, "the dialog runs nothing itself, so closing it now loses nothing");
 await settle();
 assert.equal(sent.length, 1);
-tick(modal);
 const done = spawnSync(...sent[0], { env: process.env });
 assert.equal(done.status, 0, String(done.stderr));
 const got = readFileSync(process.env.ANSWER_ARGS, "utf8").split("\0").slice(0, -1);
