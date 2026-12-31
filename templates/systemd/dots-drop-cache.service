@@ -1,0 +1,17 @@
+[Unit]
+Description=Drop the clean file cache when Windows is low on memory
+ConditionVirtualization=wsl
+
+[Service]
+Type=oneshot
+# The check decides, unprivileged. It exits 1 to skip, which is not a failure.
+DynamicUser=yes
+StateDirectory=dots-drop-cache
+ExecCondition=/usr/bin/python3 -I /usr/local/libexec/dots/drop-cache check
+# "+" runs this one fixed command as root. Root runs no file from a home directory.
+ExecStart=+/bin/sh -c 'echo 1 > /proc/sys/vm/drop_caches'
+TimeoutStartSec=30
+Nice=10
+SyslogIdentifier=dots-drop-cache
+# Keeps systemd's own start and skip lines, every two minutes, out of the journal.
+LogLevelMax=notice

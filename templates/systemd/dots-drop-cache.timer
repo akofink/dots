@@ -1,0 +1,9 @@
+[Unit]
+Description=Look every two minutes whether Windows needs the file cache's memory
+
+[Timer]
+OnCalendar=*:0/2
+AccuracySec=20s
+
+[Install]
+WantedBy=timers.target

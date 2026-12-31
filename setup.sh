@@ -3,7 +3,7 @@
 echo
 echo "🍄 Dots setup.sh started..."
 
-setup_modules=(http aws vim tmux zsh hc llm rbenv go tmuxinator glow power-log ghostty herdr akagent)
+setup_modules=(http aws vim tmux zsh hc llm rbenv go tmuxinator glow power-log drop-cache ghostty herdr akagent)
 selected_modules=("${setup_modules[@]}")
 dry_run=0
 changed_only=0
@@ -187,6 +187,10 @@ run_setup_script() {
     power-log)
       # shellcheck source=setup/power-log.sh
       source "$DOTS_REPO/setup/power-log.sh"
+      ;;
+    drop-cache)
+      # shellcheck source=setup/drop-cache.sh
+      source "$DOTS_REPO/setup/drop-cache.sh"
       ;;
     ghostty)
       # shellcheck source=setup/ghostty.sh

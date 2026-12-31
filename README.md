@@ -393,6 +393,25 @@ processor energy comes from the Windows RAPL counter, read every 15 minutes; on 
 empty. Samples are taken only while the system (or WSL) is running. To turn it off, remove the
 variable and run `systemctl --user disable --now power-log.timer`.
 
+#### File cache release on WSL2
+
+WSL2 keeps Linux's file cache in memory Windows cannot use. `setup/drop-cache.sh` installs a system
+timer on every WSL2 host with systemd that looks every two minutes and drops the clean file cache
+when Windows has less than 6 GiB available and at least 4 GiB of cache can be reclaimed, at most once
+in 30 minutes. Windows is not asked while the cache is smaller than that. No answer from Windows, or
+an answer it cannot read (including a Windows display language other than English), means no drop.
+The check runs as a throwaway unprivileged user from a root-owned copy; root only writes `1` to
+`/proc/sys/vm/drop_caches`. Nothing is stopped or restarted, and the next read of dropped files comes
+from disk. The cache is shared by every WSL2 distribution and Docker Desktop's containers.
+
+Setup installs it with passwordless sudo and otherwise says how to; it never prompts.
+
+```sh
+/usr/local/libexec/dots/drop-cache status                # figures now, timer state, last drops
+sudo systemctl mask --now dots-drop-cache.timer          # off (setup leaves it off)
+sudo systemctl unmask dots-drop-cache.timer && sudo systemctl enable --now dots-drop-cache.timer
+```
+
 #### hc module
 
 `setup/hc.sh` installs `hc` (herdr-core) with its official installer where no `hc` is present. On a

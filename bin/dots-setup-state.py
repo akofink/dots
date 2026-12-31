@@ -8,13 +8,14 @@ import platform
 from pathlib import Path
 import sys
 
-MODULES = ("http", "aws", "vim", "tmux", "zsh", "hc", "llm", "rbenv", "go", "tmuxinator", "glow", "power-log", "ghostty", "herdr", "akagent")
+MODULES = ("http", "aws", "vim", "tmux", "zsh", "hc", "llm", "rbenv", "go", "tmuxinator", "glow", "power-log", "drop-cache", "ghostty", "herdr", "akagent")
 DEPENDENCIES = {
     "zsh": ("bin/dots-warmup-report.sh",),
     "tmuxinator": ("setup/rbenv.sh",),
     "glow": ("setup/go.sh",),
     "akagent": ("setup/go.sh",),
     "power-log": ("bin/power-log.py",),
+    "drop-cache": ("bin/drop-cache.py",),
     "llm": ("bin/claude-resume.py", "bin/folder-trust.py"),
     "herdr": ("herdr/app-home.sh", "herdr/apply-settings.py", "herdr/ensure-layout.py", "herdr/install-vim-peek.sh", "herdr/settings-fragment.json", "herdr/themes/solarized-dark.json", "herdr/themes/solarized-light.json", "herdr/install-mod.sh"),
 }
