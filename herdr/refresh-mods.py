@@ -4,7 +4,8 @@
 Usage: refresh-mods.py    (app home from app-home.sh; HERDR_APP_HOME wins)
 
 Copies only: it never installs an absent mod, runs setup, or restarts anything. A mod is installed
-when the app home has its mod.json. A mod listed in ADDABLE that is not installed, and was not taken
+when the app home has its mod.json. agent-host also gets the app's shipped sheet-side
+modules, which are not in the checkout, whenever the app's differ. A mod listed in ADDABLE that is not installed, and was not taken
 out with `install-mod.sh <name> remove`, gets one line with the command that installs it; so does one
 whose `add` could not place its blocks. The source is what the checkout has committed (HEAD). An
 installed file that differs is an old version, and is replaced, when its content was committed at
@@ -26,7 +27,8 @@ REPO = HERDR.parent
 ATTENTION = "operator-attention"
 TIME_LIMIT = 60
 # The mods `install-mod.sh <name> add` installs whole.
-ADDABLE = ("nav-history", ATTENTION)
+HOSTS = "agent-host"
+ADDABLE = (HOSTS, "nav-history", ATTENTION)
 
 
 def git(*args, data=None):
@@ -79,6 +81,21 @@ def write(path, data):
             os.unlink(tmp)
 
 
+def borrow(app, target):
+    """Bring agent-host's copy of the shipped sidebar's modules up to what the app now ships."""
+    shipped = app / "mods" / "sheet-side"
+    if not (exists(shipped / "agents.js") and exists(shipped / "main.js")):
+        return {}
+    changed = {}
+    for path in sorted(shipped.glob("*.js")):
+        file = "shipped.js" if path.name == "main.js" else path.name
+        data = path.read_bytes()
+        if not exists(target / file) or (target / file).read_bytes() != data:
+            write(target / file, data)
+            changed[file] = None
+    return changed
+
+
 def refresh(app, name):
     target = app / "mods" / name
     installed = exists(target / "mod.json")
@@ -109,6 +126,8 @@ def refresh(app, name):
         return
     for file, blob in stale.items():
         write(target / file, git("cat-file", "blob", blob))
+    if name == HOSTS:
+        stale.update(borrow(app, target))
     if stale:
         print(f"Herdr mod {name} refreshed in {target}")
     if name == ATTENTION:

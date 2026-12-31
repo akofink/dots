@@ -7,8 +7,10 @@ Usage: ensure-layout.py <app home>                    the vim-peek link handler
        ensure-layout.py <app home> --attention-options  add missing options where our nodes are
        ensure-layout.py <app home> --nav               add the back and forward buttons
        ensure-layout.py <app home> --remove-nav        take them out of every layout
+       ensure-layout.py <app home> --hosts             show each agent's machine in the Agents list
+       ensure-layout.py <app home> --remove-hosts      give every layout the shipped list back
 
-`--attention` and `--nav` also take `--backup <dir>`, for `install-mod.sh <name> add`: copy the
+`--attention`, `--nav` and `--hosts` also take `--backup <dir>`, for `install-mod.sh <name> add`: copy the
 layout there before changing it, say where, and exit 1 when the blocks are not in place.
 
 Only as needed: a shipped layout (one without `cloned_from`) cannot run link handlers, so it is
@@ -20,6 +22,9 @@ command. Prints one line when it acts or cannot.
 
 The back and forward buttons are a `nav-history` block at the left of the tab bar's row (row
 `nav-bar` when the bar sits in a column).
+
+The machine names come from mod `agent-host`, which takes over the block of the shown personal layout
+that draws the shipped Agents list (`sheet-side`, part `agents`).
 
 The attention nodes go only into the shown personal layout: an `attention-chip` block beside node
 `tabs` (right of it on macOS and in a layout with a title bar, else left, clear of the window buttons the
@@ -49,6 +54,8 @@ BAR = "attention-bar"
 NAV_MOD = "nav-history"
 NAV = {"id": "nav-history", "type": "block", "size": {"px": 64}, "content": {"mod": NAV_MOD}}
 NAV_BAR = "nav-bar"
+HOSTS_MOD = "agent-host"
+SIDE_MOD = "sheet-side"
 OPTIONS = {
     "attention_auto_close": {"kind": "switch", "label": "Close Needs you when done",
                              "description": "The panel closes itself after its last item is addressed.", "default": True},
@@ -272,6 +279,42 @@ def remove_nav(app):
     return 0
 
 
+def agents_lists(data, mod):
+    return [node for node, _ in nodes(data)
+            if is_ours(node, mod) and (node["content"].get("props") or {}).get("part") == "agents"]
+
+
+def add_hosts(app, backup=None):
+    path, data = shown_personal(app)
+    if data is None:
+        no_personal(app, HOSTS_MOD)
+        return 0 if backup is None else 1
+    if agents_lists(data, HOSTS_MOD):
+        return 0
+    found = agents_lists(data, SIDE_MOD)
+    if not found:
+        print(f"Herdr layout {path.name} does not show the shipped Agents list; agents keep no machine names there.")
+        return 0 if backup is None else 1
+    for node in found:
+        node["content"]["mod"] = HOSTS_MOD
+    keep_copy(path, backup)
+    save(path, data)
+    print(f"Herdr layout {path.name}: the Agents list now names each agent's machine.")
+    return 0
+
+
+def remove_hosts(app):
+    for path in sorted((app / "layouts").glob("*.json")):
+        data = load(path)
+        found = agents_lists(data, HOSTS_MOD) if data is not None else []
+        if found:
+            for node in found:
+                node["content"]["mod"] = SIDE_MOD
+            save(path, data)
+            print(f"Herdr layout {path.name}: gave the shipped Agents list back.")
+    return 0
+
+
 def add_attention(app, backup=None):
     path, data = shown_personal(app)
     if data is None:
@@ -368,9 +411,9 @@ def remove_attention(app):
 
 def main():
     app = Path(sys.argv[1])
-    if len(sys.argv) == 5 and sys.argv[3] == "--backup" and sys.argv[2] in ("--nav", "--attention"):
-        add = add_nav if sys.argv[2] == "--nav" else add_attention
-        return add(app, Path(sys.argv[4]))
+    adds = {"--nav": add_nav, "--attention": add_attention, "--hosts": add_hosts}
+    if len(sys.argv) == 5 and sys.argv[3] == "--backup" and sys.argv[2] in adds:
+        return adds[sys.argv[2]](app, Path(sys.argv[4]))
     if sys.argv[2:] == ["--attention"]:
         return add_attention(app)
     if sys.argv[2:] == ["--attention-options"]:
@@ -381,6 +424,10 @@ def main():
         return add_nav(app)
     if sys.argv[2:] == ["--remove-nav"]:
         return remove_nav(app)
+    if sys.argv[2:] == ["--hosts"]:
+        return add_hosts(app)
+    if sys.argv[2:] == ["--remove-hosts"]:
+        return remove_hosts(app)
     layouts = app / "layouts"
     shown = shown_layout()
     if not shown:

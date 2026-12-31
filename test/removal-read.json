@@ -295,7 +295,7 @@
     "<top level>": ["c224ef1834c079f7", "deletion-leftovers-akwin-20261225 reader (Claude Sonnet)", "2026-12-25"]
   },
   "herdr/install-mod.sh": {
-    "<top level>": ["932a949b6ae61c72", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"]
+    "<top level>": ["7adc026c58bf6c17", "herdr-agent-host diff reviewer (Claude Sonnet)", "2026-12-30"]
   },
   "bin/retire-llm-routes.py": {
     "KEEP": ["0f9d59b96b96577e", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],

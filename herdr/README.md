@@ -31,7 +31,7 @@ operator-attention, declares new layout options in layouts that already hold its
 existing ones. It never installs an absent mod, adds layout blocks, changes settings or restarts
 anything, and prints nothing when all is current or there is no app.
 
-For nav-history or operator-attention that the app home does not have, each sync prints one line
+For agent-host, nav-history or operator-attention that the app home does not have, each sync prints one line
 with the command that installs it, `herdr/install-mod.sh <name> add`. That copies the mod and adds
 its layout blocks to the shown personal layout, after saving a copy under the state folder's
 `dots-herdr/layout-backups`, and prints how to undo both. It needs the app running with a personal
@@ -111,6 +111,25 @@ it off.
 
 A vim hidden from a plain shell (no helper list) is also in `hc ls`, named `peek-<file>-…`;
 `hc attach <name>` opens it.
+
+## agent-host: which machine an agent is on
+
+The shipped Agents list names the machine only on a top row of another machine. Helper rows,
+detached ones included, show none. Setup installs `mods/agent-host` and gives it the personal
+layout's Agents block:
+
+- A helper row reads `machine · name`.
+- A top row on this computer gets `machine ·` before its title; this computer is named by
+  `hostname -s`. Other machines' top rows keep the shipped tag, named as in `hc machine ls`.
+- The rail (folded sidebar) shows icons only, as before.
+
+The mod is the shipped `sheet-side` list with two methods wrapped (`hosts.js`). A mod may not import
+another mod's files, so the install copies the app's `sheet-side` modules into it (its `main.js` as
+`shipped.js`), and each `syncdots` or setup copies them again when the app's have changed. After a
+Herdr update the list is the old one until then. The wrapped methods are not a public interface: if
+an update renames them, names go missing or the Agents block fails to load (`herdr-app status` says why). To give the shipped list back, run
+`herdr/install-mod.sh agent-host remove`; the next setup puts it back. On first use the mod takes
+over the shipped list's helper folds, Idle fold and ages. Folds made afterwards stay with this mod.
 
 ## nav-history: back and forward
 

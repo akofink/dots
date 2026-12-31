@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Copy one of these mods into the Herdr app's home, or take it out again. Copies rather than
-# links: on WSL the app is a Windows program. Removing operator-attention or nav-history takes its
+# links: on WSL the app is a Windows program. Removing operator-attention, nav-history or agent-host takes its
 # layout nodes out first, so a layout never names a missing mod. See herdr/README.md.
 # Usage: herdr/install-mod.sh <name> [install|add|remove]
-# `install` copies the files. `add` (nav-history and operator-attention) also places the layout
+# `install` copies the files. `add` (nav-history, operator-attention and agent-host) also places the layout
 # blocks, after saving a copy of the layout. `remove` is remembered, so `syncdots` stops naming it.
 set -euo pipefail
 
@@ -34,7 +34,8 @@ if [[ "$action" == add ]]; then
   case $name in
     nav-history) layout_flag=--nav ;;
     operator-attention) layout_flag=--attention ;;
-    *) echo "add is for nav-history and operator-attention; use: $0 $name install" >&2; exit 2 ;;
+    agent-host) layout_flag=--hosts ;;
+    *) echo "add is for nav-history, operator-attention and agent-host; use: $0 $name install" >&2; exit 2 ;;
   esac
 fi
 
@@ -46,6 +47,20 @@ case $action in
     [[ -e "$target" ]] || dest=$app_home/.installing-$name
     mkdir -p "$app_home/mods" "$dest"
     changed=0
+    # agent-host runs a copy of the shipped sidebar mod's modules (refresh-mods.py keeps it current).
+    if [[ "$name" == agent-host ]]; then
+      shipped=$app_home/mods/sheet-side
+      [[ -f "$shipped/agents.js" && -f "$shipped/main.js" ]] || {
+        [[ "$dest" == "$target" ]] || rmdir -- "$dest"
+        echo "agent-host needs the app's sheet-side mod in $shipped; start the app once, then rerun." >&2
+        exit 1
+      }
+      for path in "$shipped"/*.js; do
+        file=${path##*/}
+        [[ "$file" != main.js ]] || file=shipped.js
+        cmp -s "$path" "$dest/$file" || { cp "$path" "$dest/$file"; changed=1; }
+      done
+    fi
     # mod.json last: it is what makes the app offer the mod.
     for path in "$source_dir"/*.js "$source_dir"/*.svg "$source_dir"/mod.json; do
       [[ -e "$path" ]] || continue
@@ -74,6 +89,8 @@ case $action in
       python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-attention
     elif [[ "$name" == nav-history ]]; then
       python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-nav
+    elif [[ "$name" == agent-host ]]; then
+      python3 "$herdr_dir/ensure-layout.py" "$app_home" --remove-hosts
     fi
     rm -rf -- "$target"
     : > "$removed"

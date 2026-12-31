@@ -28,13 +28,14 @@ out=$(run HERDR_APP_HOME="$tmp/none")
 out=$(run)
 [[ -z "$(ls -A "$app/mods")" && -z "$(ls "$app/layouts")" ]] || assertion_failed "installed an absent mod: $out"
 # One line each for the mods `add` installs, naming the command; none for vim-peek.
-[[ "$(wc -l <<<"$out" | tr -d ' ')" == 2 && "$out" != *vim-peek* ]] || assertion_failed "absent mods: $out"
-for mod in nav-history operator-attention; do
+[[ "$(wc -l <<<"$out" | tr -d ' ')" == 3 && "$out" != *vim-peek* ]] || assertion_failed "absent mods: $out"
+for mod in agent-host nav-history operator-attention; do
   grep -qF "Herdr mod $mod is not installed here; to install it: $src/herdr/install-mod.sh $mod add" <<<"$out" ||
     assertion_failed "no command for $mod: $out"
 done
 [[ "$(run DOTS_HERDR_ATTENTION=0)" != *operator-attention* ]] || assertion_failed 'named an opted-out mod'
 # Taken out on purpose, even before it was ever installed: silent.
+HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" agent-host remove >/dev/null
 HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" nav-history remove >/dev/null
 [[ "$(run)" != *nav-history* ]] || assertion_failed 'named a removed mod'
 
@@ -143,3 +144,13 @@ sync() { env HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" DOTS_REPO="$src" NOTES
 out=$(sync "$app") || assertion_failed "sync failed: $out"
 [[ "$(<"$app/mods/vim-peek/link.js")" == *'// published' ]] || assertion_failed "sync did not refresh: $out"
 out=$(sync "$tmp/none") || assertion_failed "sync failed without the app: $out"
+
+# agent-host also follows the app's shipped sidebar modules.
+mkdir -p "$app/mods/sheet-side"
+for file in main.js agents.js; do echo "// shipped $file" > "$app/mods/sheet-side/$file"; done
+HERDR_APP_HOME="$app" "$src/herdr/install-mod.sh" agent-host >/dev/null
+[[ "$(run)" != *agent-host* ]] || assertion_failed 'a current agent-host is not silent'
+echo '// app updated' >> "$app/mods/sheet-side/main.js"
+out=$(run)
+grep -q 'Herdr mod agent-host refreshed' <<<"$out" || assertion_failed "shipped change: $out"
+cmp -s "$app/mods/sheet-side/main.js" "$app/mods/agent-host/shipped.js" || assertion_failed 'shipped module not refreshed'
