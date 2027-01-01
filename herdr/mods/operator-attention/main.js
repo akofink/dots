@@ -16,7 +16,7 @@ import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, figureProblem, figureBox, FIGURE_BOX, dialogSize, showsDetail, isWide, TEXT_WIDTH, UNREADABLE, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
-  commentable, stallNoticeCommand, stallKey, chooseTell,
+  commentable,
   noteText, carriesWords, storedAnswerCommand, sameAnswer, answerWords, heldText,
 } from "./asks.js";
 import { markdownSlice, blocks, segments } from "./markdown.js";
@@ -35,6 +35,7 @@ const REMOTE_MS = 20_000;
 // The folder watch never fires for a WSL folder watched from the Windows app, so this is all it has.
 const LOCAL_MS = 10_000;
 const STALLED_MS = 300_000;
+const SHOWN_STALLED_MS = 60_000;
 // An answer not accepted by now is held and tried again: long enough for a busy machine, short
 // enough to say so while the operator is still looking.
 const SEND_MS = 8000;
@@ -115,7 +116,7 @@ const waitingAsk = (slot) => {
 function source(machine) {
   const key = machine ?? "";
   const fresh = { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [],
-    polled: false, busy: 0, again: false, answered: [], delay: 0, retryAt: 0, good: 0, since: 0, stalledRead: 0, told: [] };
+    polled: false, busy: 0, again: false, answered: [], delay: 0, retryAt: 0, good: 0, since: 0, stalledRead: 0 };
   const kept = store.sources.get(key);
   if (!kept) store.sources.set(key, fresh);
   // The store outlives a reload, so a source made by an older version may lack newer fields.
@@ -145,21 +146,6 @@ function backOff(s) {
 }
 
 /**
- * Sends each newly stalled row to the primary of its machine. One that could not be sent, also for
- * want of a primary, is tried again with the next reading of stalled tasks.
- */
-async function tellPrimary(s, machine) {
-  if (layoutOptions()?.attention_stall_notice === false) return;
-  const { fresh, told } = chooseTell(s.told, s.stalled);
-  s.told = told;
-  if (!fresh.length) return;
-  const result = await call(stallNoticeCommand(fresh), machine, 120_000);
-  if (result.code === 0) s.told.push(...fresh.map(stallKey));
-  // The command logs its own reasons; this is for a run that never got that far.
-  else console.log(`stall-notice on ${machine ?? "here"}: exit ${result.code}: ${result.stderr}`);
-}
-
-/**
  * Reads one machine's asks, one try at a time. `changed` says something changed, so a try already
  * running is followed by another; a timer tick is just dropped. `force` skips the wait after a failure.
  */
@@ -179,7 +165,8 @@ async function poll(machine, { changed = false, force = false } = {}) {
       s.since ||= turn;
       // A try that was never cut ends without a word, so the next one redraws the late warning.
       if (turn - (s.good || s.since) > STALE_MS) publish();
-      const wantStalled = turn - s.stalledRead >= STALLED_MS - EARLY_MS;
+      // A shown row is read again soon, so that one the primary cleared does not linger.
+      const wantStalled = turn - s.stalledRead >= (s.stalled.length ? SHOWN_STALLED_MS : STALLED_MS) - EARLY_MS;
       const got = pollResults(await call(pollCommand(wantStalled), machine), wantStalled);
       // A disconnected machine's old read cannot repopulate it, even after it reconnects.
       if (s.busy !== turn || store.sources.get(machine ?? "") !== s) return;
@@ -201,11 +188,7 @@ async function poll(machine, { changed = false, force = false } = {}) {
         backOff(s);
       } else {
         Object.assign(s, { delay: 0, retryAt: 0, good: Date.now() });
-        if (wantStalled) {
-          s.stalled = parseJson(got.stalled, "stalled", s.stalled);
-          // Not awaited: sending must not hold back the next reading.
-          if (got.stalled.code === 0) tellPrimary(s, machine);
-        }
+        if (wantStalled) s.stalled = parseJson(got.stalled, "stalled", s.stalled);
       }
       // Asked for at most every five minutes, answered or not: a slow one must not fail every reading.
       if (wantStalled) s.stalledRead = turn;

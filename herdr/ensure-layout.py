@@ -37,8 +37,7 @@ other `panel` stays, and the new block goes after it.
 The attention nodes go only into the shown personal layout: an `attention-chip` block beside node
 `tabs` (right of it on macOS and in a layout with a title bar, else left, clear of the window buttons the
 tab bar then draws; the two wrapped in row `attention-bar` when `tabs` sits in a column) and a hidden
-`attention` block after `panel` in its row, matched by id and never overwritten, plus the layout options `attention_auto_close`, `attention_auto_open` and
-`attention_stall_notice`. The floating
+`attention` block after `panel` in its row, matched by id and never overwritten, plus the layout options `attention_auto_close` and `attention_auto_open`. The floating
 `attention-pill` of earlier versions is dropped once the chip is placed.
 
 With DOTS_HERDR_SYSTEM_TITLEBAR=1, off macOS, `--attention` also takes `"titlebar": "none"` out of
@@ -80,13 +79,12 @@ OPTIONS = {
                              "description": "The panel closes itself after its last item is addressed.", "default": True},
     "attention_auto_open": {"kind": "switch", "label": "Open Needs you for new decisions",
                             "description": "A new decision opens the closed panel, without taking the keyboard.", "default": True},
-    "attention_stall_notice": {"kind": "switch", "label": "Tell the primary about stalled tasks",
-                               "description": "A newly stalled task sends that machine's primary an inbox message.",
-                               "default": True},
 }
 # Sizing along the parent's axis: it belongs to whichever node sits in that column.
 SIZING = ("size", "min", "max")
 OLD_PILL = "attention-pill"
+# Options an earlier mod declared and no longer reads.
+OBSOLETE = ("attention_stall_notice",)
 
 
 def herdr(*args):
@@ -537,10 +535,14 @@ def add_options(app):
         ours = any(is_ours(entry) for node, _ in nodes(data)
                    for entry in [node, *(node.get("floating") or [])])
         missing = {name: option for name, option in OPTIONS.items() if name not in options} if ours and isinstance(options, dict) else {}
-        if missing:
-            data["options"] = {**options, **missing}
+        stale = [name for name in OBSOLETE if isinstance(options, dict) and name in options]
+        if missing or stale:
+            data["options"] = {name: value for name, value in {**options, **missing}.items() if name not in stale}
             save(path, data)
+        if missing:
             print(f"Herdr layout {path.name}: added {' and '.join(o['label'] for o in missing.values())}.")
+        if stale:
+            print(f"Herdr layout {path.name}: removed a setting the mod no longer reads.")
     return 0
 
 

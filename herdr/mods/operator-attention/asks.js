@@ -8,13 +8,21 @@ export const askCommand = (...args) => [AKAGENT[0], [...AKAGENT.slice(1), ...arg
 export const statusCommand = () => askCommand("operator", "status", "--format", "json");
 
 const QUERIES = { list: "operator list", threads: "operator threads", listeners: "operator listeners", stalled: "task stalled" };
+/**
+ * The stalled rows the person should see are the ones the machine's primary did not clear, which
+ * the notes script `stall-watch` works out. Where it is not installed, every row is shown.
+ */
+const STALLED = '"$HOME/dev/repos/notes/agents/skills/agent-orchestrator/scripts/stall-watch"';
+const query = (name) => name === "stalled"
+  ? `if [ -x ${STALLED} ]; then ${STALLED} panel; else akagent ${QUERIES[name]} --format json; fi`
+  : `akagent ${QUERIES[name]} --format json`;
 /** Ends each query's output, and again its exit code. JSON never holds it unescaped. */
 const SEPARATOR = "\x1e";
 const queryNames = (stalled) => Object.keys(QUERIES).filter((name) => stalled || name !== "stalled");
 
 /** One program start for a whole reading, since each start on WSL launches `wsl.exe`. */
 export function pollCommand(stalled) {
-  const script = queryNames(stalled).map((name) => `akagent ${QUERIES[name]} --format json; printf '\\036%d\\036' $?`).join("; ");
+  const script = queryNames(stalled).map((name) => `${query(name)}; printf '\\036%d\\036' $?`).join("; ");
   return [AKAGENT[0], [...AKAGENT.slice(1, -1), "sh", "-c", script]];
 }
 
@@ -26,23 +34,6 @@ export function pollResults(result, stalled) {
   const failed = result.code !== 0 ? result : { code: -1, stdout: "", stderr: result.stderr || "akagent's answer was incomplete" };
   return Object.fromEntries(names.map((name, i) =>
     [name, whole ? { code: Number(parts[i * 2 + 1]), stdout: parts[i * 2], stderr: result.stderr ?? "" } : failed]));
-}
-/** `bin/stall-notice` on the rows' machine, which tells that machine's primary. */
-export const stallNoticeCommand = (rows) => [AKAGENT[0], [...AKAGENT.slice(1, -1), "sh", "-c",
-  'exec "$HOME/dev/repos/dots/bin/stall-notice" "$1"', "sh",
-  JSON.stringify(rows.map(({ task_id, kind, detail, last_activity }) => ({ task_id, kind, detail, last_activity })))]];
-
-/** One stall, however akagent words it today: the task, the reason and the attempt or watcher. */
-export function stallKey(row) {
-  const named = ["agent_not_running", "execution_gone", "session_ended", "watcher_dead"].includes(row.kind);
-  return `${row.task_id} ${row.kind} ${named ? String(row.detail ?? "").split(" ")[0] : ""}`;
-}
-
-/** Which rows the primary was not told of. A stall that cleared is forgotten, so its return is new. */
-export function chooseTell(told, rows) {
-  const current = new Set(rows.map(stallKey));
-  const kept = told.filter((key) => current.has(key));
-  return { fresh: rows.filter((row) => !kept.includes(stallKey(row))), told: kept };
 }
 export const inboxArgv = () => [AKAGENT[0], ...AKAGENT.slice(1), "operator"];
 /** `task inspect` behind a pager, so the terminal stays until the person quits it. Read-only. */
@@ -669,6 +660,7 @@ const STALLED_WORDS = {
 export function stalledText(row, now) {
   const at = Date.parse(row.last_activity ?? "");
   return [
+    row.why ?? "",
     STALLED_WORDS[row.kind] ?? row.kind,
     Number.isNaN(at) ? "" : `Last recorded activity ${ageText(now - at)} ago.`,
     row.detail ? `akagent reports: ${row.detail}` : "",

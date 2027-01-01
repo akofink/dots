@@ -53,21 +53,10 @@ assert.equal(a.literal("\n\ta\rb  \n"), "&#9;a\\\nb");
 assert.deepEqual(a.dismissCommand(fresh)[1].slice(-6), ["dismiss", "new", "--expected-revision", "2", "--format", "json"]);
 assert.deepEqual(a.readCommand(note)[1].slice(-5), ["ack-fyi", "--expected-revision", "note=0", "--format", "json"]);
 
-{
-// Telling the primary: one send for each newly stalled row, whatever akagent's wording does.
-const dead = { task_id: "t1", kind: "execution_gone", detail: "t1-01 no_live_pane", last_activity: "a" };
-const quiet = { task_id: "t2", kind: "idle", detail: "no recorded activity for 3d", last_activity: "a" };
-let toTell = a.chooseTell([], [dead, quiet]);
-assert.deepEqual(toTell.fresh, [dead, quiet]);
-const sent = toTell.fresh.map(a.stallKey);
-assert.deepEqual(a.chooseTell(sent, [{ ...dead, detail: "t1-01 hc_terminal_ended" }, { ...quiet, detail: "no recorded activity for 4d" }]).fresh, []);
-toTell = a.chooseTell(sent, [quiet]);
-assert.deepEqual(a.chooseTell(toTell.told, [dead, quiet]).fresh, [dead], "a stall that cleared and came back is new");
-const [program, args] = a.stallNoticeCommand([{ ...dead, action: "x" }]);
-assert.equal(program, "env");
-assert.ok(args.includes('exec "$HOME/dev/repos/dots/bin/stall-notice" "$1"'));
-assert.deepEqual(JSON.parse(args.at(-1)), [dead]);
-}
+// The stalled rows come from stall-watch, which leaves out what the primary can still clear.
+assert.match(a.pollCommand(true)[1].at(-1), /stall-watch" panel; else akagent task stalled --format json; fi; printf/);
+assert.doesNotMatch(a.pollCommand(false)[1].at(-1), /stalled/);
+assert.equal(a.stalledText({ task_id: "t1", kind: "idle", why: "The primary was told at 16:57." }, now)[0], "The primary was told at 16:57.");
 
 // Every ask type: its flag, and what makes it ready to send.
 const abc = ["a", "b", "c"].map((key) => ({ key, label: key.toUpperCase() }));
@@ -2036,7 +2025,6 @@ out=$(layout --attention)
 
 [[ "$(jq -c .options.attention_auto_close.default "$app/layouts/personal.json")" == true ]] || assertion_failed 'auto-close option not on by default'
 [[ "$(jq -c .options.attention_auto_open.default "$app/layouts/personal.json")" == true ]] || assertion_failed 'auto-open option not on by default'
-[[ "$(jq -c .options.attention_stall_notice.default "$app/layouts/personal.json")" == true ]] || assertion_failed 'stall notice not on by default'
 jq 'del(.options.attention_auto_open) | .options.attention_auto_close.default = false' "$app/layouts/personal.json" > "$tmp/upgraded"
 cp "$tmp/upgraded" "$app/layouts/personal.json"
 layout --attention >/dev/null
