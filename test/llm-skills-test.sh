@@ -419,6 +419,20 @@ for event in SessionStart UserPromptSubmit; do
   test "$(printf '%s' "$payload" | HOME="$stub_home" sh -c "$command")" = "$payload"
   test -z "$(HOME="$home/no-skills" sh -c "$command" < /dev/null 2>&1)"
 done
+# Codex also gets the pending-inbox notice. Its command leaves the shell that Codex runs it from as the script's
+# parent's place, passes `codex`, and stays quiet in Codex cloud sessions and where the script is absent.
+command=$(jq -er '[.hooks.PostToolUse[].hooks[].command | select(contains("/inbox-pending-notice"))] | if length == 1 then .[0] else error("expected one hook") end' "$codex_hooks")
+mkdir -p "$stub_home/.codex/skills/agent-orchestrator/scripts"
+printf '#!/bin/sh\necho "$1 $PPID"\n' > "$stub_home/.codex/skills/agent-orchestrator/scripts/inbox-pending-notice"
+chmod +x "$stub_home/.codex/skills/agent-orchestrator/scripts/inbox-pending-notice"
+for shell in sh bash zsh; do
+  command -v "$shell" >/dev/null || continue
+  # The outer sh prints its own PID and stays the parent of the login shell, standing in for Codex.
+  output=$(env -u CODEX_ENVIRONMENT_ID HOME="$stub_home" sh -c 'echo "$$"; "$0" -lc "$1"; true' "$shell" "$command")
+  test "$(sed -n 2p <<<"$output")" = "codex $(sed -n 1p <<<"$output")"
+done
+test -z "$(CODEX_ENVIRONMENT_ID=cloud HOME="$stub_home" sh -c "$command")"
+test -z "$(HOME="$home/no-skills" sh -c "$command" 2>&1)"
 mv "$codex_hooks" "$tmpdir/codex-hooks-elsewhere"
 cp "$tmpdir/codex-hooks-original" "$tmpdir/codex-hooks-target"
 ln -s "$tmpdir/codex-hooks-target" "$codex_hooks"
