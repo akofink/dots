@@ -448,6 +448,45 @@ export function figureBox(name, bytes) {
   return size.map((side) => Math.max(1, Math.round(side * scale)));
 }
 
+export const UNREADABLE = "The card file cannot be read.";
+
+/**
+ * Whether the large view shows an ask's detail. A readable card says the same at more length, so the
+ * detail is left to approvals and actions, where it is what was agreed to, and to a missing card.
+ */
+export const showsDetail = (ask, card) => Boolean(ask.detail) && (cardPath(ask) === null
+  || ask.kind === "approval" || isAction(ask) || card === UNREADABLE || card?.trim() === "");
+
+// The large view's widths in the px the mod writes, and the widest its running text gets: about 80
+// characters. A picture or a table needs the wider one.
+export const TEXT_WIDTH = 560;
+const VIEW_WIDTH = { text: 600, wide: 760 };
+const VIEW_SHARE = 0.85;
+/** Whether Markdown holds a table or a code block, which may run wider than the text. */
+export const isWide = (text) => /^[ \t]*(```|~~~)|^[ \t]*\|?[ \t]*:?-+:?[ \t]*\|/m.test(text);
+
+/**
+ * The large view's size as shares of the window, never above today's 0.85. The app cannot size a
+ * dialog to what is in it, so the height is estimated from the length of the text, and what does not
+ * fit scrolls. `card` is the body when it has been read; `screen` is the window in written px.
+ */
+export function dialogSize(ask, card, screen) {
+  const full = { width: VIEW_SHARE, height: VIEW_SHARE };
+  if (!screen || (cardPath(ask) !== null && card === undefined)) return full;
+  const parts = card === undefined ? [] : cardParts(card);
+  const pictures = parts.filter((part) => part.name).length;
+  const texts = [showsDetail(ask, card) ? ask.detail : "", ...parts.map((part) => part.text ?? part.alt)];
+  const lines = texts.filter(Boolean).join("\n").split("\n")
+    .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 70)), 0);
+  // The title, the line about the asker, the note box and the buttons; then a row for each choice.
+  const height = 240 + lines * 21 + (ask.choices?.length ?? 0) * 36 + pictures * 340;
+  const width = pictures || parts.some((part) => part.text && isWide(part.text)) ? VIEW_WIDTH.wide : VIEW_WIDTH.text;
+  return {
+    width: Math.min(VIEW_SHARE, width / screen.width),
+    height: Math.min(VIEW_SHARE, Math.max(0.35, height / screen.height)),
+  };
+}
+
 /** An ask whatever its revision. */
 export const slotKey = (ask) => `${ask.machine ?? ""}/${ask.id}`;
 export const askKey = (ask) => `${slotKey(ask)}@${ask.revision}`;

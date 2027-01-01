@@ -324,7 +324,10 @@ WebP, GIF or SVG, checked by content) drawn in place, no larger than its own siz
 marked 144 dpi or more counts as half its pixels). The app's Markdown draws none, so the mod keeps a copy
 under its `data/operator-attention-pictures` while the view is open. A figure that cannot be drawn is named
 with the reason. An SVG is untrusted input: only plain drawing elements pass, and nothing that names
-another file. The app's Markdown does not fold `<details>`, so the large view shows all of it. The view's title,
+another file. The app's Markdown does not fold `<details>`, so the large view shows all of it. Running text is kept
+to about 80 characters a line. The app cannot size a dialog to its content, so the view's size is worked
+out from the text length and the window size the app saved, never past 0.85 of the window; the rest
+scrolls. A readable card replaces the ask's detail, except on approvals and actions. The view's title,
 detail and card text can be selected. Ctrl+C (or Cmd+C) on a selection in the card text copies its
 Markdown source: list and step markers, emphasis, code, quotes, links, and whole table rows under
 their header once it spans more than one cell. A click outside or Esc closes

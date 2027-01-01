@@ -374,7 +374,7 @@ export const props = () => globalThis.host?.props, theme = none, checking = () =
 export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
 export const agents = host("agents", () => []), terminals = host("terminals", () => []), hc = host("hc", none),
   watchFolder = none, run = host("run", none), shared = none, setShared = host("setShared", none), layout = host("layout", none), layoutOptions = none,
-  window = none, notify = none, playSound = none, setBadge = none;
+  window = none, settings = host("settings", none), notify = none, playSound = none, setBadge = none;
 export const focused = host("focused", () => null), nextCommand = host("nextCommand", () => new Promise(() => {}));
 export const readTextFile = host("readTextFile", async () => null), openOverlay = host("openOverlay", none),
   closeOverlay = host("closeOverlay", none), appHome = host("appHome", () => "");
@@ -734,6 +734,56 @@ await view.close();
 assert.equal(existsSync(`${process.argv[2]}/${copy}`), false);
 JS
 node "$tmp/run/picture.js" "$tmp/run/apphome"
+
+# The large view is sized to its text, never past 0.85, and repeats the detail only where it must.
+cat > "$tmp/run/fit.js" <<'JS'
+import assert from "node:assert/strict";
+import * as a from "./asks.js";
+import Mod from "./main.js";
+
+const ask = { id: "c", revision: 1, kind: "decision", title: "T", detail: "Short version", artifact: "/c/card.md", choices: null };
+const plain = { ...ask, artifact: "" };
+const act = { ...ask, choices: ["done", "later", "skip"].map((key) => ({ key, label: key })) };
+assert.equal(a.showsDetail(ask, "Body"), false);
+assert.equal(a.showsDetail(ask, "Loading…"), false);
+for (const [row, card] of [[ask, a.UNREADABLE], [ask, ""], [plain, undefined], [act, "Body"], [{ ...ask, kind: "approval" }, "Body"]]) {
+  assert.equal(a.showsDetail(row, card), true);
+}
+assert.equal(a.showsDetail({ ...ask, detail: "" }, a.UNREADABLE), false);
+
+const screen = { width: 1600, height: 1000 };
+const full = { width: 0.85, height: 0.85 };
+assert.deepEqual(a.dialogSize(ask, "Body", null), full, "no window size");
+assert.deepEqual(a.dialogSize(ask, undefined, screen), full, "a card not read yet");
+const short = a.dialogSize(ask, "One line.", screen);
+assert.deepEqual(short, { width: 600 / 1600, height: 0.35 });
+const longer = a.dialogSize(ask, "word ".repeat(300), screen);
+assert.ok(longer.height > short.height && longer.height < 0.85, `${longer.height}`);
+assert.equal(a.dialogSize(ask, "line\n".repeat(200), screen).height, 0.85);
+for (const body of ["| a | b |\n| --- | --- |\n| 1 | 2 |", "```\ncode\n```", "![x](a.svg)"]) {
+  assert.equal(a.dialogSize(ask, body, screen).width, 760 / 1600, body);
+}
+assert.deepEqual(a.dialogSize(ask, "![x](a.svg)", { width: 500, height: 300 }), full, "a small window");
+
+// The panel reads the window and each card ahead, so that Open can size the view.
+const card = "---\nid: c\n---\nOne line.";
+const opened = [], tasks = [];
+globalThis.host = { appHome: () => "/app", settings: () => ({ zoom: 2 }), openOverlay: (spec) => (opened.push(spec), "o1"),
+  readTextFile: async (path) => (path === "/app/window.json" ? '{"bounds":[0,0,3200,2000]}' : card) };
+const cx = { spawn: (work) => tasks.push(work(cx)), notify: () => {} };
+const view = new Mod();
+view.measure(cx);
+const store = globalThis[Symbol.for("dots.operator-attention")];
+const [row] = a.parseList({ code: 0, stdout: JSON.stringify({ asks: [{ id: "c", type: "confirm", kind: "decision", title: "T",
+  choices: [{ key: "y", label: "Yes" }], detail: "Short version", artifact: "/c/card.md" }] }) }, 0).asks;
+store.sources.set("", { machine: null, asks: [row], polled: true });
+host.agents = () => [];
+view.readAhead(cx);
+await Promise.all(tasks);
+view.openLarge(row);
+assert.deepEqual([opened[0].width, opened[0].height], [600 / 1600, 0.35]);
+JS
+node "$tmp/run/fit.js"
 
 # Polling against a stand-in host and clock: one try at a time, waiting longer after each failure.
 cat > "$tmp/run/poll.js" <<'JS'
@@ -1321,7 +1371,7 @@ store.ui.busy = null;
 // comments, while a revised card can never use comments from its predecessor.
 {
   const passage = "First **bold** passage";
-  const reviewed = { ...raw[1], revision: 1, detail: "Another passage" };
+  const reviewed = { ...raw[1], kind: "approval", revision: 1, detail: "Another passage" };
   const cardDrafts = [reviewed, raw[0]];
   const readFile = host.readTextFile;
   host.readTextFile = async () => `# Review\n\n${passage}\n\nThird passage`;

@@ -9,13 +9,13 @@ import { v_flex, h_flex, TextView, TextareaState, Textarea, ScrollHandle } from 
 import {
   agents, terminals, machines, exec, hc, readTextFile, watchFolder, run, props, theme, shared, setShared,
   layout, layoutOptions, window, checking, notify, playSound, setBadge, openOverlay, closeOverlay,
-  focused, nextCommand, appHome,
+  focused, nextCommand, appHome, settings,
 } from "herdr";
 import { writeFile, mkdir, unlink } from "fs/promises";
 import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
-  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, figureProblem, figureBox, FIGURE_BOX, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
+  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, figureProblem, figureBox, FIGURE_BOX, dialogSize, showsDetail, isWide, TEXT_WIDTH, UNREADABLE, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
   commentNote, commentable,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
@@ -65,7 +65,10 @@ async function onMachine(machine) {
 const store = (globalThis[Symbol.for("dots.operator-attention")] ??= { sources: new Map(), rev: 0 });
 // What the person picked and typed, shared by the panel and the card dialog. Text boxes belong to one
 // view each and copy from here, so a half-typed note outlives a refresh, a closed dialog and a reload.
-const ui = (store.ui ??= { picks: {}, texts: {}, opened: new Set(), failures: {}, busy: null, jobs: [] });
+const ui = (store.ui ??= { picks: {}, texts: {}, cards: {}, opened: new Set(), failures: {}, busy: null, jobs: [] });
+
+// A reload keeps the store an older copy made.
+ui.cards ??= {};
 
 const noteId = (ask) => `note:${slotKey(ask)}`;
 const draftId = (ask) => `draft:${slotKey(ask)}`;
@@ -274,7 +277,12 @@ export default class OperatorAttention extends View {
           if ((await nextCommand()) === "focus") this.wantsKeys = true;
         }
       });
-      cx.timer.every(15_000, (cx) => window()?.visible !== false && cx.notify());
+      cx.timer.every(15_000, (cx) => {
+        if (window()?.visible === false) return;
+        this.measure(cx);
+        cx.notify();
+      });
+      this.measure(cx);
     }
     // Read once, here: a timer or task must not depend on which copy `props()` answers for later.
     this.slot = props()?.slot;
@@ -289,7 +297,10 @@ export default class OperatorAttention extends View {
         const boxes = this.syncBoxes(cx);
         const opens = this.part === "panel" && this.syncOpens(cx);
         if (boxes || opens) cx.notify();
-        if (this.part === "panel") this.moveKeys();
+        if (this.part === "panel") {
+          this.moveKeys();
+          this.readAhead(cx);
+        }
       };
       cx.timer.every(SYNC_MS, tick);
       tick(cx);
@@ -405,6 +416,37 @@ export default class OperatorAttention extends View {
     // The dialog reads its card without being asked.
     if (only && cardPath(only) !== null && this.cards[askKey(only)] === undefined) this.loadCard(only, cx);
     return changed;
+  }
+
+  /** The window's size, from the file the app keeps it in, in the px this mod writes. */
+  measure(cx) {
+    cx.spawn(async () => {
+      try {
+        const [, , width, height] = JSON.parse(await readTextFile(`${appHome()}/window.json`)).bounds;
+        const zoom = settings()?.zoom || 1;
+        if (width > 0 && height > 0) ui.screen = { width: width / zoom, height: height / zoom };
+      } catch {
+        // The large view then opens at its largest.
+      }
+    });
+  }
+
+  /** Reads each waiting card once, so that Open knows how large to make the view. */
+  readAhead(cx) {
+    const v = view();
+    for (const ask of [...v.decisions, ...v.notes]) {
+      const key = askKey(ask);
+      if (cardPath(ask) === null || key in ui.cards) continue;
+      ui.cards[key] = undefined;
+      cx.spawn(async () => {
+        try {
+          const text = await readTextFile(cardPath(ask), { on: ask.machine });
+          if (text !== null) ui.cards[key] = cardBody(text);
+        } catch {
+          // The large view says so when it reads the card.
+        }
+      });
+    }
   }
 
   /** Handles cannot be made while drawing either. True when the panel must be drawn again. */
@@ -793,7 +835,7 @@ export default class OperatorAttention extends View {
       } catch (error) {
         ui.failures[slotKey(ask)] = String(error?.message ?? error);
       }
-      if (text === null) this.cards[key] = "The card file cannot be read.";
+      if (text === null) this.cards[key] = UNREADABLE;
       else {
         this.cards[key] = cardBody(text);
         this.readCards.add(key);
@@ -809,7 +851,7 @@ export default class OperatorAttention extends View {
 
   /** The ask in a large dialog, like a vim peek: a click outside or Esc closes it. */
   openLarge(ask) {
-    openOverlay({ kind: "dialog", width: 0.85, height: 0.85, mod: "operator-attention", props: { part: "card", slot: slotKey(ask) } });
+    openOverlay({ kind: "dialog", ...dialogSize(ask, ui.cards[askKey(ask)], ui.screen), mod: "operator-attention", props: { part: "card", slot: slotKey(ask) } });
   }
 
   /**
@@ -905,7 +947,10 @@ export default class OperatorAttention extends View {
     const pictures = this.pictures[key] ?? {};
     const owner = this.quoteSource(ask) && this.readCards.has(key) ? ask : null;
     return v_flex().gap(8).children(cardParts(card).map((part, i) => {
-      if (part.text !== undefined) return this.cardText(part.text, `card-body-${key}-${i}`, owner).text_color(color);
+      if (part.text !== undefined) {
+        const text = this.cardText(part.text, `card-body-${key}-${i}`, owner).text_color(color);
+        return isWide(part.text) ? text : text.max_w(TEXT_WIDTH);
+      }
       const path = pictures[part.name];
       const why = part.why ?? (path === "" ? this.pictureProblems[key]?.[part.name] : null);
       return v_flex().gap(4)
@@ -1264,8 +1309,8 @@ export default class OperatorAttention extends View {
     return page
       .child(div().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(12).gap(8).text_size(13)
         .when(isAction(ask), (el) => el.child(div().font_semibold().text_color(t.accent).child("Action for you")))
-        .child(div().text_color(t.dim).child(this.words("card-about", this.about(ask))))
-        .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(canQuote
+        .child(div().max_w(TEXT_WIDTH).text_color(t.dim).child(this.words("card-about", this.about(ask))))
+        .when(showsDetail(ask, card), (el) => el.child(div().max_w(TEXT_WIDTH).text_color(t.muted).child(canQuote
           ? this.cardText(literal(ask.detail), `card-detail-${askKey(ask)}`, ask, true) : this.words("card-detail", ask.detail))))
         .when(card !== undefined, (el) => el.child(this.cardView(ask, card, t.foreground)))))
       .when(canQuote, (el) => el.child(v_flex().flex_none().px(12).py(4).gap(4).border_t(1).border_color(t.border)
