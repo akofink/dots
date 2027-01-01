@@ -3,6 +3,9 @@
 and how many tests run at once."""
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -50,6 +53,36 @@ class SplitTest(unittest.TestCase):
                 run.split([1], part_of)
 
 
+class MktempWrapperTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+
+    def made(self, *arguments, real=None, **environ):
+        """What the wrapper prints; `echo` in place of mktemp shows what it would have been given."""
+        wrapper = self.base / "mktemp"
+        wrapper.write_text(run.mktemp_wrapper(real or shutil.which("mktemp")))
+        wrapper.chmod(0o755)
+        return subprocess.check_output([str(wrapper), *arguments], text=True, cwd=self.base,
+                                       env={"TMPDIR": str(self.base), **environ}).rstrip("\n")
+
+    def test_a_call_without_a_template_lands_under_tmpdir(self):
+        for arguments, is_kind in ((("-d",), Path.is_dir), ((), Path.is_file), (("-q", "-d"), Path.is_dir),
+                                   (("-qd",), Path.is_dir)):
+            with self.subTest(arguments=arguments):
+                path = Path(self.made(*arguments))
+                self.assertEqual(path.parent, self.base)
+                self.assertTrue(is_kind(path))
+
+    def test_any_other_call_passes_unchanged(self):
+        for arguments in (("-d", "x.XXXXXX"), ("x.XXXXXX",), ("-t", "name"), ("-dt", "name"), ("-p", "/x"),
+                          ("--tmpdir=/x",), ("-",)):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.made(*arguments, real=shutil.which("echo")), " ".join(arguments))
+        self.assertEqual(self.made("-d", real=shutil.which("echo"), TMPDIR=""), "-d")
+
+
 class WorkerCountTest(unittest.TestCase):
     def test_a_work_machine_runs_three_at_once_however_many_cpus_it_has(self):
         for cpus in (2, 12, 64):
@@ -58,7 +91,7 @@ class WorkerCountTest(unittest.TestCase):
 
     def test_other_machines_follow_the_cpu_count_between_4_and_16(self):
         for environ in ({}, {"MACHINE_CLASS": "personal"}, {"MACHINE_CLASS": ""}, {"MACHINE_CLASS": "agent"}):
-            for cpus, expected in ((1, 2), (8, 8), (64, 16), (0, 4)):
+            for cpus, expected in ((1, 2), (8, 6), (64, 16), (0, 3)):
                 with self.subTest(environ=environ, cpus=cpus):
                     self.assertEqual(run.worker_count(environ, cpus=cpus, load=0), expected)
 
@@ -70,10 +103,15 @@ class WorkerCountTest(unittest.TestCase):
         self.assertEqual(run.worker_count({"TEST_JOBS": "", "MACHINE_CLASS": "work"}, cpus=12, load=0), 3)
 
     def test_busy_cores_are_left_alone_down_to_a_floor_of_two(self):
-        for load, expected in ((0.4, 12), (5.0, 7), (10.6, 2), (43.0, 2)):
+        for load, expected in ((0.4, 9), (5.0, 4), (10.6, 2), (43.0, 2)):
             with self.subTest(load=load):
                 self.assertEqual(run.worker_count({}, cpus=12, load=load), expected)
         self.assertEqual(run.worker_count({"MACHINE_CLASS": "work"}, cpus=12, load=40), 2)
+
+    def test_jobs_and_busy_cores_together_stay_under_80_percent(self):
+        for cpus, load, expected in ((4, 0, 3), (12, 0, 9), (16, 2, 10), (20, 0, 16)):
+            with self.subTest(cpus=cpus, load=load):
+                self.assertEqual(run.worker_count({}, cpus=cpus, load=load), expected)
 
     def test_a_run_whose_turn_never_came_takes_two(self):
         self.assertEqual(run.worker_count({"TAKE_TURN_EXPIRED": "default"}, cpus=12, load=0), 2)

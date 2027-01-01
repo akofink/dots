@@ -1,0 +1,7 @@
+[Unit]
+Description=Agent work, capped at 80 percent of the machine
+
+# setup/agent-cap.sh fills in the quota: 80 percent of one core for every online core.
+[Slice]
+CPUQuota=${AGENT_CPU_QUOTA}%
+CPUWeight=50

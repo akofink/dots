@@ -3,7 +3,7 @@
 echo
 echo "🍄 Dots setup.sh started..."
 
-setup_modules=(http aws vim tmux zsh hc llm rbenv go tmuxinator glow power-log drop-cache ghostty herdr akagent)
+setup_modules=(http aws vim tmux zsh hc llm rbenv go tmuxinator agent-cap glow power-log drop-cache ghostty herdr akagent)
 selected_modules=("${setup_modules[@]}")
 dry_run=0
 changed_only=0
@@ -179,6 +179,10 @@ run_setup_script() {
     tmuxinator)
       # shellcheck source=setup/tmuxinator.sh
       source "$DOTS_REPO/setup/tmuxinator.sh"
+      ;;
+    agent-cap)
+      # shellcheck source=setup/agent-cap.sh
+      source "$DOTS_REPO/setup/agent-cap.sh"
       ;;
     glow)
       # shellcheck source=setup/glow.sh

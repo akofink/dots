@@ -5,8 +5,8 @@ Each job gets a scratch HOME and TMPDIR and only a few inherited variables, so c
 Git hook variables and live sync state cannot reach a test, on a laptop or in CI. New test files
 are picked up by name. A run niceness-floors itself and takes its turn under bin/take-turn, so suites on one machine,
 this one or the notes runner, do not run side by side. After TAKE_TURN_WAIT (60) seconds it stops
-waiting and runs at 2 workers. TEST_JOBS overrides the worker count, which otherwise follows the cores free at the start
-(see worker_count). TEST_SPLIT=2/3 runs the second of three parts, so that separate machines can share a run.
+waiting and runs at 2 workers. TEST_JOBS overrides the worker count, which otherwise follows the cores free under 80% of the
+machine at the start (see worker_count). TEST_SPLIT=2/3 runs the second of three parts, so that separate machines can share a run.
 """
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
@@ -70,6 +70,24 @@ def not_run_tests(which=shutil.which, ci=None):
             if absent.intersection(needs)}
 
 
+def mktemp_wrapper(real):
+    """A mktemp that puts a call without a template under $TMPDIR, for macOS: its own puts those in
+    /var/folders whatever TMPDIR says, and Spotlight indexes them there. Any other call passes unchanged."""
+    real = shlex.quote(real)
+    return f"""#!/bin/sh
+for argument in "$@"; do
+  case $argument in
+    --directory | --quiet | --dry-run) ;;
+    -*[!dqu]*) exec {real} "$@" ;;
+    -?*) ;;
+    *) exec {real} "$@" ;;
+  esac
+done
+[ -n "$TMPDIR" ] || exec {real} "$@"
+exec {real} "$@" "${{TMPDIR%/}}/tmp.XXXXXXXXXX"
+"""
+
+
 def tool_path(base):
     """PATH with the resolved tools first and nothing from the real HOME."""
     home = os.path.expanduser("~") + os.sep
@@ -93,6 +111,10 @@ def tool_path(base):
             wrapper.chmod(0o755)
             continue
         (bin_dir / name).symlink_to(target)
+    if sys.platform == "darwin" and (real := shutil.which("mktemp")):
+        wrapper = bin_dir / "mktemp"
+        wrapper.write_text(mktemp_wrapper(real))
+        wrapper.chmod(0o755)
     return os.pathsep.join([str(bin_dir), *outside])
 
 
@@ -189,8 +211,9 @@ def busy_cores(cpus, interval=0.5):
 def worker_count(environ=None, cpus=None, load=None):
     """How many tests run at once: TEST_JOBS when set. Otherwise at most three on a work machine, where
     starting a process is slow and more workers pushed tests past TIMEOUT, and elsewhere one per CPU,
-    between 4 and 16; then no more than the cores free at the start (see busy_cores), and at least 2.
-    Just 2 when the turn never came. CI has its runner to itself, so it takes the whole limit whatever its setup left behind."""
+    between 4 and 16; then no more than the cores free under 80% of them at the start (see busy_cores),
+    and at least 2. Just 2 when the turn never came. CI has its runner to itself, so it takes the whole
+    limit whatever its setup left behind."""
     environ = os.environ if environ is None else environ
     if environ.get("TEST_JOBS"):
         return int(environ["TEST_JOBS"])
@@ -201,7 +224,7 @@ def worker_count(environ=None, cpus=None, load=None):
     if environ.get("CI"):
         return limit
     load = busy_cores(cpus) if load is None else load
-    return max(2, min(limit, cpus - round(load)))
+    return max(2, min(limit, int(cpus * 0.8) - round(load)))
 
 
 def take_turn():
