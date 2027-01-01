@@ -15,7 +15,7 @@ import { writeFile, mkdir, unlink } from "fs/promises";
 import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
-  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
+  buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, figureProblem, figureBox, FIGURE_BOX, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
   commentNote, commentable,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
@@ -254,6 +254,8 @@ export default class OperatorAttention extends View {
     this.readCards = new Set();
     // The open cards' pictures by ask and file name: the copy's path, or "" when it failed.
     this.pictures = {};
+    this.pictureProblems = {};
+    this.pictureBoxes = {};
     this.confirming = null;
     this.stalledOpen = false;
     this.expanded = null;
@@ -518,6 +520,8 @@ export default class OperatorAttention extends View {
     if (this.part === "card" && ui.back?.slot === this.slot) ui.back.closed = true;
     const copies = Object.values(this.pictures).flatMap((byName) => Object.values(byName)).filter(Boolean);
     this.pictures = {};
+    this.pictureProblems = {};
+    this.pictureBoxes = {};
     await Promise.all(copies.map((copy) => unlink(`${appHome()}/${copy}`).catch(() => {})));
   }
 
@@ -525,22 +529,29 @@ export default class OperatorAttention extends View {
   async loadPictures(ask, body, cx) {
     const key = askKey(ask);
     const folder = cardPath(ask).replace(/[^/]*$/, "");
-    for (const { name } of cardParts(body).filter((part) => part.name)) {
+    for (const { name } of cardParts(body).filter((part) => part.name && !part.why)) {
       const copy = `${PICTURES}/${`${ask.machine ?? "here"}-${ask.id}-${ask.revision}-${name}`.replace(/[^A-Za-z0-9._-]/g, "_")}`;
       let path = "";
+      let why = "the file cannot be read";
       try {
         // `-i` reads a file on macOS, and GNU base64 ignores it.
         const read = await exec("base64", ["-i", folder + name], { on: ask.machine, timeout: 20_000 });
         if (read.code === 0) {
-          const bytes = Uint8Array.from(atob(read.stdout.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
-          await mkdir(`${appHome()}/${PICTURES}`, { recursive: true });
-          await writeFile(`${appHome()}/${copy}`, bytes);
-          path = copy;
+          const binary = atob(read.stdout.replace(/\s+/g, ""));
+          why = figureProblem(name, binary);
+          if (!why) {
+            why = "the copy cannot be written";
+            await mkdir(`${appHome()}/${PICTURES}`, { recursive: true });
+            await writeFile(`${appHome()}/${copy}`, Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+            path = copy;
+            (this.pictureBoxes[key] ??= {})[name] = figureBox(name, binary);
+          }
         }
       } catch {
-        // Drawn as "not shown" below.
+        // `why` says which step failed, and is drawn below.
       }
       (this.pictures[key] ??= {})[name] = path;
+      (this.pictureProblems[key] ??= {})[name] = why;
       cx.notify();
     }
   }
@@ -896,11 +907,18 @@ export default class OperatorAttention extends View {
     return v_flex().gap(8).children(cardParts(card).map((part, i) => {
       if (part.text !== undefined) return this.cardText(part.text, `card-body-${key}-${i}`, owner).text_color(color);
       const path = pictures[part.name];
+      const why = part.why ?? (path === "" ? this.pictureProblems[key]?.[part.name] : null);
       return v_flex().gap(4)
-        .when(Boolean(path), (el) => el.child(image(path).max_w_full()))
+        .when(Boolean(path), (el) => el.child(this.picture(path, this.pictureBoxes[key]?.[part.name])))
         .child(div().text_color(t.dim).child(this.words(`card-picture-${i}`,
-          path === "" ? `Picture not shown: ${part.name}. ${part.alt}` : path ? part.alt : `Loading ${part.name}…`)));
+          why ? `Picture not shown: ${part.name} (${why}). ${part.alt}` : path ? part.alt : `Loading ${part.name}…`)));
     }));
+  }
+
+  /** A figure no wider than the text, at its own size or smaller. */
+  picture(path, box) {
+    const el = image(path).max_w_full();
+    return box ? el.w(box[0]).h(box[1]) : el.max_h(FIGURE_BOX.height);
   }
 
   /** Keep native selection and Markdown copy; comments quote the words actually displayed. */

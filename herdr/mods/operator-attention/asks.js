@@ -243,9 +243,15 @@ export const isNotice = (ask) => ask.type === "ack" && !ask.malformed;
 export const cardPath = (ask) => (/\.(md|markdown)$/i.test(ask.artifact) && ask.artifact.startsWith("/") ? ask.artifact : null);
 /** A card's text without its YAML front matter, which the row already shows. */
 export const cardBody = (text) => text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/, "");
-// A PNG figure on its own line, named by a plain file name beside the card.
-const PICTURE = /^!\[([^\]]*)\]\(([A-Za-z0-9][A-Za-z0-9._-]*\.png)\)[ \t]*$/;
-/** A card body as `{text}` and `{name, alt}` parts: the app's Markdown draws no pictures. */
+// A figure on its own line. The panel draws these types, named by a plain file name beside the card.
+const PICTURE = /^!\[([^\]]*)\]\(([^)]*)\)[ \t]*$/;
+const PICTURE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpe?g|webp|gif|svg)$/;
+// An image anywhere else in a line, which the app's Markdown would drop without a word. Code is kept.
+const INLINE = /(`+[^`]*`+)|!\[([^\]]*)\](?:\(([^)]*)\)|\[[^\]]*\])/g;
+const inlineWords = (line) => line.replace(INLINE, (all, code, alt, target) => code
+  ?? `(Picture not shown: ${target || "image"} is not on its own line. ${alt})`);
+
+/** A card body as `{text}` and `{name, alt, why?}` parts: the app's Markdown draws no pictures. */
 export function cardParts(body) {
   const parts = [];
   let lines = [];
@@ -260,15 +266,186 @@ export function cardParts(body) {
     if (mark && (!fence || mark === fence)) fence = fence ? null : mark;
     const picture = !fence && PICTURE.exec(line);
     if (!picture) {
-      lines.push(line);
+      lines.push(fence || mark ? line : inlineWords(line));
       continue;
     }
     flush();
-    parts.push({ name: picture[2], alt: picture[1] });
+    const [, alt, name] = picture;
+    parts.push(PICTURE_NAME.test(name) ? { name, alt }
+      : { name, alt, why: "not a PNG, JPEG, WebP, GIF or SVG file beside the card" });
   }
   flush();
   return parts;
 }
+
+// The same types and limits as `card-snapshot.py stage` in the operator-cards skill.
+const RASTER_MAX = 2 * 1024 * 1024;
+const SVG_MAX = 512 * 1024;
+const RASTERS = {
+  png: /^\x89PNG\r\n\x1a\n/,
+  jpg: /^\xFF\xD8\xFF/,
+  jpeg: /^\xFF\xD8\xFF/,
+  webp: /^RIFF[\s\S]{4}WEBP/,
+  gif: /^GIF8[79]a/,
+};
+const SVG_SIDE_MAX = 4096;
+const SVG_ELEMENTS = new Set(("svg g defs title desc style path rect circle ellipse line polyline polygon "
+  + "text tspan marker linearGradient radialGradient stop clipPath").split(" "));
+const NAME = "[A-Za-z_][A-Za-z0-9_.:-]*";
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
+
+/** Why an attribute value or style text is refused, or null. */
+function svgValueProblem(value, css) {
+  if (css && /[\\@]/.test(value)) return "its style uses @ or a backslash";
+  if (/url\((?!\s*["']?#)/i.test(value)) return "it refers to something outside the file";
+  return null;
+}
+
+/** XML text with its references resolved, or null for any but the predefined and numeric ones. */
+function svgText(raw) {
+  let bad = false;
+  const text = raw.replace(/&([^&;]*;)?/g, (all, ref) => {
+    const name = ref?.slice(0, -1) ?? "";
+    const number = /^#(x[0-9a-fA-F]{1,6}|\d{1,7})$/.exec(name)?.[1];
+    const code = number === undefined ? NaN : Number(number.startsWith("x") ? `0${number}` : number);
+    if (code <= 0x10ffff) return String.fromCodePoint(code);
+    if (Object.hasOwn(ENTITIES, name)) return ENTITIES[name];
+    bad = true;
+    return all;
+  });
+  return bad ? null : text;
+}
+
+function svgSizeProblem(attrs) {
+  const fits = (n) => n > 0 && n <= SVG_SIDE_MAX;
+  const box = attrs.viewBox?.trim().split(/[\s,]+/).map(Number);
+  if (box && !(box.length === 4 && box.every(Number.isFinite) && fits(box[2]) && fits(box[3]))) return "its viewBox is too large or invalid";
+  const sides = [attrs.width, attrs.height].filter((v) => v !== undefined && v !== "100%");
+  if (!sides.every((v) => /^\d+(\.\d+)?(px)?$/.test(v) && fits(parseFloat(v)))) return `its width and height must be at most ${SVG_SIDE_MAX} pixels`;
+  return box || sides.length === 2 ? null : "it has no viewBox";
+}
+
+/**
+ * Why an SVG is not drawn, or null. It is untrusted input, so this reads a small plain subset of XML
+ * and refuses the rest: no DOCTYPE, scripts, images, links or anything that names another file.
+ */
+export function svgProblem(source) {
+  const text = source.replace(/^(\xEF\xBB\xBF|\uFEFF)/, "");
+  if (text.includes("\0")) return "it is not a text SVG";
+  const open = [];
+  let roots = 0;
+  let at = /^<\?xml\s[^<>]*\?>/.exec(text)?.[0].length ?? 0;
+  const next = (pattern) => {
+    pattern.lastIndex = at;
+    const found = pattern.exec(text);
+    if (found) at = pattern.lastIndex;
+    return found;
+  };
+  const opening = new RegExp(`<(${NAME})`, "y");
+  const closing = new RegExp(`</(${NAME})\\s*>`, "y");
+  const attribute = new RegExp(`\\s+(${NAME})\\s*=\\s*(?:"([^"<]*)"|'([^'<]*)')`, "y");
+  const end = /\s*(\/?)>/y;
+  const plain = /[^<]+/y;
+  while (at < text.length) {
+    let found;
+    if (text.startsWith("<!--", at)) {
+      const close = text.indexOf("-->", at + 4);
+      if (close < 0) return "it is not well-formed";
+      at = close + 3;
+    } else if ((found = next(closing))) {
+      if (open.pop() !== found[1]) return "it is not well-formed";
+    } else if ((found = next(opening))) {
+      const tag = found[1];
+      if (!SVG_ELEMENTS.has(tag)) return `it has a <${tag}> element`;
+      if (!open.length && (roots++ || tag !== "svg")) return "it is not one <svg> element";
+      const attrs = {};
+      while ((found = next(attribute))) {
+        const key = found[1];
+        const value = svgText(found[2] ?? found[3]);
+        if (value === null) return "it uses an unknown entity";
+        if (Object.hasOwn(attrs, key)) return "it is not well-formed";
+        attrs[key] = value;
+        if (/^on/i.test(key)) return "it has a script attribute";
+        if (/(^|:)(href|src|base)$/i.test(key) && !value.startsWith("#")) return "it refers to something outside the file";
+        const bad = svgValueProblem(value, key === "style");
+        if (bad) return bad;
+      }
+      if (!open.length) {
+        const bad = svgSizeProblem(attrs);
+        if (bad) return bad;
+      }
+      if (!(found = next(end))) return "it is not well-formed";
+      if (!found[1]) open.push(tag);
+    } else if ((found = next(plain))) {
+      const words = svgText(found[0]);
+      if (words === null) return "it uses an unknown entity";
+      if (!open.length && words.trim()) return "it is not one <svg> element";
+      if (open.at(-1) === "style") {
+        const bad = svgValueProblem(words, true);
+        if (bad) return bad;
+      }
+    } else {
+      return text.startsWith("<!", at) ? "it has a DOCTYPE or CDATA section" : "it is not well-formed";
+    }
+  }
+  return open.length || !roots ? "it is not well-formed" : null;
+}
+
+/** Why a figure's bytes (one character each) are not drawn, or null. */
+export function figureProblem(name, bytes) {
+  const kind = name.slice(name.lastIndexOf(".") + 1);
+  if (bytes.length > (kind === "svg" ? SVG_MAX : RASTER_MAX)) return "the file is too large";
+  // The app picks the decoder from the content, so a file must be what its name says.
+  if (kind !== "svg") return RASTERS[kind].test(bytes) ? null : `it is not a ${kind.toUpperCase()} file`;
+  return svgProblem(bytes);
+}
+
+// The largest a figure is drawn. A larger one shrinks to fit; a smaller one is left at its own size.
+export const FIGURE_BOX = { width: 720, height: 360 };
+
+/** A figure's own size from its header, in layout pixels, or null. Takes bytes `figureProblem` passed. */
+function figureSize(name, bytes) {
+  const byte = (at) => bytes.charCodeAt(at);
+  const le = (at, n) => Array.from({ length: n }, (_, i) => byte(at + i) * 256 ** i).reduce((sum, v) => sum + v, 0);
+  const be = (at, n) => Array.from({ length: n }, (_, i) => byte(at + i) * 256 ** (n - 1 - i)).reduce((sum, v) => sum + v, 0);
+  const kind = name.slice(name.lastIndexOf(".") + 1);
+  if (kind === "svg") {
+    const root = /<svg\s[^>]*>/.exec(bytes.replace(/<!--[\s\S]*?-->/g, ""))?.[0] ?? "";
+    const attr = (key) => new RegExp(`\\s${key}\\s*=\\s*["']([^"']*)["']`).exec(root)?.[1];
+    const sides = [attr("width"), attr("height")].map((v) => (/^\d+(\.\d+)?(px)?$/.test(v) ? parseFloat(v) : 0));
+    if (sides.every(Boolean)) return sides;
+    return attr("viewBox")?.trim().split(/[\s,]+/).slice(2).map(Number) ?? null;
+  }
+  if (kind === "png") {
+    // A capture marked 144 dpi or more (pHYs, in pixels per metre) is a double-density one.
+    const at = bytes.indexOf("pHYs");
+    const scale = at > 0 && byte(at + 12) === 1 && be(at + 4, 4) >= 5600 ? 2 : 1;
+    return [be(16, 4) / scale, be(20, 4) / scale];
+  }
+  if (kind === "gif") return [le(6, 2), le(8, 2)];
+  if (kind === "webp") {
+    const chunk = bytes.slice(12, 16);
+    if (chunk === "VP8 ") return [le(26, 2) % 16384, le(28, 2) % 16384];
+    if (chunk === "VP8L") return [le(21, 4) % 16384 + 1, Math.floor(le(21, 4) / 16384) % 16384 + 1];
+    return chunk === "VP8X" ? [le(24, 3) + 1, le(27, 3) + 1] : null;
+  }
+  // JPEG: walk the segments to the start of frame.
+  for (let at = 2; at + 9 < bytes.length && byte(at) === 0xff;) {
+    const mark = byte(at + 1);
+    if (mark >= 0xc0 && mark <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(mark)) return [be(at + 7, 2), be(at + 5, 2)];
+    at += mark === 0xff ? 1 : 2 + be(at + 2, 2);
+  }
+  return null;
+}
+
+/** The size to draw a figure at, in proportion and inside `FIGURE_BOX`, or null when it cannot be told. */
+export function figureBox(name, bytes) {
+  const size = figureSize(name, bytes);
+  if (!size || size.length !== 2 || !size.every((side) => side > 0)) return null;
+  const scale = Math.min(1, FIGURE_BOX.width / size[0], FIGURE_BOX.height / size[1]);
+  return size.map((side) => Math.max(1, Math.round(side * scale)));
+}
+
 /** An ask whatever its revision. */
 export const slotKey = (ask) => `${ask.machine ?? ""}/${ask.id}`;
 export const askKey = (ask) => `${slotKey(ask)}@${ask.revision}`;

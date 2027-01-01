@@ -319,8 +319,12 @@ and faded, and says why on hover. An akagent whose `operator list --format json`
 
 A click anywhere on an ask, or "Open", shows it in a large dialog: its card, or its detail when it
 has none, above the same choices, note box and buttons. A click on a choice, a text box or a button
-does only that, and a drag opens nothing. The card is read only there, with any PNG figure on a line of its own drawn in place (the app's Markdown
-draws none, so the mod keeps a copy under its `data/operator-attention-pictures` while the view is open), and the large view's title,
+does only that, and a drag opens nothing. The card is read only there, with each figure on a line of its own (PNG, JPEG,
+WebP, GIF or SVG, checked by content) drawn in place, no larger than its own size or 720 by 360 (a PNG
+marked 144 dpi or more counts as half its pixels). The app's Markdown draws none, so the mod keeps a copy
+under its `data/operator-attention-pictures` while the view is open. A figure that cannot be drawn is named
+with the reason. An SVG is untrusted input: only plain drawing elements pass, and nothing that names
+another file. The app's Markdown does not fold `<details>`, so the large view shows all of it. The view's title,
 detail and card text can be selected. Ctrl+C (or Cmd+C) on a selection in the card text copies its
 Markdown source: list and step markers, emphasis, code, quotes, links, and whole table rows under
 their header once it spans more than one cell. A click outside or Esc closes

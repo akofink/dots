@@ -344,7 +344,13 @@ cat > "$tmp/run/node_modules/gpui-kit/index.js" <<'JS'
 import { el } from "./el.js";
 export class View {}
 export const div = el, svg = el;
-export const image = (path) => { const node = el(); node.image = path; return node; };
+export const image = (path) => {
+  const node = el();
+  node.image = path;
+  node.w = (width) => ((node.width = width), node);
+  node.h = (height) => ((node.height = height), node);
+  return node;
+};
 JS
 cat > "$tmp/run/node_modules/gpui-base/index.js" <<'JS'
 import { el } from "../gpui-kit/el.js";
@@ -629,7 +635,7 @@ assert.deepEqual(ran, []);
 JS
 node "$tmp/run/accept.js"
 
-# A card's PNG is read beside it on its machine, copied where the app draws from, and removed on close.
+# A card's figure is read beside it on its machine, copied where the app draws from, and removed on close.
 cat > "$tmp/run/picture.js" <<'JS'
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -637,30 +643,89 @@ import * as a from "./asks.js";
 import Mod from "./main.js";
 
 assert.deepEqual(a.cardParts("Look\n\n![The page](shot.png)\n\n```\n![quoted](no.png)\n```\n![out](../up.png)"), [
-  { text: "Look" }, { name: "shot.png", alt: "The page" }, { text: "```\n![quoted](no.png)\n```\n![out](../up.png)" },
+  { text: "Look" }, { name: "shot.png", alt: "The page" }, { text: "```\n![quoted](no.png)\n```" },
+  { name: "../up.png", alt: "out", why: "not a PNG, JPEG, WebP, GIF or SVG file beside the card" },
 ]);
+// An image Markdown would drop is said in words; code is left alone.
+assert.deepEqual(a.cardParts("See ![here](a.svg) and `![code](b.png)`"),
+  [{ text: "See (Picture not shown: a.svg is not on its own line. here) and `![code](b.png)`" }]);
+assert.equal(a.cardParts("![a](b.bmp)")[0].why, "not a PNG, JPEG, WebP, GIF or SVG file beside the card");
 
-const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255]);
+// Each type is drawn only with its own content, in proportion, no larger than its own size or the box.
+const raw = (...parts) => Buffer.concat(parts.map((p) => (typeof p === "string" ? Buffer.from(p, "latin1") : Buffer.from(p)))).toString("latin1");
+const u32 = (n) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255];
+const png = (w, h, ...more) => raw("\x89PNG\r\n\x1a\n", u32(13), "IHDR", u32(w), u32(h), [8, 6, 0, 0, 0], u32(0), ...more);
+const gif = (w, h) => raw("GIF89a", [w & 255, w >> 8, h & 255, h >> 8]);
+const jpg = (w, h) => raw([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, h >> 8, h & 255, w >> 8, w & 255, 1, 1, 0x11, 0]);
+const webp = raw("RIFF", u32(0), "WEBPVP8X", [10, 0, 0, 0], [0, 0, 0, 0], [99, 0, 0], [49, 0, 0]);
+const svgOf = (inner, root = 'viewBox="0 0 750 140"') => `<svg xmlns="http://www.w3.org/2000/svg" ${root}>${inner}</svg>`;
+for (const [name, bytes, box] of [
+  ["a.png", png(1520, 660), [720, 313]],
+  ["a.png", png(1200, 600, u32(9), "pHYs", u32(5669), u32(5669), [1]), [600, 300]],
+  ["a.png", png(300, 1200), [90, 360]],
+  ["a.gif", gif(40, 30), [40, 30]],
+  ["a.jpg", jpg(200, 100), [200, 100]],
+  ["a.jpeg", jpg(200, 100), [200, 100]],
+  ["a.webp", webp, [100, 50]],
+  ["a.svg", svgOf(""), [720, 134]],
+  ["a.svg", svgOf("", 'width="200px" height="100" viewBox="0 0 20 10"'), [200, 100]],
+]) {
+  assert.equal(a.figureProblem(name, bytes), null, name);
+  assert.deepEqual(a.figureBox(name, bytes), box, name);
+}
+for (const name of ["a.png", "a.jpg", "a.webp", "a.gif"]) assert.match(a.figureProblem(name, svgOf("")), /^it is not a /, name);
+assert.equal(a.figureProblem("a.gif", "GIF89a" + "x".repeat(2 * 1024 * 1024)), "the file is too large");
+assert.equal(a.figureProblem("a.svg", svgOf(" ".repeat(512 * 1024))), "the file is too large");
+for (const inner of ['<text x="1">a &amp; &#8594; b</text>', "<!-- <script> -->", '<rect fill="url(#g)"/>',
+  '<style>rect { fill: url( "#g") }</style>', '<linearGradient href="#g"/>']) {
+  assert.equal(a.svgProblem(svgOf(inner)), null, inner);
+}
+assert.equal(a.svgProblem(`<?xml version="1.0" encoding="UTF-8"?>\n${svgOf("")}\n`), null);
+for (const bad of [
+  ...["<script>alert(1)</script>", '<image href="/etc/passwd"/>', "<foreignObject/>", '<use href="#a"/>',
+    '<a href="https://example.com"/>', '<rect onload="x"/>', '<linearGradient href="other.svg#g"/>',
+    '<linearGradient xlink:href="&#47;etc"/>', '<rect fill="url(https://example.com/x)"/>',
+    '<rect fill="URL(&#34;file:///x&#34;)"/>', '<style>@import "x.css";</style>',
+    "<style>rect { fill: u\\72l(x) }</style>", "<style>a { fill: url(<!---->x) }</style>",
+    "<![CDATA[x]]>", '<?xml-stylesheet href="x"?>', "<text>&nope;</text>", "<g>", "<rect a=1/>"].map((inner) => svgOf(inner)),
+  `<!DOCTYPE svg [<!ENTITY a "aaaa">]>${svgOf("<text>&a;</text>")}`,
+  svgOf("", 'viewBox="0 0 100000 10"'), svgOf("", 'width="100cm" height="10"'), svgOf("", ""),
+  "<html></html>", svgOf("") + svgOf(""), "\x1f\x8b",
+]) assert.equal(typeof a.svgProblem(bad), "string", bad);
+
+const bytes = Buffer.from(png(1520, 660), "latin1");
+const files = { "shot.png": bytes, "plan.svg": Buffer.from(svgOf("<rect/>")), "bad.svg": Buffer.from(svgOf("<script/>")) };
 const calls = [];
 globalThis.host = { appHome: () => process.argv[2], exec: async (command, args, options) => {
   calls.push([command, args, options.on]);
-  return args[1].endsWith("gone.png") ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: `${bytes.toString("base64")}\n`, stderr: "" };
+  const file = files[args[1].slice(args[1].lastIndexOf("/") + 1)];
+  return file ? { code: 0, stdout: `${file.toString("base64")}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
 } };
 const view = new Mod();
 view.props = null;
 view.cards = {};
 view.pictures = {};
+view.pictureProblems = {};
+view.pictureBoxes = {};
 view.part = "card";
 view.slot = "vps/q";
 const ask = { id: "q", revision: 1, machine: "vps", artifact: "/c/d/card.md" };
-const body = "![The page](shot.png)\n![Lost](gone.png)";
+const body = "![The page](shot.png)\n![Lost](gone.png)\n![Plan](plan.svg)\n![Bad](bad.svg)\n![Old](old.bmp)";
 await view.loadPictures(ask, body, { notify: () => {} });
 assert.deepEqual(calls[0], ["base64", ["-i", "/c/d/shot.png"], "vps"]);
 const drawn = (node) => typeof node === "string" ? [node] : [...(node?.image ? [`image:${node.image}`] : []), ...(node?.kids ?? []).flatMap(drawn)];
 const shown = drawn(view.cardView(ask, body));
 const copy = "data/operator-attention-pictures/vps-q-1-shot.png";
 assert.ok(shown.includes(`image:${copy}`), shown.join("|"));
-assert.ok(shown.includes("Picture not shown: gone.png. Lost"), shown.join("|"));
+for (const words of ["Picture not shown: gone.png (the file cannot be read). Lost",
+  "Picture not shown: bad.svg (it has a <script> element). Bad",
+  "Picture not shown: old.bmp (not a PNG, JPEG, WebP, GIF or SVG file beside the card). Old"]) {
+  assert.ok(shown.some((text) => text.replace(/&#60;|\\/g, "").includes(words.replace(/[\\]/g, ""))), `${words}\n${shown.join("|")}`);
+}
+assert.ok(shown.includes("image:data/operator-attention-pictures/vps-q-1-plan.svg"), shown.join("|"));
+assert.ok(!shown.some((text) => text.startsWith("image:") && text.includes("bad.svg")));
+const sizes = (node) => [...(typeof node?.image === "string" ? [[node.width, node.height]] : []), ...(node?.kids ?? []).flatMap(sizes)];
+assert.deepEqual(sizes(view.cardView(ask, body)), [[720, 313], [720, 134]]);
 assert.deepEqual(readFileSync(`${process.argv[2]}/${copy}`), bytes);
 await view.close();
 assert.equal(existsSync(`${process.argv[2]}/${copy}`), false);
