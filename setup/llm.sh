@@ -868,12 +868,12 @@ sync_claude_interface_settings() {
 sync_codex_personal_hooks() {
   # Also the pending-inbox notice. Its command execs all the way down, because its script takes its parent to be
   # Codex. Off with AGENT_INBOX_MCP=0 and in Codex cloud sessions.
-  # Where a notice cannot work (recorded 2027-01-01, Codex 0.180.0):
+  # Where a notice does not run (recorded 2027-01-01, Codex 0.180.0):
   # - Work hosts, in Claude Code and Codex: custom user hooks are known not to load (checked 2026-12-30), and
   #   neither CLI's notice hooks are installed there.
   # - Dispatched Codex children run with `--disable hooks`, so only operator-launched sessions get these.
-  # - No repeated-call notice in Codex (off switch elsewhere: REPEAT_CALL_NOTICE=0): it tells a parent, only
-  #   dispatched children have one, and their hooks are off.
+  # - No repeated-call notice in Codex, not built (off switch elsewhere: REPEAT_CALL_NOTICE=0): it tells a
+  #   parent, only dispatched children have one, and their hooks are off.
   local hooks="$HOME/.codex/hooks.json"
   [[ "${MACHINE_CLASS:-personal}" == "work" ]] && return 0
   [[ -d "$HOME/.codex" ]] || return 0

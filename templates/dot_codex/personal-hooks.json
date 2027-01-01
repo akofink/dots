@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec sh -c '[ -z \"${CODEX_ENVIRONMENT_ID:-}\" ] || exit 0; s=\"$HOME/.codex/skills/agent-orchestrator/scripts/inbox-pending-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\" codex'",
+            "command": "exec sh -c '[ -z \"${CODEX_ENVIRONMENT_ID:-}${CODEX_CAAS_SESSION_ID:-}\" ] || exit 0; s=\"$HOME/.codex/skills/agent-orchestrator/scripts/inbox-pending-notice\"; [ -x \"$s\" ] || exit 0; exec \"$s\" codex'",
             "timeout": 5
           }
         ]
