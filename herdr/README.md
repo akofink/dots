@@ -351,6 +351,15 @@ taking the keyboard. Low-urgency asks, notices, finished agents, stalled tasks, 
 chat questions do not. Turn it off under Settings > Look, "Open Needs you for new decisions" (layout option
 `attention_auto_open`).
 
+**Stalled work** (on by default): when a stalled row appears, that machine's primary (its
+machine coordinator) gets one inbox message naming the task, the reason and its parent, which
+wakes it. The mod runs `bin/stall-notice` on the row's machine for this. A stall that clears and
+returns after more recorded activity is told again; a new wording of the same one is not. The
+primary's own task is left out. With no usable primary, or no dots or notes checkout there,
+nothing is sent and the next reading of stalled tasks (every five minutes) tries again. Turn it
+off under Settings > Look, "Tell the primary about stalled tasks" (layout option
+`attention_stall_notice`).
+
 **Auto-close** (on by default): when the open panel's last item is addressed, it closes at once. An
 answered or dismissed ask leaves the list as soon as akagent accepts it, so what you wait for is
 that one command, on the ask's machine. It stays open if you opened it empty, while an answer is

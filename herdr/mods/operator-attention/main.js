@@ -16,7 +16,7 @@ import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, figureProblem, figureBox, FIGURE_BOX, dialogSize, showsDetail, isWide, TEXT_WIDTH, UNREADABLE, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
-  commentNote, commentable,
+  commentNote, commentable, stallNoticeCommand, stallKey, chooseTell,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
 
@@ -107,7 +107,7 @@ const waitingAsk = (slot) => {
 function source(machine) {
   const key = machine ?? "";
   const fresh = { machine, asks: [], disabled: false, error: null, unread: 0, stalled: [], listeners: [],
-    polled: false, busy: 0, again: false, answered: [], delay: 0, retryAt: 0, good: 0, since: 0, stalledRead: 0 };
+    polled: false, busy: 0, again: false, answered: [], delay: 0, retryAt: 0, good: 0, since: 0, stalledRead: 0, told: [] };
   const kept = store.sources.get(key);
   if (!kept) store.sources.set(key, fresh);
   // The store outlives a reload, so a source made by an older version may lack newer fields.
@@ -133,6 +133,19 @@ function backOff(s) {
   s.delay = Math.min(s.delay * 2 || LOCAL_MS, MAX_WAIT_MS);
   s.retryAt = Date.now() + s.delay;
   s.again = false;
+}
+
+/**
+ * Sends each newly stalled row to the primary of its machine. One that could not be sent, also for
+ * want of a primary, is tried again with the next reading of stalled tasks.
+ */
+async function tellPrimary(s, machine) {
+  if (layoutOptions()?.attention_stall_notice === false) return;
+  const { fresh, told } = chooseTell(s.told, s.stalled);
+  s.told = told;
+  if (!fresh.length) return;
+  const result = await call(stallNoticeCommand(fresh), machine);
+  if (result.code === 0) s.told.push(...fresh.map(stallKey));
 }
 
 /**
@@ -177,7 +190,11 @@ async function poll(machine, { changed = false, force = false } = {}) {
         backOff(s);
       } else {
         Object.assign(s, { delay: 0, retryAt: 0, good: Date.now() });
-        if (wantStalled) s.stalled = parseJson(got.stalled, "stalled", s.stalled);
+        if (wantStalled) {
+          s.stalled = parseJson(got.stalled, "stalled", s.stalled);
+          // Not awaited: sending must not hold back the next reading.
+          if (got.stalled.code === 0) tellPrimary(s, machine);
+        }
       }
       // Asked for at most every five minutes, answered or not: a slow one must not fail every reading.
       if (wantStalled) s.stalledRead = turn;

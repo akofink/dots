@@ -27,6 +27,23 @@ export function pollResults(result, stalled) {
   return Object.fromEntries(names.map((name, i) =>
     [name, whole ? { code: Number(parts[i * 2 + 1]), stdout: parts[i * 2], stderr: result.stderr ?? "" } : failed]));
 }
+/** `bin/stall-notice` on the rows' machine, which tells that machine's primary. */
+export const stallNoticeCommand = (rows) => [AKAGENT[0], [...AKAGENT.slice(1, -1), "sh", "-c",
+  'exec "$HOME/dev/repos/dots/bin/stall-notice" "$1"', "sh",
+  JSON.stringify(rows.map(({ task_id, kind, detail, last_activity }) => ({ task_id, kind, detail, last_activity })))]];
+
+/** One stall, however akagent words it today: the task, the reason and the attempt or watcher. */
+export function stallKey(row) {
+  const named = ["agent_not_running", "execution_gone", "session_ended", "watcher_dead"].includes(row.kind);
+  return `${row.task_id} ${row.kind} ${named ? String(row.detail ?? "").split(" ")[0] : ""}`;
+}
+
+/** Which rows the primary was not told of. A stall that cleared is forgotten, so its return is new. */
+export function chooseTell(told, rows) {
+  const current = new Set(rows.map(stallKey));
+  const kept = told.filter((key) => current.has(key));
+  return { fresh: rows.filter((row) => !kept.includes(stallKey(row))), told: kept };
+}
 export const inboxArgv = () => [AKAGENT[0], ...AKAGENT.slice(1), "operator"];
 /** `task inspect` behind a pager, so the terminal stays until the person quits it. Read-only. */
 export const inspectArgv = (id) => ["sh", "-c", '"$@" 2>&1 | LESS= less', "sh", ...AKAGENT, "task", "inspect", id];
