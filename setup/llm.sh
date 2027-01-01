@@ -573,6 +573,12 @@ unlink_twg_skill_set() {
   done
 }
 
+# Earlier setups linked these on work machines; the files are retired.
+remove_retired_guidance_links() {
+  remove_symlink_if_points_to "$HOME/dev/AGENTS.bbc-core.md" "$notes_repo/agents/guidance"
+  remove_symlink_if_points_to "$HOME/dev/AGENTS.dss.md" "$notes_repo/agents/guidance"
+}
+
 unlink_notes_symlinks() {
   remove_symlink_if_points_to "$HOME/.agents/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.claude/AGENTS.md" "$notes_repo"
@@ -586,8 +592,7 @@ unlink_notes_symlinks() {
   done
   remove_symlink_if_points_to "$HOME/dev/CLAUDE.md" "$HOME/dev/AGENTS.md"
   remove_symlink_if_points_to "$HOME/dev/AGENTS.md" "$notes_repo"
-  remove_symlink_if_points_to "$HOME/dev/AGENTS.bbc-core.md" "$notes_repo"
-  remove_symlink_if_points_to "$HOME/dev/AGENTS.dss.md" "$notes_repo"
+  remove_retired_guidance_links
   remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovo/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$HOME/.config/dots/agents"
@@ -748,15 +753,7 @@ link_development_guidance() {
   if [[ -f "$dev_agents_template" ]]; then
     install_symlink "$dev_agents_template" "$HOME/dev/AGENTS.md"
   fi
-
-  if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
-    if [[ -f "$notes_repo/agents/guidance/bitbucket-core.md" ]]; then
-      install_symlink "$notes_repo/agents/guidance/bitbucket-core.md" "$HOME/dev/AGENTS.bbc-core.md"
-    fi
-    if [[ -f "$notes_repo/agents/guidance/dss.md" ]]; then
-      install_symlink "$notes_repo/agents/guidance/dss.md" "$HOME/dev/AGENTS.dss.md"
-    fi
-  fi
+  remove_retired_guidance_links
 }
 
 verify_notes_skill_set() {
@@ -1368,8 +1365,7 @@ else
     unlink_twg_skill_set "$twg_dest"
   done
 
-  remove_symlink_if_points_to "$HOME/dev/AGENTS.bbc-core.md" "$notes_repo"
-  remove_symlink_if_points_to "$HOME/dev/AGENTS.dss.md" "$notes_repo"
+  remove_retired_guidance_links
   remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovo/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.rovodev/AGENTS.md" "$HOME/.config/dots/agents"

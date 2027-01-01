@@ -25,8 +25,6 @@ printf 'agent instructions\n' > "$notes_repo/agents/global-agent.md"
 printf '# Standing directions\n\n## d-all123\n\n- scope: everywhere\n- text: Verify changes before delivery.\n' > "$notes_repo/agents/directions.md"
 printf 'personal development guidance\n' > "$notes_repo/agents/guidance/dev-root-personal.md"
 printf 'work development guidance\n' > "$notes_repo/agents/guidance/dev-root-work.md"
-printf 'Bitbucket Cloud core guidance\n' > "$notes_repo/agents/guidance/bitbucket-core.md"
-printf 'DSS guidance\n' > "$notes_repo/agents/guidance/dss.md"
 printf 'export default function () {}\n' > "$notes_repo/agents/pi-extensions/disable-animations.ts"
 printf 'export default function () {}\n' > "$notes_repo/agents/pi-extensions/pi-event-monitor.ts"
 mkdir -p "$notes_repo/agents/pi-agents"
@@ -172,6 +170,21 @@ printf 'hand-written\n' > "$home/dev/CLAUDE.md"
 run_setup
 test "$(cat "$home/dev/CLAUDE.md")" = hand-written
 rm "$home/dev/CLAUDE.md"
+# Links to the retired guidance files are removed; a link elsewhere and a real file of that name stay.
+for retired_guidance in "AGENTS.bbc-core.md bitbucket-core.md" "AGENTS.dss.md dss.md"; do
+  read -r link_name source_name <<< "$retired_guidance"
+  ln -s "$notes_repo/agents/guidance/$source_name" "$home/dev/$link_name"
+  run_setup
+  test ! -L "$home/dev/$link_name"
+  ln -s "$tmpdir/elsewhere" "$home/dev/$link_name"
+  run_setup
+  test "$(readlink "$home/dev/$link_name")" = "$tmpdir/elsewhere"
+  rm "$home/dev/$link_name"
+  printf 'my own guidance\n' > "$home/dev/$link_name"
+  run_setup
+  test "$(cat "$home/dev/$link_name")" = 'my own guidance'
+  rm "$home/dev/$link_name"
+done
 test "$(jq -r .autoMemoryEnabled "$home/.claude/settings.json")" = false
 test "$(jq -r .permissions.defaultMode "$home/.claude/settings.json")" = auto
 test "$(jq -r .theme "$home/.claude/settings.json")" = auto
@@ -216,6 +229,11 @@ ln -s "$notes_repo/agents/claude/test-writer.md" "$agent_link"
 mkdir -p "$home/.codex"
 printf 'model = "previous-model"\n' > "$home/.codex/config.toml"
 
+# An earlier setup linked these; notes no longer has their targets.
+mkdir -p "$home/dev"
+ln -s "$notes_repo/agents/guidance/bitbucket-core.md" "$home/dev/AGENTS.bbc-core.md"
+printf 'my own guidance\n' > "$home/dev/AGENTS.dss.md"
+
 env \
   HOME="$home" \
   DOTS_REPO="$repo_root" \
@@ -240,8 +258,10 @@ jq -e '(.sandbox.excludedCommands | index("liaison-relay *")) == null' "$home/.c
 jq -e '.sandbox.filesystem.allowWrite | index("~/dev")' "$home/.claude/settings.json" >/dev/null
 test "$(readlink "$home/dev/AGENTS.md")" = "$notes_repo/agents/guidance/dev-root-work.md"
 test ! -e "$home/dev/CLAUDE.md" && test ! -L "$home/dev/CLAUDE.md"
-test "$(readlink "$home/dev/AGENTS.bbc-core.md")" = "$notes_repo/agents/guidance/bitbucket-core.md"
-test "$(readlink "$home/dev/AGENTS.dss.md")" = "$notes_repo/agents/guidance/dss.md"
+test ! -L "$home/dev/AGENTS.bbc-core.md"
+test "$(cat "$home/dev/AGENTS.dss.md")" = 'my own guidance'
+rm "$home/dev/AGENTS.dss.md"
+ln -s "$notes_repo/agents/guidance/dss.md" "$home/dev/AGENTS.dss.md"
 test "$(readlink "$home/.pi/agent/skills/work-identity")" = "$notes_repo/agents/skills/work-identity"
 for skill_root in .claude/skills .codex/skills .pi/agent/skills; do
   test "$(readlink "$home/$skill_root/twg")" = "$home/.agents/skills/twg"
@@ -286,8 +306,8 @@ test ! -e "$home/.codex/rules/work.rules"
 test "$(jq -c .sandbox "$home/.claude/settings.json")" = null
 test "$(jq -r .theme "$home/.claude/settings.json")" = auto
 assert_retired_rules
-test ! -e "$home/dev/AGENTS.bbc-core.md"
-test ! -e "$home/dev/AGENTS.dss.md"
+test ! -L "$home/dev/AGENTS.bbc-core.md"
+test ! -L "$home/dev/AGENTS.dss.md"
 test ! -e "$home/.rovodev/AGENTS.md"
 test ! -e "$home/.rovodev/config.yml"
 test ! -e "$home/.agents/skills/atlas-updates"

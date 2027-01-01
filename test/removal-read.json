@@ -279,7 +279,7 @@
     "<top level>": ["f3416fa4bb4a6bf0", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
   "setup/llm.sh": {
-    "<top level>": ["b4cf2c4e7fc9ec63", "notes-unused-apply-akwin-20270101 reader (Claude Sonnet)", "2027-01-01"],
+    "<top level>": ["a47cae284a005ffd", "retire-guidance-links-akwin-20270101 reader (Claude Sonnet)", "2027-01-01"],
     "backup_codex_config": ["84501109e0e9ef7d", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "create_codex_config": ["0595148e30383035", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "install_codex_config": ["cb19e9ba7d8b9630", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
