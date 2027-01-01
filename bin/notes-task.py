@@ -72,7 +72,8 @@ repository, a FIFO, ...), so that one is not walked again until that entry or th
 a prune, or alone as `notes-task reclaim`, unless NOTES_TASK_ENABLE_PRUNE=0 turns cleanup off. It
 deletes on Linux, where write leases keep a file that is opened during removal, and on macOS, where
 the filesystem must first show that it refuses to unlink a file any process has open or mapped
-(unlinkat AT_NODELETEBUSY); elsewhere every recovery checkout stays. A checkout goes only when it is
+(unlinkat AT_NODELETEBUSY), and each file loses its write permission before it is checked and removed (see
+`seal` for what that does not stop); elsewhere every recovery checkout stays. A checkout goes only when it is
 on docs/<name> with its tip held by origin, clean, byte-identical to that tip
 (ignored evidence is archived first), unowned, outside panes, not open or mapped by any
 process, and with no mount, FIFO, extended attribute (beyond those macOS sets itself) or ACL
@@ -3867,14 +3868,16 @@ def remove_empty_tree(folder):
             pass  # something is still in it
 
 
-def return_quarantined(path, holding):
-    """Undo the renames of a run that stopped before removing what it had set aside."""
+def return_quarantined(path, holding, signatures):
+    """Undo the renames and seals of a run that stopped before removing what it had set aside."""
     discard_busy_probe(holding)
     if not os.path.lexists(holding):
         return
     if not holding.is_symlink() and holding.is_dir():
         for held in map(Path, list(tree_files(holding))):
             rel = held.relative_to(holding).as_posix()
+            if signatures.get(rel):
+                unseal(held, signatures[rel])  # also one that cannot go back and stays here
             if not linked_parent(path, rel):
                 (path / rel).parent.mkdir(parents=True, exist_ok=True)
                 put_back(held, path / rel)
@@ -3887,7 +3890,8 @@ def recover_staged(path, tip):
     """Return what a stopped run set aside, then the pointer; give the deletion record, if there is one."""
     record = read_manifest(path, tip)
     if record is not None:
-        return_quarantined(path, path.parent / record["holding"])  # it may hold the pointer itself
+        signatures = {**record["files"], ".git": record.get("pointer")}  # it may hold the pointer itself
+        return_quarantined(path, path.parent / record["holding"], signatures)
     restore_pointer(path)
     return record
 
@@ -3961,7 +3965,7 @@ def restore_pointer(path):
         publish_pointer(path, os.fsencode(f"gitdir: {registered_admin(path)}\n"))
 
 
-def remove_emptied_folder(path, admin, holding):
+def remove_emptied_folder(path, admin, holding, tip):
     """Remove the folders of a checkout with no file left. The pointer goes last and comes back if it cannot."""
     for directory, _, _ in os.walk(path, topdown=False, onerror=raise_walk_error):
         if unpreserved_attributes(directory):
@@ -3973,6 +3977,8 @@ def remove_emptied_folder(path, admin, holding):
     content = pointer.read_bytes()
     if Path(os.path.normpath(path / os.fsdecode(content).removeprefix("gitdir:").strip())) != admin:
         raise Hold("its Git pointer names something else")
+    if sys.platform == "darwin":  # where the pointer is sealed: a stopped run reads its permissions here
+        write_record(path, {**read_manifest(path, tip), "pointer": signature}, os.replace)
     try:
         unlink_unchanged(pointer, signature, holding / ".git", busy_probe(holding))
         os.rmdir(path)
@@ -4004,7 +4010,7 @@ def finish_reclaim(path, tip):
     pin_checkout_state(admin, path.name, tip)
     if path.is_dir():
         restore_pointer(path)
-        remove_emptied_folder(path, admin, holding)
+        remove_emptied_folder(path, admin, holding, tip)
     git("worktree", "remove", str(path))  # the folder is gone, so this only drops the registration
     verified_manifest(path).unlink(missing_ok=True)
     for folder in (path.parent, ROOT / RETIRED_DIR / path.parent.name):
@@ -4048,12 +4054,69 @@ def discard_busy_probe(holding):
         raise Hold(f"a file set aside during deletion cannot be put back; it is in {probes}")
 
 
+WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+
+
+def set_mode(file, signature, change):
+    """Give `file` the mode `change(mode now)` if it is still the regular file `signature` describes, whatever its mode.
+
+    Through a descriptor that follows no link, closed again before anything asks whether the file is in use.
+    """
+    descriptor = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_ino != signature[0]:
+            raise Hold("a file was replaced during deletion")
+        wanted = change(info)
+        if wanted != info.st_mode:
+            os.fchmod(descriptor, stat.S_IMODE(wanted))
+            if os.fstat(descriptor).st_mode != wanted:
+                raise Hold("a file's permissions did not change as asked")
+        return wanted
+    finally:
+        os.close(descriptor)
+
+
+def seal(held, signature):
+    """Take write permission off a file set aside for deletion (macOS), and return the mode it has until then.
+
+    An open for writing that starts after this is refused by any name, folder descriptor or inode path. This
+    narrows the time in which a finished save can be lost; it does not close it. Still possible: an open already
+    under way when the permission goes, a process that gives the permission back or is root, and another file
+    renamed over `held` after the last comparison. A file with a second name is not sealed, since the mode is
+    shared with that name: a save through `held` is then still in the file under the other name.
+    """
+    def sealed(info):
+        if info.st_mode != signature[1]:
+            raise Hold("a file was replaced during deletion")
+        return info.st_mode if info.st_nlink > 1 else info.st_mode & ~WRITE_BITS
+
+    try:
+        return set_mode(held, signature, sealed)
+    except OSError as error:
+        raise Hold(f"a file's write permission cannot be taken away ({error.strerror})")
+
+
+def unseal(held, signature):
+    """Give a file that is kept after all the permissions recorded in `signature`, if the seal is all that changed."""
+    if sys.platform != "darwin":
+        return
+    info = held.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_ino != signature[0] \
+            or info.st_mode != signature[1] & ~WRITE_BITS or info.st_mode == signature[1]:
+        return  # never sealed, or someone else's change, which stays as it is
+    try:
+        set_mode(held, signature, lambda _: signature[1])
+    except (Hold, OSError) as error:
+        raise Hold(f"a file set aside during deletion cannot be given its permissions back; it is in {held} ({error})")
+
+
 def require_closed(held, probe):
     """Prove that no process, of any account, has `held` open or mapped (macOS).
 
     A second name is removed with AT_NODELETEBUSY, leaving `held`, a name in a private folder that
     nothing else has. A write through an open that ended before this lands before the comparison
-    that follows, and nothing can write after it.
+    that follows. `seal`, called first, refuses most opens that could write after it, and names the rest.
     """
     try:
         os.link(held, probe, follow_symlinks=False)
@@ -4084,8 +4147,9 @@ def unlink_unchanged(file, signature, held, probe):
 
     It moves to `held` first, so what is checked is what gets removed even if another file
     was saved over the old name. A regular file is also held under a write lease on Linux, so an
-    open that arrived meanwhile shows as a broken lease and is given its file back; on macOS it is
-    proven closed before the comparison, and its removal is refused while anything opens it.
+    open that arrived meanwhile shows as a broken lease and is given its file back; on macOS it loses
+    its write permission and is proven closed before the comparison, and its removal is refused while
+    anything has it open. A file that is kept gets its permissions back before its name.
     """
     info = file.lstat()
     if entry_signature(info) != signature:
@@ -4101,11 +4165,14 @@ def unlink_unchanged(file, signature, held, probe):
             rename_no_replace(file, held)
         except FileExistsError:
             raise Hold("something already has the name a file is set aside under")
+        mode = signature[1]
         try:
             if regular and not leased:
+                mode = seal(held, signature)  # first, so that an open from before it shows in the proof
                 require_closed(held, probe)
             moved = entry_signature(held.lstat())
-            if moved[:4] + moved[5:] != signature[:4] + signature[5:]:  # renaming and linking change ctime
+            expected = [signature[0], mode, *signature[2:]]
+            if moved[:4] + moved[5:] != expected[:4] + expected[5:]:  # renaming and linking change ctime
                 raise Hold("a file was replaced during deletion")
             if unpreserved_attributes(held):  # written by name since the check; no name leads here now
                 raise Hold("has extended attributes that nothing would restore")
@@ -4126,6 +4193,7 @@ def unlink_unchanged(file, signature, held, probe):
                         and os.path.samestat(second.lstat(), held.lstat()):
                     second.unlink()  # stopped between the two steps of the proof
             if os.path.lexists(held):
+                unseal(held, signature)
                 put_back(held, file)
             raise
 

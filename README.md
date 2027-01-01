@@ -227,11 +227,17 @@ another process has open, or opens during removal, is kept. On Linux, `/proc` an
 and mapped files. On macOS, `lsof` checks this account's processes, and each file is removed with
 `unlinkat(AT_NODELETEBUSY)`, which the filesystem refuses while any process of any account has the file
 open or mapped. A real run there first proves the filesystem honours that refusal and deletes nothing
-where it does not; a dry run skips that proof. A file opened only to watch for changes, as Spotlight
-does, does not keep its checkout, and nor do the attributes macOS sets itself, such as provenance and
-quarantine. An ordinary account cannot see every process's working directory, so one it cannot see can
-lose an emptied folder. To preview, then clear a backlog down to what changed in the last day, when no
-agents are publishing:
+where it does not; a dry run skips that proof. Each file also loses its write permission just before it
+is checked and removed, so a process that tries to open it for writing from then on is refused. A file
+that is kept gets the permission back, after a stopped run at the next `reclaim` or `open`, and one that
+cannot get it back is reported. This narrows the time in which a finished save can be lost on
+macOS and does not close it. What remains: an open already under way at that moment, a process that
+restores the permission itself or is root, and another file renamed over the private name a file has
+while it is removed. A file with a second hard link keeps its permission, and a late save to it stays
+under the other name. A file opened only to watch for changes, as Spotlight does, does not keep its
+checkout, and nor do the attributes macOS sets itself, such as provenance and quarantine. An ordinary
+account cannot see every process's working directory, so one it cannot see can lose an emptied folder. To
+preview, then clear a backlog down to what changed in the last day, when no agents are publishing:
 
 ```sh
 NOTES_TASK_RECLAIM_MAX_BYTES=0 notes-task reclaim --dry-run --verbose

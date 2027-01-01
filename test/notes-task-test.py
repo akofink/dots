@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import runpy
 import select
 import shlex
 import shutil
@@ -3848,23 +3849,19 @@ elif save:
     @darwin_only
     def test_macos_reclaim_keeps_a_file_opened_after_it_was_proven_closed(self):
         path = self.retire("opened-late")
-        late = f"""
-import atexit, subprocess
-SAVER = {self.SAVER!r}
+        late = """
 closed, holders = scope["require_closed"], []
 def opened_after(held, probe):
     closed(held, probe)
     if held.name == "opened-late.md":
-        holder = subprocess.Popen([sys.executable, "-c", SAVER, str(held), "open", "save"],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        assert holder.stdout.readline() == "ready\\n"
-        holders.append(holder)
-atexit.register(lambda: [holder.communicate() for holder in holders])  # it saves once reclaim is done
+        holders.append(open(held))  # for reading: one for writing is refused by then
 scope["require_closed"] = opened_after
 """
         result = self.killed_reclaim(path, late, "--verbose")
         self.assertIn("a process opened a file during deletion", result.stdout + result.stderr)
-        self.assertEqual((self.staged("opened-late") / "opened-late.md").read_text(), self.SAVED)
+        kept = self.staged("opened-late") / "opened-late.md"
+        self.assertEqual(kept.read_text(), "report\n")
+        self.assertEqual(stat.S_IMODE(kept.stat().st_mode), 0o644)
 
     # A browser that a test downloads is a macOS app bundle. macOS gives a few of a bundle's files (PkgInfo, those
     # under *.lproj and _CodeSignature) no second name outside a bundle, and proving a file closed takes one:
@@ -3961,6 +3958,177 @@ os.link = refused
         self.assertEqual(self.left_set_aside(), [])
         self.settle("unprovable")
         self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+
+    # A finished save used to vanish when it was made between the proof that a file is closed and its removal. macOS
+    # has no lease to stop it, so each file loses its write permission first (`seal`). That narrows the gap only.
+    def retire_with_modes(self, name):
+        """A checkout whose files have permissions no default would give back: {file in it: its mode}."""
+        path = self.retire_with_bundle(name)
+        modes = {f"{name}.md": 0o664, f"{self.BUNDLE}/PkgInfo": 0o620, "tmp/shot.txt": 0o444}
+        for rel, mode in modes.items():
+            (path / rel).chmod(mode)
+        return path, modes
+
+    @darwin_only
+    def test_macos_reclaim_refuses_an_open_for_writing_once_a_file_is_proven_closed(self):
+        path, modes = self.retire_with_modes("sealed")
+        late = """
+import errno
+closed, sealed, folders = scope["require_closed"], scope["seal"], {}
+def seal(held, signature):
+    folders[held] = os.open(held.parent, os.O_RDONLY)  # a folder handle from before the seal
+    return sealed(held, signature)
+def write_late(held, probe):
+    closed(held, probe)
+    for how, name, folder in (("path", held, None), ("folder", held.name, folders[held])):
+        for flags in (os.O_WRONLY, os.O_RDWR | os.O_TRUNC):
+            try:
+                os.close(os.open(name, flags, dir_fd=folder))
+                print("opened", how, held.name)
+            except PermissionError as error:
+                assert error.errno == errno.EACCES
+                print("refused", how, held.name)
+scope["seal"], scope["require_closed"] = seal, write_late
+"""
+        result = self.killed_reclaim(path, late)
+        self.assertIn("reclaim 1 of 1", result.stdout, result.stderr)
+        self.assertNotIn("opened ", result.stdout)
+        for name in [*(Path(rel).name for rel in modes), ".git"]:
+            for how in ("path", "folder"):
+                self.assertEqual(result.stdout.count(f"refused {how} {name}\n"), 2, name)
+
+    @darwin_only
+    def test_a_reclaim_stopped_while_a_file_is_sealed_gives_its_permissions_back(self):
+        for index, target in enumerate(("tracked", "bundle", "read-only", "pointer")):
+            for command in ("reclaim", "open"):
+                with self.subTest(target, command=command):
+                    name = f"sealed-{index}-{command}"
+                    path, modes = self.retire_with_modes(name)
+                    if target == "pointer":
+                        rel, mode = ".git", 0o640
+                        (path / rel).chmod(mode)
+                    else:
+                        rel, mode = list(modes.items())[("tracked", "bundle", "read-only").index(target)]
+                    die = f"""
+sealed = scope["seal"]
+def die_sealed(held, signature):
+    mode = sealed(held, signature)
+    if signature[0] == {(path / rel).stat().st_ino}:  # not by name: earlier cases left checkouts like this one
+        os._exit(9)
+    return mode
+scope["seal"] = die_sealed
+"""
+                    result = self.killed_reclaim(path, die, "--verbose")
+                    self.assertEqual(result.returncode, 9, result.stdout + result.stderr)
+                    [held] = self.set_aside(name)
+                    self.assertEqual(stat.S_IMODE(held.stat().st_mode), mode & ~0o222)
+                    if command == "reclaim":
+                        path = self.settle(name)
+                    else:
+                        path = Path(self.tool("open", name).stdout.strip())
+                        self.assertEqual(self.git(path, "status", "--porcelain"), "")
+                    self.assertEqual(stat.S_IMODE((path / rel).stat().st_mode), mode)
+                    self.assertEqual(self.left_set_aside(), [])
+                    if command == "reclaim":
+                        self.assertIn(f"reclaim {name} (docs/{name}", self.tool("reclaim").stdout)
+
+    @darwin_only
+    def test_a_sealed_file_that_cannot_go_back_still_gets_its_permissions_back(self):
+        path, modes = self.retire_with_modes("sealed-stuck")
+        die = """
+sealed = scope["seal"]
+def die_sealed(held, signature):
+    mode = sealed(held, signature)
+    if held.name == "PkgInfo":
+        os._exit(9)
+    return mode
+scope["seal"] = die_sealed
+"""
+        self.assertEqual(self.killed_reclaim(path, die).returncode, 9)
+        [held] = self.set_aside("sealed-stuck")
+        rel = f"{self.BUNDLE}/PkgInfo"
+        folder = (self.staged("sealed-stuck") / rel).parent
+        folder.rename(self.root / "moved-away")
+        folder.symlink_to(self.root / "moved-away")
+        self.assertIn("cannot be put back", self.tool("reclaim", "--verbose").stdout)
+        self.assertEqual(stat.S_IMODE(held.stat().st_mode), modes[rel])
+
+    @darwin_only
+    def test_macos_reclaim_gives_every_kept_file_its_permissions_back(self):
+        for index in range(3):
+            name = f"held-modes-{index}"
+            path, modes = self.retire_with_modes(name)
+            rel, mode = list(modes.items())[index]
+            with self.subTest(rel):
+                result = self.killed_reclaim(path, self.refuse_a_second_name(rel), "--verbose")
+                self.assertIn("macOS refuses a file a second name", result.stdout + result.stderr)
+                self.assertEqual(stat.S_IMODE((self.staged(name) / rel).stat().st_mode), mode)
+                self.assertEqual(stat.S_IMODE((self.settle(name) / rel).stat().st_mode), mode)
+                self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+
+    def refuse_a_second_name(self, rel):
+        every = "for part in pathlib.Path(target).parts):"
+        self.assertIn(every, self.REFUSE_EVERY_SECOND_NAME)
+        return self.REFUSE_EVERY_SECOND_NAME.replace(
+            every, f"{every[:-1]} and pathlib.Path(source).name == {Path(rel).name!r}:")
+
+    @darwin_only
+    def test_macos_reclaim_keeps_a_file_it_cannot_seal(self):
+        path, _ = self.retire_with_modes("unsealable")
+        for refusal in ('raise PermissionError(1, "Operation not permitted")', "pass"):
+            with self.subTest(refusal):
+                result = self.killed_reclaim(path, f"def fchmod(*args): {refusal}\nos.fchmod = fchmod\n", "--verbose")
+                self.assertRegex(result.stdout, "write permission cannot be taken away|permissions did not change")
+                self.assertIn("reclaim 0 of 1", result.stdout)
+                self.assertEqual(self.left_set_aside(), [])
+                path = self.settle("unsealable")
+                self.assertEqual(stat.S_IMODE((path / "unsealable.md").stat().st_mode), 0o664)
+
+    @darwin_only
+    def test_macos_reclaim_keeps_a_file_whose_permissions_cannot_be_given_back(self):
+        path, modes = self.retire_with_modes("unrestored")
+        stuck = self.refuse_a_second_name("unrestored.md") + """
+fchmod = os.fchmod
+def only_take_away(descriptor, mode):
+    if mode & 0o222:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+    fchmod(descriptor, mode)
+os.fchmod = only_take_away
+"""
+        for _ in range(2):  # the run that sealed it, then one that finds it sealed
+            result = self.killed_reclaim(path, stuck, "--verbose")
+            self.assertIn("cannot be given its permissions back", result.stdout + result.stderr)
+            self.assertIn("reclaim 0 of 1", result.stdout)
+            [held] = self.set_aside("unrestored")
+            self.assertEqual((held.name, held.read_text()), ("unrestored.md", "report\n"))
+        file = self.settle("unrestored") / "unrestored.md"
+        self.assertEqual(file.read_text(), "report\n")
+        self.assertEqual(stat.S_IMODE(file.stat().st_mode), modes["unrestored.md"])
+        self.assertEqual(self.left_set_aside(), [])
+
+    @darwin_only
+    def test_macos_reclaim_leaves_the_permissions_of_a_file_with_a_second_name(self):
+        path = self.retire("two-names")
+        other = self.root / "second-name.md"
+        os.link(path / "two-names.md", other)
+        other.chmod(0o664)
+        self.assertIn("reclaim 1 of 1", self.tool("reclaim").stdout)
+        self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0o664)
+        self.assertEqual(other.read_text(), "report\n")
+
+    @darwin_only
+    def test_sealing_never_follows_a_link(self):
+        scope = runpy.run_path(str(TOOL), run_name="driver")
+        target, link = self.root / "target", self.root / "link"
+        target.write_text("kept\n")
+        target.chmod(0o664)
+        link.symlink_to(target)
+        for signature in (scope["entry_signature"](link.lstat()), scope["entry_signature"](target.stat())):
+            with self.assertRaises(scope["Hold"]):
+                scope["seal"](link, signature)
+            scope["unseal"](link, signature)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o664)
 
     def killed_reclaim(self, path, patch_body, *flags, command="reclaim", launcher=()):
         """Run the real reclaim in a process that `patch_body` kills or disturbs partway."""
