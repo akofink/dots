@@ -1,7 +1,0 @@
-name: bbc-streamhub-events
-root: ~/dev/repos/bbc-streamhub-events
-
-windows:
-  - zsh:
-  - vim: vim
-  - docker:

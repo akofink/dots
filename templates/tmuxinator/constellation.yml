@@ -1,6 +1,0 @@
-name: constellation
-root: ~/dev/repos/constellation
-
-windows:
-  - zsh:
-  - vim: vim

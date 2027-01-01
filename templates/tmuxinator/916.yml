@@ -1,8 +1,0 @@
-name: 916
-root: ~/tmp
-
-windows:
-  - a:
-      root: a
-  - b:
-      root: b

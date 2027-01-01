@@ -1,7 +1,0 @@
-name: bb-docs
-root: ~/dev/repos/bb-docs
-
-windows:
-  - zsh:
-  - vim: vim
-  - docs: atlas dac watch -p 8081

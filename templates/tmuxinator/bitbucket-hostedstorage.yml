@@ -1,7 +1,0 @@
-name: bitbucket-hostedstorage
-root: ~/dev/repos/bitbucket-hostedstorage
-
-windows:
-  - zsh:
-  - vim: vim
-  - docker:

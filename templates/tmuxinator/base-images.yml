@@ -1,7 +1,0 @@
-name: base-images
-root: ~/dev/repos/base-images
-
-windows:
-  - zsh:
-  - vim: vim
-  - docker:

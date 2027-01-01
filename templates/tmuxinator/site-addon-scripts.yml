@@ -1,6 +1,0 @@
-name: site-addon-scripts
-root: ~/dev/repos/site-addon-scripts
-
-windows:
-  - zsh:
-  - vim: vim

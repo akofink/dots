@@ -1,7 +1,0 @@
-name: tlt-services
-root: ~/dev/repos/atlassian/tlt-services
-
-windows:
-  - zsh:
-  - vim: vim
-  - docker:

@@ -1,8 +1,0 @@
-name: sandbox
-root: ~/dev/sandbox
-
-windows:
-  - zsh:
-  - vim:
-    - nvm use --lts
-    - vim

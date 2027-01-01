@@ -1,7 +1,0 @@
-name: bbc-mesh
-root: ~/dev/repos/bbc-mesh
-
-windows:
-  - zsh:
-  - vim: vim
-  - docker:

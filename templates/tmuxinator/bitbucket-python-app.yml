@@ -1,7 +1,0 @@
-name: bitbucket-python-app
-root: ~/dev/repos/bitbucket-python-app
-
-windows:
-  - zsh:
-  - vim: vim
-  - docker:

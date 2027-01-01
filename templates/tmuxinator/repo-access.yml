@@ -1,7 +1,0 @@
-name: repo-access
-root: ~/dev/repos/repo-access
-
-windows:
-  - zsh:
-  - vim: vim
-  - docker:

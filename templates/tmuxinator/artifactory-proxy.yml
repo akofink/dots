@@ -1,6 +1,0 @@
-name: artifactory-proxy
-root: ~/dev/repos/artifactory-proxy
-
-windows:
-  - zsh:
-  - vim: vim
