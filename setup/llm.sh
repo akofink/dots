@@ -442,9 +442,17 @@ unlink_pi_agents() {
 
 seed_pi_subagent_settings() {
   # Seed only: preserve operator/project configuration on subsequent setup runs.
-  if [[ ! -e "$HOME/.pi/agent/subagents.json" && ! -L "$HOME/.pi/agent/subagents.json" ]]; then
-    eval_template "$DOTS_REPO/templates/dot_pi/agent/subagents.json" "$HOME/.pi/agent/subagents.json" ''
+  local settings="$HOME/.pi/agent/subagents.json" updated
+  if [[ ! -e "$settings" && ! -L "$settings" ]]; then
+    eval_template "$DOTS_REPO/templates/dot_pi/agent/subagents.json" "$settings" ''
+    return 0
   fi
+  # A file that still holds both old seeded limits (2 helpers, 12 turns) gets the new ones; anything else stays.
+  [[ -f "$settings" && ! -L "$settings" ]] || return 0
+  jq -e '.maxConcurrent == 2 and .defaultMaxTurns == 12' "$settings" >/dev/null 2>&1 || return 0
+  updated=$(jq '.maxConcurrent = 4 | .defaultMaxTurns = 30' "$settings") || return 0
+  printf '%s\n' "$updated" >"$settings"
+  echo "Raised the Pi subagent limits to 4 at once and 30 turns."
 }
 
 seed_agent_workflow_defaults() {

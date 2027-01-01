@@ -198,9 +198,14 @@ test "$(readlink "$home/.pi/agent/AGENTS.md")" = "$home/.config/dots/agents/glob
 test "$(readlink "$home/.pi/agent/extensions/disable-animations.ts")" = "$notes_repo/agents/pi-extensions/disable-animations.ts"
 test "$(readlink "$home/.pi/agent/extensions/pi-event-monitor.ts")" = "$notes_repo/agents/pi-extensions/pi-event-monitor.ts"
 test "$(readlink "$home/.pi/agent/agents/bounded-investigator.md")" = "$notes_repo/agents/pi-agents/bounded-investigator.md"
-test "$(jq -r .maxConcurrent "$home/.pi/agent/subagents.json")" = 2
+test "$(jq -r .maxConcurrent "$home/.pi/agent/subagents.json")" = 4
+test "$(jq -r .defaultMaxTurns "$home/.pi/agent/subagents.json")" = 30
 test "$(jq -r .midRunUpdates "$home/.pi/agent/subagents.json")" = false
 jq -e '.excludedExtensionPackages | index("npm:@gotgenes/pi-subagents@23.4.0")' "$home/.pi/agent/subagents.json" >/dev/null
+# The old seeded limits are raised, keeping other keys; the custom value below stays.
+printf '{"maxConcurrent":2,"defaultMaxTurns":12,"customSetting":"preserve-me"}\n' > "$home/.pi/agent/subagents.json"
+run_setup
+jq -e '. == {maxConcurrent:4, defaultMaxTurns:30, customSetting:"preserve-me"}' "$home/.pi/agent/subagents.json" >/dev/null
 printf '{"maxConcurrent":7,"customSetting":"preserve-me"}\n' > "$home/.pi/agent/subagents.json"
 
 for skill_root in .agents/skills .claude/skills .codex/skills .pi/agent/skills .rovodev/skills dev/.rovodev/skills; do

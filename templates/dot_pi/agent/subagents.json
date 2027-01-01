@@ -1,6 +1,6 @@
 {
-  "maxConcurrent": 2,
-  "defaultMaxTurns": 12,
+  "maxConcurrent": 4,
+  "defaultMaxTurns": 30,
   "wrapUpTurns": 2,
   "consumedSessionRetentionMinutes": 5,
   "unconsumedSessionRetentionMinutes": 30,
