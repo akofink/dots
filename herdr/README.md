@@ -214,10 +214,11 @@ back.
 ## resources: CPU and memory of each machine
 
 Setup installs `mods/resources`. One button in the tab row (also "Toggle the Machines panel" in the
-command palette) shows a panel with a card for this computer and for each machine in `hc machine ls`:
-CPU and memory as a percentage and a bar, with a short history line. A click on a card adds cores,
-load and swap. A figure of 80% or more is marked "▲ high", 95% or more "▲ very high". A machine that
-does not answer says so and keeps no figures.
+command palette) shows a panel with a card for this computer and for each paired machine that `hc machine ls`
+reports as connected: CPU and memory as a percentage and a bar, with a short history line. A click
+on a card adds cores, load and swap. A figure of 80% or more is marked "▲ high", 95% or more "▲ very high".
+An offline or removed machine has no card; on reconnect its card returns with fresh readings. If a
+connected machine's stats command fails, its card says so and shows no figures.
 
 The panel takes the place of the Files and Changes panel and its two buttons. The layout's `panel`
 node is replaced, and the app's `workspace.panels` choice (the welcome screen's "Choose your panels")
@@ -225,8 +226,9 @@ is emptied; both are remembered. That choice is app-wide, so shipped layouts los
 A `panel` changed by hand is kept, with its buttons. To bind a key, use `resources.toggle`:
 `layout.toggle` may show a panel that is not reading.
 
-Only an open panel runs anything: every 5 seconds, one read-only `sh` script on each machine through
-herdr-core, at most one at a time per machine, ended after 8 seconds. A closed panel has no timer.
+Only an open panel runs anything: every 5 seconds it reads the local core's machine list and runs a
+read-only `sh` script on each connected machine through herdr-core, at most one at a time per machine,
+ended after 8 seconds. A closed panel has no timer.
 While the window is minimized,
 covered or on a sleeping display it asks nothing. After a machine fails to answer, the wait doubles
 up to a minute.
@@ -361,9 +363,11 @@ the window is in front and the panel stays closed, and sets the Dock badge on ma
 one plays no sound and posts no toast, but still counts in the bell and the badge.
 
 It is trusted code with command access. It runs `akagent operator list|threads|status|answer|
-dismiss|ack-fyi|listeners` and `akagent task stalled|inspect` here and, through herdr-core, on connected machines,
-watches akagent's local message folder and also polls every 10 seconds (the watch does not fire for a
-WSL folder), reads the card files asks name, and starts
+dismiss|ack-fyi|listeners` and `akagent task stalled|inspect` here and, through herdr-core, on connected machines.
+It watches akagent's local message folder and also polls it every 10 seconds (the watch does not fire
+for a WSL folder). It checks `hc machine ls` on its 20-second remote poll: offline and removed
+machines contribute no items, even if Herdr still has their agent and terminal records. Asks and
+stalled tasks are read fresh when the machine reconnects. It reads the card files asks name, and starts
 `akagent operator` in a terminal for "Open inbox". Listing asks also closes expired ones and files
 other messages into threads, as `akagent operator` does. It keeps no store of its own and never
 answers without a click.

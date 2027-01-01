@@ -79,9 +79,12 @@ export const v_flex = () => element("v_flex");
 export const h_flex = () => element("h_flex");
 JS
 cat > "$tmp/run/node_modules/herdr/index.js" <<'JS'
-export const app = { machines: [], layout: null, props: null, shared: {}, execs: [], runs: [], commands: [],
+export const app = { machines: [], machineReads: [], layout: null, props: null, shared: {}, execs: [], runs: [], commands: [],
   visible: true, checking: false };
-export const machines = () => app.machines;
+export const hc = async (args) => {
+  app.machineReads.push(args);
+  return app.machineError ? { code: 1, stdout: "" } : { code: 0, stdout: JSON.stringify({ machines: app.machines }) };
+};
 export const layout = () => app.layout;
 export const props = () => app.props;
 export const theme = () => ({});
@@ -155,15 +158,17 @@ assert.deepEqual(waits, [5000, 10000, 20000, 40000, 60000, 60000]);
 assert.equal(slow.error, "ssh: no route");
 
 const known = new Map();
-const list = (layout) => [{ name: null, layout: "ready" }, { name: "zed", layout: "ready" }, { name: "ab", layout }];
-assert.deepEqual(s.follow(known, list("unavailable")).map((x) => [x.name, x.state]),
-  [[null, "ready"], ["ab", "unavailable"], ["zed", "ready"]]);
-assert.ok(!s.due(known.get("ab"), 1e9), "an unreachable machine is not asked");
-s.failed(known.get("ab"), "gone", 1000);
-s.follow(known, list("ready"));
+const list = (state) => [{ name: "zed", state: "connected" }, { name: "ab", state }, { name: "relay", state: "connected", temporary: true }];
+assert.deepEqual(s.follow(known, list("connected")).map((x) => x.name), [null, "ab", "zed"]);
+const prior = known.get("ab");
+s.failed(prior, "gone", 1000);
+for (const listed of [list("unreachable"), list("needs_login"), [{ name: "zed", state: "connected" }]]) {
+  assert.deepEqual(s.follow(known, listed).map((x) => x.name), [null, "zed"]);
+  assert.equal(known.has("ab"), false);
+}
+s.follow(known, list("connected"));
+assert.notEqual(known.get("ab"), prior);
 assert.ok(s.due(known.get("ab"), 0) && known.get("ab").error === null, "back: asked at once");
-s.follow(known, [{ name: "zed", layout: "ready" }]);
-assert.deepEqual([...known.keys()], ["", "zed"], "a removed machine goes; this computer stays unlisted or not");
 
 const tree = (panel, extra = {}) => ({ id: "root", children: [{ id: "sheet", ...extra, children: [{ id: "resources", ...panel }] }] });
 assert.ok(s.visible(tree({}), "resources"));
@@ -182,8 +187,8 @@ assert.deepEqual([shown.label, shown.tags, shown.problem, shown.cpu, shown.memor
 assert.ok(shown.detail.some((d) => d.includes("not Windows'")) && shown.detail.some((d) => d.startsWith("2 cores · load 0.50")));
 const old = s.card(Object.assign(s.machine("box"), { reading: linux, at: 0, cpu: 12, memory: 25 }), 10 * s.STALE_MS);
 assert.deepEqual([old.cpu, old.memory, old.problem.title], [null, null, "Reading…"], "no stale figures");
-const lost = s.card(Object.assign(s.machine("box"), { reading: linux, at: 0, cpu: 12, state: "unavailable" }), 120000);
-assert.deepEqual([lost.cpu, lost.problem], [null, { title: "Unreachable", detail: "Last reading 2m ago" }]);
+const failedRead = s.card(Object.assign(s.machine("box"), { reading: linux, at: 0, cpu: 12, error: "timed out" }), 120000);
+assert.deepEqual([failedRead.cpu, failedRead.problem], [null, { title: "No reading", detail: "timed out · Last reading 2m ago" }]);
 
 // A WSL card says how much is cache; MemAvailable below MemFree is no cache, not a negative one.
 const meminfo = readFileSync(`${process.env.PROC}/meminfo`, "utf8");
@@ -235,12 +240,12 @@ const view = (part) => { app.props = { part }; const v = new Resources(); v.init
 
 const block = { id: "resources", hidden: true };
 app.layout = { id: "root", children: [block] };
-app.machines = [{ name: null, layout: "ready" }, { name: "pi", layout: "ready" }, { name: "off", layout: "unavailable" }];
+app.machines = [{ name: "pi", state: "connected" }, { name: "off", state: "unreachable" }];
 
 // `herdr-app check`: nothing starts and nothing is changed.
 app.checking = true;
 for (const part of ["chip", "panel"]) view(part).render(cx);
-assert.deepEqual([app.execs.length, timers.size, app.commands.length, app.shared], [0, 0, 0, {}]);
+assert.deepEqual([app.execs.length, app.machineReads.length, timers.size, app.commands.length, app.shared], [0, 0, 0, 0, {}]);
 app.checking = false;
 
 // The button takes over the tab row's two buttons once, and gives them back on request.
@@ -273,18 +278,21 @@ app.layout = { id: "root", children: [block] };
 const panel = view("panel");
 panel.render(cx);
 tick();
-assert.deepEqual([app.execs.length, timers.size], [0, 0]);
+assert.deepEqual([app.execs.length, app.machineReads.length, timers.size], [0, 0, 0]);
 
 // Open: one read for each reachable machine, none for the unreachable one, none twice.
 block.hidden = false;
 let drawn = panel.render(cx);
 assert.equal(timers.size, 1);
+await settle();
+assert.deepEqual(app.machineReads, [["machine", "ls", "--json"]]);
 assert.deepEqual(app.execs.map((e) => e.options.on), [null, "pi"]);
 assert.ok(app.execs.every((e) => e.command === "sh" && e.args[1] === s.SCRIPT && e.options.timeout === s.TIMEOUT_MS));
 panel.render(cx);
 tick();
 assert.deepEqual([app.execs.length, timers.size], [2, 1], "a slow read is not repeated, one timer");
-assert.match(text(drawn), /Unreachable/);
+assert.equal(find(drawn, "resources-card-off"), null);
+assert.ok(find(panel.render(cx), "resources-card-pi"));
 
 const [local, pi] = app.execs.splice(0);
 local.resolve({ code: 0, stdout: "os darwin\nhost here\ncores 8\ncpu_percent 96\nmem 9 10\n", stderr: "" });
@@ -307,6 +315,7 @@ assert.doesNotMatch(text(panel.render(cx)), /cores/);
 const realNow = Date.now;
 Date.now = () => realNow() + 2 * s.INTERVAL_MS;
 tick();
+await settle();
 assert.equal(app.execs.length, 2, "due again after the interval");
 Date.now = realNow;
 app.execs.length = 0;
@@ -318,6 +327,7 @@ tick();
 assert.deepEqual([app.execs.length, timers.size], [0, 1]);
 app.visible = true;
 tick();
+await settle();
 assert.equal(app.execs.length, 2, "back on screen");
 app.execs.length = 0;
 
@@ -330,7 +340,39 @@ panel.render(cx);
 assert.deepEqual([app.execs.length, timers.size], [0, 0], "drawing it hidden starts nothing");
 block.hidden = false;
 panel.render(cx);
+await settle();
 assert.deepEqual([app.execs.length, timers.size], [2, 1], "open again");
+
+// The core changes but the panel stays open. An in-flight read must not restore a hidden card.
+const late = app.execs.find((e) => e.options.on === "pi");
+app.execs.length = 0;
+let now = realNow() + 240000;
+for (const listed of [[{ name: "pi", state: "unreachable" }], [{ name: "pi", state: "needs_login" }], []]) {
+  app.machines = listed;
+  now += s.INTERVAL_MS;
+  Date.now = () => now;
+  tick();
+  await settle();
+  assert.ok(find(panel.render(cx), "resources-card-local"));
+  assert.equal(find(panel.render(cx), "resources-card-pi"), null);
+  assert.ok(!app.execs.some((e) => e.options.on === "pi"));
+}
+late.resolve({ code: 0, stdout: "os darwin\nhost old\ncores 8\ncpu_percent 33\nmem 7 8\n", stderr: "" });
+await settle();
+assert.equal(find(panel.render(cx), "resources-card-pi"), null);
+app.machines = [{ name: "pi", state: "connected" }];
+now += s.INTERVAL_MS;
+tick();
+await settle();
+const returned = find(panel.render(cx), "resources-card-pi");
+assert.match(text(returned), /Reading…/);
+assert.doesNotMatch(text(returned), /33%/);
+assert.equal(app.execs.filter((e) => e.options.on === "pi").length, 1);
+app.machineError = true;
+now += s.INTERVAL_MS;
+tick();
+await settle();
+assert.ok(find(panel.render(cx), "resources-card-pi"), "a failed machine-list call is not a disconnect");
 Date.now = realNow;
 
 // The card draws the cache line.

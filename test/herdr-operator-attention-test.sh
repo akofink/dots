@@ -394,7 +394,9 @@ for (const keys of [["done", "skip"], ["done", "later", "skip", "other"], ["y", 
 }
 
 // Done on both machines: a pending ask still counts, but neither completion keeps the panel open.
-const sources = globalThis[Symbol.for("dots.operator-attention")].sources;
+const store = globalThis[Symbol.for("dots.operator-attention")];
+const sources = store.sources;
+store.connected = new Set(["pc"]);
 const remote = { machine: "pc", polled: true, asks: [{ id: "q", type: "text", title: "Which build?", from: "workflow:v1:abc" }] };
 sources.set("", { machine: null, polled: true });
 sources.set("pc", remote);
@@ -440,6 +442,100 @@ assert.ok(shown.some((line) => line.includes("Timed out")));
 assert.deepEqual(text(bell.render({})), ["2", "?"]);
 JS
 node "$tmp/run/row.js"
+
+# Keep the same cached Herdr records across core disconnects, including a blocked detached helper.
+cat > "$tmp/run/reconnect.js" <<'JS'
+import assert from "node:assert/strict";
+import Mod from "./main.js";
+
+const dev = "box";
+const ask = { id: "q", revision: 1, type: "text", title: "Remote approval" };
+const note = { id: "n", revision: 1, type: "ack", title: "Remote notice" };
+const agent = { address: "box/t1", title: "Remote agent", status: "blocked", pane: "p1" };
+const terminals = [
+  { address: "t7", state: "live", name: "Local agent", labels: { "needs.question": "Local question" } },
+  { address: "box/t2", state: "live", labels: { "needs.question": "Remote question" } },
+  { address: "box/t3", state: "live", name: "Remote helper", status: "blocked", parent: "box/t1" },
+];
+const reply = (script, remote, asks = [ask, note]) => ({ code: 0, stdout: [
+  JSON.stringify({ asks: remote ? asks : [] }), JSON.stringify({ unread: remote ? 2 : 0 }), '{"rows":[]}',
+  ...(script.includes("task stalled") ? [JSON.stringify({ stalled: remote ? [{ task_id: "remote-task", kind: "agent_not_running" }] : [] })] : []),
+].map((out) => `${out}\x1e0\x1e`).join("") });
+let machineList = [{ name: dev, state: "connected" }], hold = false, failList = false, stale;
+const timers = {}, calls = [], ran = [];
+const host = globalThis.host = {
+  props: { part: "chip" },
+  layout: () => ({ id: "attention" }),
+  machines: [{ name: dev, layout: "ready" }], // unchanged even when hc reports a disconnect
+  agents: () => [agent],
+  terminals: () => terminals,
+  hc: async (args) => {
+    assert.deepEqual(args, ["machine", "ls", "--json"]);
+    return failList ? { code: 1, stdout: "" } : { code: 0, stdout: JSON.stringify({ machines: machineList }) };
+  },
+  exec: async (_command, args, { on }) => {
+    const script = args.at(-1);
+    if (!script.includes("operator list")) return { code: 1 };
+    calls.push(on);
+    if (on && hold) return new Promise((resolve) => { stale = () => resolve(reply(script, true, [{ ...ask, title: "Late reply" }])); });
+    return reply(script, Boolean(on));
+  },
+  run: (...args) => ran.push(args),
+};
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+const cx = { spawn: (task) => task(cx), notify() {}, sleep: async () => {},
+  timer: { every: (ms, task) => (timers[ms] ??= []).push(task) } };
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const bell = new Mod(); bell.init({}, cx);
+const panel = new Mod();
+Object.assign(panel, { part: "panel", drafts: {}, notes: {}, opens: {}, stalledOpen: true });
+const text = (node) => typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(text);
+const read = async () => { timers[20_000][0](cx); await settle(); };
+const shown = () => text(panel.render(cx));
+const missing = () => {
+  assert.ok(!shown().some((line) => /remote|on box/i.test(line)), shown().join(" | "));
+  assert.deepEqual(text(bell.render(cx)), ["1"], "only the local question counts");
+};
+const back = () => {
+  const lines = shown();
+  for (const message of [ask.title, note.title, agent.title, "Remote question", "Remote helper", "remote-task", "2 unread messages on box", "Local question"])
+    assert.ok(lines.some((line) => line.includes(message)), lines.join(" | "));
+  assert.deepEqual(text(bell.render(cx)), ["2"], "the two blocked rows are urgent");
+};
+await settle();
+back();
+failList = true;
+await read();
+back(); // A failed query is not a disconnect.
+failList = false;
+hold = true;
+await read();
+assert.equal(typeof stale, "function");
+hold = false;
+for (const listed of [[{ name: dev, state: "unreachable" }], [{ name: dev, state: "needs_login" }], []]) {
+  const before = calls.length;
+  machineList = listed;
+  await read();
+  missing();
+  assert.equal(calls.length, before, "no command on the disconnected machine");
+}
+machineList = [{ name: dev, state: "connected" }];
+await read();
+back();
+stale();
+await settle();
+back();
+assert.ok(!shown().includes("Late reply"), "a pre-disconnect poll cannot overwrite the new source");
+// If the remote items are the only items, losing them still is not answering them.
+terminals.shift();
+bell.render(cx);
+machineList = [];
+await read();
+assert.deepEqual(text(bell.render(cx)), []);
+assert.ok(shown().includes("Nothing needs you."));
+assert.deepEqual(ran, [], "the panel does not auto-close on machine removal");
+JS
+node "$tmp/run/reconnect.js"
 
 # From the click to the hidden panel: only akagent's acceptance is waited for.
 cat > "$tmp/run/accept.js" <<'JS'
@@ -584,6 +680,7 @@ const calls = [];
 const timers = [];
 globalThis.host = {
   props: { part: "chip" },
+  hc: async () => ({ code: 0, stdout: '{"machines":[]}' }),
   exec: (command, args) => {
     const script = args.at(-1);
     if (!script.includes("akagent operator list")) return Promise.resolve({ code: 1, stdout: "", stderr: "" });

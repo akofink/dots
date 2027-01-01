@@ -10,9 +10,9 @@
 // `toggle`, which also changes shared state: that draws the panel, and drawing starts its timer.
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, machines, layout, run, props, theme, shared, setShared, window, checking, nextCommand } from "herdr";
+import { exec, hc, layout, run, props, theme, shared, setShared, window, checking, nextCommand } from "herdr";
 import {
-  SCRIPT, TICK_MS, TIMEOUT_MS, INTERVAL_MS, parse, follow, due, started, succeeded, failed, visible, hasNode, card,
+  SCRIPT, TICK_MS, TIMEOUT_MS, INTERVAL_MS, parse, machine, follow, due, started, succeeded, failed, visible, hasNode, card,
   level, percentText, points,
 } from "./stats.js";
 
@@ -71,6 +71,9 @@ export default class Resources extends View {
     this.part = props()?.part ?? "panel";
     this.timer = null;
     this.drawn = 0;
+    this.nextListAt = 0;
+    if (!store.machines.has("")) store.machines.set("", machine(null));
+    this.targets = [store.machines.get("")];
     if (checking() || this.part !== "chip") return;
     // A panel the person changed stays in the layout, and then so do its buttons.
     if (!shared(KEPT) && !hasNode(layout(), "panel")) {
@@ -100,20 +103,47 @@ export default class Resources extends View {
     if (!open()) {
       this.timer?.cancel();
       this.timer = null;
+      this.targets = [store.machines.get("")];
+      this.nextListAt = 0;
       return;
     }
     // Minimized, covered or on a sleeping display: ask nothing until it is back. The timer stays, since
     // nothing says the window will be drawn again then.
     if (window()?.visible === false) return;
     const now = Date.now();
-    for (const m of follow(store.machines, machines())) {
+    if (!this.listing && now >= this.nextListAt) {
+      this.listing = true;
+      this.nextListAt = now + INTERVAL_MS;
+      cx.spawn((cx) => this.refreshMachines(cx));
+    }
+    // Let the connection snapshot finish before starting more remote work. Local stats do not wait.
+    this.readDue(cx, now, this.listing ? this.targets.slice(0, 1) : this.targets);
+    if (now - this.drawn >= INTERVAL_MS) cx.notify();
+  }
+
+  async refreshMachines(cx) {
+    let listed;
+    try {
+      // Herdr's saved layouts can still be ready when the core no longer has a connection.
+      const result = await hc(["machine", "ls", "--json"]);
+      if (result.code !== 0) return;
+      listed = JSON.parse(result.stdout).machines;
+      if (!Array.isArray(listed) || !listed.every((m) => typeof m?.name === "string" && typeof m.state === "string")) return;
+    } catch { return; } // Keep the last list if hc itself could not be queried.
+    finally { this.listing = false; }
+    if (!open() || window()?.visible === false) return;
+    this.targets = follow(store.machines, listed);
+    this.readDue(cx, Date.now());
+    cx.notify();
+  }
+
+  readDue(cx, now, targets = this.targets) {
+    for (const m of targets) {
       if (!due(m, now)) continue;
       // Marked before the task starts, so no other tick asks this machine too.
       started(m, now);
       cx.spawn(async (cx) => read(m, () => cx.notify()));
     }
-    // Keeps ages and unreachable machines current when no answer arrives.
-    if (now - this.drawn >= INTERVAL_MS) cx.notify();
   }
 
   render(cx) {
@@ -122,7 +152,7 @@ export default class Resources extends View {
     shared(TOGGLED);
     this.start(cx);
     const now = (this.drawn = Date.now());
-    const cards = follow(store.machines, machines()).map((m) => this.card(card(m, now), t));
+    const cards = this.targets.map((m) => this.card(card(m, now), t));
     return v_flex()
       .id("resources-panel")
       .size_full()

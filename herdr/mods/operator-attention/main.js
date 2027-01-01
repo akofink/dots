@@ -137,6 +137,7 @@ function backOff(s) {
  * running is followed by another; a timer tick is just dropped. `force` skips the wait after a failure.
  */
 async function poll(machine, { changed = false, force = false } = {}) {
+  if (!isConnected(machine)) return;
   const s = source(machine);
   if (Date.now() - s.busy < BUSY_MS) {
     if (changed) s.again = true;
@@ -153,13 +154,13 @@ async function poll(machine, { changed = false, force = false } = {}) {
       if (turn - (s.good || s.since) > STALE_MS) publish();
       const wantStalled = turn - s.stalledRead >= STALLED_MS - EARLY_MS;
       const got = pollResults(await call(pollCommand(wantStalled), machine), wantStalled);
-      // Taken for cancelled and replaced: the newer try reports.
-      if (s.busy !== turn) return;
+      // A disconnected machine's old read cannot repopulate it, even after it reconnects.
+      if (s.busy !== turn || store.sources.get(machine ?? "") !== s) return;
       const list = parseList(got.list, Date.now());
       // A read that started before an answer was accepted may still list that ask.
       s.answered = s.answered.filter((done) => done.at >= turn);
       list.asks = list.asks.filter((ask) => !s.answered.some((done) => done.id === ask.id && done.revision === ask.revision));
-      // A query that failed leaves what it listed before: nothing was addressed.
+      // A failed query is not an answer. Keep showing the error while connected.
       const unread = list.disabled || list.error ? 0 : parseJson(got.threads, "unread", s.unread);
       // Which terminal each asker sits in; an older akagent answers nothing and costs no row.
       const listeners = list.asks.length ? parseJson(got.listeners, "rows", [])
@@ -168,7 +169,6 @@ async function poll(machine, { changed = false, force = false } = {}) {
         s.listeners.filter((r) => s.asks.some((a) => a.from === r.address)).map((r) => [r.address, /^hc \S+/.exec(r.where)?.[0]])]);
       const before = state();
       const wasLate = s.good > 0 && Date.now() - s.good > STALE_MS;
-      // An unreachable machine keeps no asks: it is shown as unreachable, never as zero or stale.
       Object.assign(s, { asks: list.asks, disabled: list.disabled, error: list.error, unread, listeners, polled: true });
       if (list.error) {
         backOff(s);
@@ -192,33 +192,37 @@ async function poll(machine, { changed = false, force = false } = {}) {
   }
 }
 
-/** This computer, then each connected machine. An unavailable one is marked, not dropped. */
-function liveMachines() {
-  const names = [null];
-  const known = machines();
-  // A machine removed from Herdr is not read again, so it must not be reported as late.
-  for (const key of store.sources.keys()) {
-    if (key && !known.some((m) => m.name === key)) {
-      store.sources.delete(key);
-      publish();
-    }
+const connected = () => (store.connected ??= new Set());
+const isConnected = (machine) => machine === null || connected().has(machine);
+const visibleSources = () => [...store.sources.values()].filter((s) => isConnected(s.machine));
+
+/** A cached layout and its terminals can outlive the core connection. Ask the core instead. */
+async function refreshConnections() {
+  let listed;
+  try {
+    const result = await hc(["machine", "ls", "--json"]);
+    if (result.code !== 0) return;
+    listed = JSON.parse(result.stdout).machines;
+    if (!Array.isArray(listed) || !listed.every((m) => typeof m?.name === "string" && typeof m.state === "string")) return;
+  } catch { return; } // A failed read is not an empty list.
+  const before = connected();
+  const next = new Set(listed.filter((m) => m.state === "connected" && m.name && !m.temporary).map((m) => m.name));
+  const lost = [...before].filter((name) => !next.has(name));
+  store.connected = next;
+  // Forget the poll state, not the user's drafts. Reconnect starts a fresh read without backoff.
+  for (const key of store.sources.keys()) if (key && !next.has(key)) store.sources.delete(key);
+  if (lost.length || [...next].some((name) => !before.has(name))) {
+    // Losing the last item is not answering it, even when the machine was removed altogether.
+    store.away = lost;
+    publish();
   }
-  for (const m of known) {
-    if (m.name === null) continue;
-    if (m.layout === "ready") names.push(m.name);
-    else if (m.layout === "unavailable") {
-      const s = source(m.name);
-      if (s.error !== "Unreachable") {
-        // Read at once when it is back.
-        Object.assign(s, { asks: [], unread: 0, stalled: [], error: "Unreachable", polled: true, delay: 0, retryAt: 0, stalledRead: 0 });
-        publish();
-      }
-    }
-  }
-  return names;
 }
 
-const view = () => buildView([...store.sources.values()], agents(), terminals());
+const view = () => buildView(
+  visibleSources(),
+  agents().filter((a) => isConnected(machineOf(a.address))),
+  terminals().filter((t) => isConnected(machineOf(t.address))),
+);
 
 function findNode(id, node = layout()) {
   return node?.id === id ? node : (node?.children ?? []).map((child) => findNode(id, child)).find(Boolean);
@@ -295,11 +299,17 @@ export default class OperatorAttention extends View {
       await Promise.all(names.map((name) => poll(name)));
       this.alert();
     };
-    const local = () => [null];
-    const remote = () => liveMachines().filter(Boolean);
-    cx.spawn(async () => read(remote()));
-    cx.timer.every(LOCAL_MS, (cx) => cx.spawn(async () => read(local())));
-    cx.timer.every(REMOTE_MS, (cx) => cx.spawn(async () => read(remote())));
+    let refreshing = false;
+    const readRemote = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try { await refreshConnections(); }
+      finally { refreshing = false; }
+      await read([...connected()]);
+    };
+    cx.spawn(readRemote);
+    cx.timer.every(LOCAL_MS, (cx) => cx.spawn(async () => read([null])));
+    cx.timer.every(REMOTE_MS, (cx) => cx.spawn(readRemote));
     store.check = () => this.closeWhenDone();
     cx.timer.every(CLOSE_CHECK_MS, store.check);
     // A click wakes this copy at once; the timer covers a wake that never arrives.
@@ -312,7 +322,7 @@ export default class OperatorAttention extends View {
     cx.timer.every(SYNC_MS, (cx) => this.runJobs(cx));
     // The watch starts after the first read, so this computer never has two starts at once.
     cx.spawn(async (cx) => {
-      await read(local());
+      await read([null]);
       await this.watch(cx);
     });
   }
@@ -322,15 +332,16 @@ export default class OperatorAttention extends View {
     const open = panelShown() && this.autoCloses;
     let count = 0;
     let errors = [];
-    let away = [];
     if (open) {
       const v = view();
       count = listed(v);
-      // The app drops a lost machine's agents before a read of it fails, so ask the app too.
       errors = v.problems.filter((p) => !p.off).map((p) => p.machine ?? "");
-      away = machines().filter((m) => m.name !== null && m.layout !== "ready").map((m) => m.name);
     }
+    // The native layout can report a loss before the next core snapshot.
+    const away = open ? [...(store.away ?? []), ...machines()
+      .filter((m) => m.name !== null && m.layout !== "ready").map((m) => m.name)] : [];
     const next = autoClose(this.closing, { open, count, errors, away, holding: Boolean(sending()) });
+    store.away = [];
     this.closing = next.state;
     if (next.close) run("layout.hide", { id: PANEL });
   }
@@ -1207,10 +1218,11 @@ export default class OperatorAttention extends View {
         .child(this.button("card-close", "Close", close)));
     if (!ask) {
       // Missing is not the same as closed: a machine that cannot be read lists nothing.
-      const source = store.sources.get(this.slot.slice(0, this.slot.indexOf("/")));
+      const key = this.slot.slice(0, this.slot.indexOf("/"));
+      const source = store.sources.get(key);
       const why = sending()?.startsWith(`${this.slot}@`) ? "Sending…"
+        : !isConnected(key || null) || source?.error ? "This machine cannot be read right now, so whether the ask still waits is unknown."
         : !source?.polled ? "Checking…"
-        : source.error ? "This machine cannot be read right now, so whether the ask still waits is unknown."
         : "This ask is no longer waiting. Nothing more can be sent from here.";
       const unsent = [["note", textOf(`note:${this.slot}`)], ["answer", textOf(`draft:${this.slot}`)]];
       return page.child(v_flex().p(12).gap(8).text_size(13).text_color(t.muted)
@@ -1288,7 +1300,8 @@ export default class OperatorAttention extends View {
     const decisions = v.decisions.length + v.questions.length;
     const notes = v.notes.length + (v.unread ? 1 : 0);
     const empty = listed(v) === 0;
-    const waiting = store.sources.size === 0 || [...store.sources.values()].some((s) => !s.polled);
+    const sources = visibleSources();
+    const waiting = sources.length === 0 || sources.some((s) => !s.polled);
     const body = v_flex().pb(12);
     // Each Open's card and its place among the body's children, for Tab and for scrolling to it.
     let item = v.problems.length;
@@ -1331,7 +1344,7 @@ export default class OperatorAttention extends View {
             .child(this.button(`read-${key}`, "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(sending()) }))
             .child(this.openButton(`open-${key}`, ask)));
       }));
-      body.children([...store.sources.values()].filter((s) => s.unread).map((s) =>
+      body.children(sources.filter((s) => s.unread).map((s) =>
         h_flex().mx(8).my(2).px(8).py(5).gap(8).items_center().text_size(12)
           .child(div().flex_1().text_color(t.muted).child(`${s.unread} unread message${s.unread === 1 ? "" : "s"}${s.machine ? ` on ${s.machine}` : ""}`))
           .child(this.button(`unread-${s.machine ?? "here"}`, "Open inbox", (cx) => this.openInbox(s.machine, cx)))));

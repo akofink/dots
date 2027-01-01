@@ -105,11 +105,11 @@ export function parse(text) {
 
 export const machine = (name) => ({
   name, reading: null, at: 0, ticks: null, cpu: null, memory: null, cpuHistory: [], memoryHistory: [],
-  error: null, fails: 0, nextAt: 0, busyUntil: 0, state: "ready",
+  error: null, fails: 0, nextAt: 0, busyUntil: 0,
 });
 
 /** One command per machine at a time. A try that a reload cancelled expires with its timeout. */
-export const due = (m, now) => m.state === "ready" && now >= m.nextAt && now >= m.busyUntil;
+export const due = (m, now) => now >= m.nextAt && now >= m.busyUntil;
 
 export function started(m, now) {
   m.busyUntil = now + TIMEOUT_MS + 2000;
@@ -145,21 +145,14 @@ export function failed(m, message, now) {
   });
 }
 
-/** Keeps `known` (name → machine) in step with Herdr's list: this computer, then the others by name. */
+/** This computer, then connected machines by name. A reconnect needs fresh readings. */
 export function follow(known, listed) {
-  const states = new Map(listed.filter((m) => m.name).map((m) => [m.name, m.layout]));
-  const names = [null, ...[...states.keys()].sort()];
-  for (const key of known.keys()) if (key && !states.has(key)) known.delete(key);
-  return names.map((name) => {
+  const remote = new Set(listed.filter((m) => m.name && m.state === "connected" && !m.temporary).map((m) => m.name));
+  for (const key of known.keys()) if (key && !remote.has(key)) known.delete(key);
+  return [null, ...[...remote].sort()].map((name) => {
     const key = name ?? "";
     if (!known.has(key)) known.set(key, machine(name));
-    const m = known.get(key);
-    // This computer is asked whatever its layout document says.
-    const state = name === null ? "ready" : states.get(name);
-    // Back again: ask at once.
-    if (state === "ready" && m.state !== "ready") Object.assign(m, { nextAt: 0, fails: 0, error: null });
-    m.state = state;
-    return m;
+    return known.get(key);
   });
 }
 
@@ -195,12 +188,10 @@ export function card(m, now) {
   const r = m.reading;
   const label = m.name ?? r?.host ?? "This computer";
   const tags = [m.name === null ? "this computer" : null, r?.wsl ? "WSL VM" : null].filter(Boolean);
-  const fresh = Boolean(r) && now - m.at <= STALE_MS && m.state === "ready" && !m.error;
+  const fresh = Boolean(r) && now - m.at <= STALE_MS && !m.error;
   const last = r ? `Last reading ${agoText(now - m.at)}` : null;
   let problem = null;
-  if (m.state === "unavailable") problem = { title: "Unreachable", detail: last };
-  else if (m.state === "loading") problem = { title: "Connecting…", detail: last, quiet: true };
-  else if (m.error) problem = { title: "No reading", detail: [m.error, last].filter(Boolean).join(" · ") };
+  if (m.error) problem = { title: "No reading", detail: [m.error, last].filter(Boolean).join(" · ") };
   else if (!fresh) problem = { title: "Reading…", detail: null, quiet: true };
   return {
     key: m.name ?? "",
