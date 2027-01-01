@@ -278,8 +278,6 @@ if [[ "${LLM_LINK_ONLY:-0}" != 1 && "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
   install_chrome_devtools_axi || true
   echo "→ Installing Pi web search..."
   install_pi_extension "Pi web search" "npm:pi-web-search@1.6.0" || true
-  echo "→ Installing Pi event monitor..."
-  install_pi_extension "Pi event monitor" "git:github.com/Helmi/pi-event-monitor@v0.1.0" || true
   echo "→ Installing Pi subagents..."
   install_pi_extension "Pi subagents" "npm:@gotgenes/pi-subagents@23.4.0" || true
   if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
@@ -476,6 +474,23 @@ seed_model_route_overrides() {
   fi
 }
 
+# The notes copy of pi-event-monitor is the only one. Pi fails to start when the
+# upstream package also loads, since both register the same tools, so drop that
+# package's entry once the copy is linked. Everything else in settings stays.
+retire_pi_event_monitor_package() {
+  local settings="$HOME/.pi/agent/settings.json" updated
+  local is_monitor='((if type == "object" then .source else . end) | test("github\\.com[/:]Helmi/pi-event-monitor(\\.git)?(@.*)?$"))'
+
+  [[ -e "$HOME/.pi/agent/extensions/pi-event-monitor.ts" && -f "$settings" ]] || return 0
+  jq -e "any(.packages[]?; $is_monitor)" "$settings" >/dev/null 2>&1 || return 0
+  updated=$(jq "del(.packages[] | select($is_monitor))" "$settings") || {
+    warn "Failed to remove the pi-event-monitor package from $settings"
+    return 0
+  }
+  printf '%s\n' "$updated" >"$settings"
+  echo "Removed the pi-event-monitor package from Pi settings; the notes copy replaces it."
+}
+
 link_pi_extensions() {
   link_pi_agents
   seed_pi_subagent_settings
@@ -490,6 +505,7 @@ link_pi_extensions() {
     [[ -f "$extension_file" ]] || continue
     install_symlink "$extension_file" "$HOME/.pi/agent/extensions/$(basename -- "$extension_file")"
   done
+  retire_pi_event_monitor_package
 }
 
 unlink_pi_extensions() {

@@ -11,7 +11,7 @@ home="$tmpdir/home"
 mkdir -p "$notes_repo/agents/skills" "$notes_repo/agents/guidance" "$notes_repo/agents/pi-extensions" "$home/dev" "$home/.claude" "$home/.pi/agent"
 # Seeds rules the retired liaison-relay helper used to add; setup must converge them away.
 printf '{"theme":"light","permissions":{"allow":["Bash(git status *)","Bash(liaison-relay *)","Bash(~/.local/bin/liaison-relay *)","Bash(~/.claude/skills/agent-liaison/scripts/liaison-relay *)"]},"sandbox":{"excludedCommands":["liaison-relay *","~/.local/bin/liaison-relay *"]}}\n' > "$home/.claude/settings.json"
-printf '{"customPiSetting":"preserve-me"}\n' > "$home/.pi/agent/settings.json"
+printf '{"customPiSetting":"preserve-me","packages":["npm:pi-mcp-adapter","git:github.com/Helmi/pi-event-monitor@v0.1.0",{"source":"npm:other","extensions":[]}]}\n' > "$home/.pi/agent/settings.json"
 # Setup must leave independently managed personal executables alone and must
 # never invoke op while configuring either machine role.
 mkdir -p "$home/.local/bin"
@@ -173,6 +173,7 @@ for helper in "${helper_scripts[@]}"; do
   test "$(readlink "$home/.local/bin/${helper##*/}")" = "$notes_repo/agents/skills/$helper"
 done
 test "$(jq -r .customPiSetting "$home/.pi/agent/settings.json")" = preserve-me
+jq -e '.packages == ["npm:pi-mcp-adapter",{"source":"npm:other","extensions":[]}]' "$home/.pi/agent/settings.json" >/dev/null
 test "$(readlink "$home/.pi/agent/AGENTS.md")" = "$home/.config/dots/agents/global-personal.md"
 test "$(readlink "$home/.pi/agent/extensions/disable-animations.ts")" = "$notes_repo/agents/pi-extensions/disable-animations.ts"
 test "$(readlink "$home/.pi/agent/extensions/pi-event-monitor.ts")" = "$notes_repo/agents/pi-extensions/pi-event-monitor.ts"
@@ -304,6 +305,14 @@ test "$(readlink "$home/.pi/agent/extensions/pi-event-monitor.ts")" = "$notes_re
 test "$(readlink "$home/.pi/agent/agents/bounded-investigator.md")" = "$notes_repo/agents/pi-agents/bounded-investigator.md"
 test "$(jq -r .maxConcurrent "$home/.pi/agent/subagents.json")" = 7
 test "$(jq -r .customSetting "$home/.pi/agent/subagents.json")" = preserve-me
+
+# A link-only run (syncdots) also removes the filtered, object form of the entry.
+jq '.packages += [{"source":"git:github.com/Helmi/pi-event-monitor@v0.1.0","extensions":[]}]' \
+  "$home/.pi/agent/settings.json" > "$tmpdir/pi-settings.json"
+cp "$tmpdir/pi-settings.json" "$home/.pi/agent/settings.json"
+env HOME="$home" DOTS_REPO="$repo_root" NOTES_REPO="$notes_repo" ENV_SETUP_COMPLETE=1 \
+  MACHINE_CLASS=personal LLM_LINK_ONLY=1 bash "$repo_root/setup/llm.sh"
+jq -e '.packages == ["npm:pi-mcp-adapter",{"source":"npm:other","extensions":[]}]' "$home/.pi/agent/settings.json" >/dev/null
 
 env HOME="$home" DOTS_REPO="$repo_root" NOTES_REPO="$notes_repo" ENV_SETUP_COMPLETE=1 \
   MACHINE_CLASS=agent LLM_LINK_ONLY=1 bash "$repo_root/setup/llm.sh"
