@@ -928,6 +928,25 @@ sync_claude_resume_hook() {
   python3 "$DOTS_REPO/bin/claude-resume.py" "$action" || warn "Claude resume hook not ${action}ed"
 }
 
+# Turn-end operator card check (notes skills/operator-cards/card-check.py): a Claude turn that ends by asking
+# the operator something, with no card for it, is told once to send one. DOTS_CARD_CHECK=0, in the
+# environment or machine.env, removes it. Left off work hosts: custom user hooks are known not to load there
+# (checked 2026-12-30). Codex and Pi have no entry yet.
+sync_claude_card_check() {
+  local script="$notes_repo/agents/skills/operator-cards/card-check.py" action=install
+  local machine_env="${DOTS_MACHINE_ENV_FILE:-$HOME/.config/dots/machine.env}" enabled
+  if [[ -z "${DOTS_CARD_CHECK+x}" && -r "$machine_env" ]]; then
+    # shellcheck source=/dev/null
+    enabled=$(source "$machine_env" > /dev/null || :; printf '%s' "${DOTS_CARD_CHECK:-1}") || enabled=1
+  else
+    enabled=${DOTS_CARD_CHECK:-1}
+  fi
+  [[ "$enabled" == 0 || "${MACHINE_CLASS:-personal}" == work ]] && action=remove
+  command -v python3 > /dev/null || return 0
+  [[ -d "$HOME/.claude" && -f "$script" ]] || return 0
+  python3 "$script" "$action" || warn "Operator card check hook not ${action}ed"
+}
+
 # Claude user settings: exactly the adapter's four hook handlers and six scoped tool allows.
 # The user-scope MCP server goes through Claude's own CLI, which owns ~/.claude.json.
 sync_claude_agent_inbox() {
@@ -1193,6 +1212,7 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       sync_codex_personal_hooks
       sync_claude_agent_inbox
       sync_claude_resume_hook
+      sync_claude_card_check
       sync_codex_agent_inbox
 
       if [[ "${MACHINE_CLASS:-personal}" == "work" ]]; then
@@ -1282,6 +1302,7 @@ sync_claude_personal_settings
 sync_codex_personal_hooks
 sync_claude_agent_inbox
 sync_claude_resume_hook
+sync_claude_card_check
 sync_claude_pi_mcp_servers
 sync_dev_folder_trust
 
