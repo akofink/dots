@@ -253,10 +253,27 @@ for (const pi of ["akpi4", "akpi5"]) {
 }
 list.host = "akpi5.home.synthetic.example";
 assert.equal(markOf(top(agent, names, true)), "mods/agent-host/raspberry.svg", "Herdr running on a Pi");
-for (const other of ["akpihole", "api5", "akmac"]) {
+for (const other of ["akpihole", "api5", "akmacbook", "akwinter"]) {
   list.changed[`${other}/t1`] = { at: 0 };
   assert.match(markOf(top({ ...agent, address: `${other}/t1` }, names, true)), /server\.svg$/, other);
 }
+// akmac is a laptop and akwin a monitor wherever they are seen from.
+for (const [name, icon] of [["akmac", "mods/agent-host/laptop.svg"], ["akwin", "mods/workspace-chrome/monitor.svg"]]) {
+  list.host = host;
+  list.changed[`${name}/t1`] = { at: 0 };
+  const row = top({ ...agent, address: `${name}/t1` }, names, true);
+  assert.equal(markOf(row), icon, `remote ${name}`);
+  assert.equal(row.kids[1].set.accessibility_label, `Remote machine: ${name}`);
+  assert.equal(assetOf(sub({ address: `${name}/t5` }).kids.at(-1)), icon);
+  for (const local of [name, `${name}.home.synthetic.example`]) {
+    list.host = local;
+    const here = top(agent, names, true);
+    assert.equal(markOf(here), icon, `local ${local}`);
+    assert.equal(here.kids[1].set.accessibility_label, `Local machine: ${local}`);
+  }
+}
+list.host = "unknown.synthetic.example";
+assert.match(markOf(top(agent, names, true)), /monitor\.svg$/, "unknown local machine");
 list.host = host;
 
 storage.setItem("helpers.folded", '{"t9":true}');
@@ -491,7 +508,7 @@ add() { PATH="$tmp/fake:$PATH" HERDR_APP_HOME="$app" XDG_STATE_HOME="$tmp/state"
   "$repo/herdr/install-mod.sh" agent-host add 2>&1; }
 
 out=$(add) || assertion_failed "add failed: $out"
-for file in mod.json main.js hosts.js peek.js states.js folds.js raspberry.svg; do
+for file in mod.json main.js hosts.js peek.js states.js folds.js raspberry.svg laptop.svg; do
   cmp -s "$repo/herdr/mods/agent-host/$file" "$app/mods/agent-host/$file" || assertion_failed "$file not installed"
 done
 cmp -s "$app/mods/sheet-side/main.js" "$app/mods/agent-host/shipped.js" &&

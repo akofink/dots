@@ -7,9 +7,13 @@ import { run } from "herdr";
 const machineOf = (address, host) => (address.includes("/") ? address.split("/")[0] : host);
 const terminalTitle = k => k.name || k.template || k.program?.name || k.address;
 const chrome = "mods/workspace-chrome";
-// Nothing the mod already reads says what a machine is, so a Raspberry Pi goes by its name: a
+// Nothing the mod already reads says what a machine is, so a known one goes by its name: a
 // configured remote name, or this computer's `hostname`, which may carry a domain.
-const isPi = machine => /^akpi\d+(\.|$)/i.test(machine);
+const machineIcons = [
+  [/^akmac(\.|$)/i, "mods/agent-host/laptop.svg"],
+  [/^akwin(\.|$)/i, `${chrome}/monitor.svg`],
+  [/^akpi\d+(\.|$)/i, "mods/agent-host/raspberry.svg"],
+];
 const urgency = status => ({ blocked: 4, done: 3, working: 2, idle: 1 })[status] ?? 0;
 export const busiest = kids => kids.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
 
@@ -66,7 +70,8 @@ function parentRow(t, parent, { terminal: k, status, lines }, shown, listed, byP
 function machineIcon(address, machine, t) {
   const remote = address.includes("/");
   // No hostname text in the layout: even a very long host costs only one small slot.
-  const icon = isPi(machine) ? "mods/agent-host/raspberry.svg" : `${chrome}/${remote ? "server" : "monitor"}.svg`;
+  const known = machineIcons.find(([name]) => name.test(machine))?.[1];
+  const icon = known ?? `${chrome}/${remote ? "server" : "monitor"}.svg`;
   return div().size(14).flex_none().text_color(t.dim)
     .accessibility_label(`${remote ? "Remote" : "Local"} machine: ${machine}`)
     .child(svg(icon).size(14));
