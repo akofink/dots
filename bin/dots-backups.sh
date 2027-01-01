@@ -179,7 +179,6 @@ known_destinations() {
 
   add_destination "$home_root/.agents/AGENTS.md"
   add_destination "$home_root/.claude/CLAUDE.md"
-  add_destination "$home_root/.claude/agents/test-writer.md"
   add_destination "$home_root/.codex/AGENTS.md"
   add_destination "$home_root/.pi/agent/AGENTS.md"
   add_destination "$home_root/.pi/agent/mcp.json"

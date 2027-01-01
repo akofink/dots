@@ -472,7 +472,6 @@ On macOS it asks only when Homebrew is missing, and the login follows the Homebr
 
 - `~/.agents/AGENTS.md`
 - `~/.claude/CLAUDE.md`
-- `~/.claude/agents/test-writer.md` when the notes repo has the target file
 - `~/.codex/config.toml`
 - `~/.codex/AGENTS.md`
 - `~/.codex/rules/dots.rules`

@@ -239,7 +239,7 @@
     "<top level>": ["4975a8f0e47a3efc", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
     "destination_for_backup": ["f6b976abf336ab65", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
     "has_newer_backup": ["8ad3439d2ddad2ae", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
-    "known_destinations": ["07067dbddf2f1010", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
+    "known_destinations": ["95c49c047c9f5b67", "test-writer-removal reader (Claude Sonnet)", "2027-01-01"],
     "list_backups": ["4e4b279443de958a", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
     "matches_newer_backup": ["37c4bf61e6319a30", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
     "path_is_under_root": ["a83807bd4e929e7c", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"],
@@ -279,7 +279,7 @@
     "<top level>": ["f3416fa4bb4a6bf0", "deletion-read-akwin-20261225 reader D (Claude Sonnet)", "2026-12-25"]
   },
   "setup/llm.sh": {
-    "<top level>": ["aabc1cce6cba6ea5", "card-check-akwin-20261231 reviewer (Claude Sonnet)", "2026-12-31"],
+    "<top level>": ["3b7deaea64b4f08e", "test-writer-removal reader (Claude Sonnet)", "2027-01-01"],
     "backup_codex_config": ["84501109e0e9ef7d", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "create_codex_config": ["0595148e30383035", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],
     "install_codex_config": ["cb19e9ba7d8b9630", "deletion-read-akwin-20261225 reader C (Claude Sonnet)", "2026-12-25"],

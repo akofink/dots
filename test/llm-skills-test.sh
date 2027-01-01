@@ -84,6 +84,11 @@ for retired_helper in liaison-relay liaison-replace; do
   ln -sf "$notes_repo/agents/skills/agent-liaison/scripts/$retired_helper" "$home/.local/bin/$retired_helper"
 done
 
+# The retired test-writer agent's link goes, dangling because the notes repo no longer has its target.
+agent_link="$home/.claude/agents/test-writer.md"
+mkdir -p "${agent_link%/*}"
+ln -s "$notes_repo/agents/claude/test-writer.md" "$agent_link"
+
 run_setup() {
   env \
     HOME="$home" \
@@ -106,6 +111,18 @@ run_verify() {
 }
 
 run_setup
+test ! -L "$agent_link"
+test -d "${agent_link%/*}"
+# A link elsewhere and a real file of that name are the user's own.
+ln -s "$tmpdir/elsewhere" "$agent_link"
+run_setup
+test "$(readlink "$agent_link")" = "$tmpdir/elsewhere"
+rm "$agent_link"
+printf 'my own agent\n' > "$agent_link"
+run_setup
+test "$(cat "$agent_link")" = 'my own agent'
+rm "$agent_link"
+ln -s "$notes_repo/agents/claude/test-writer.md" "$agent_link"
 test "$(cat "$home/.codex/rules/default.rules")" = 'prefix_rule(pattern=["ps"], decision="allow")'
 run_verify
 # An earlier setup's ~/dev/CLAUDE.md pointer is removed on the next run.
@@ -184,6 +201,8 @@ mkdir -p "$home/.local/share/rovo/current/twg/skills/twg"
 printf 'preserved legacy vendor source\n' > "$home/.local/share/rovo/current/twg/skills/twg/SKILL.md"
 ln -s "$home/.local/share/rovo/current/twg/skills/twg" "$home/.codex/skills/twg"
 ln -s "$home/.local/share/rovo/current/twg/skills/twg" "$home/.pi/agent/skills/twg-old"
+
+ln -s "$notes_repo/agents/claude/test-writer.md" "$agent_link"
 
 # Existing model preferences survive a role change.
 mkdir -p "$home/.codex"
@@ -277,6 +296,7 @@ for root in .agents/skills .claude/skills .codex/skills .pi/agent/skills .rovode
     test ! -e "$home/$root/$skill"
   done
 done
+test ! -L "$agent_link"
 test "$(readlink "$home/.pi/agent/AGENTS.md")" = "$home/.config/dots/agents/global-personal.md"
 test "$(readlink "$home/.pi/agent/extensions/disable-animations.ts")" = "$notes_repo/agents/pi-extensions/disable-animations.ts"
 test "$(readlink "$home/.pi/agent/extensions/pi-event-monitor.ts")" = "$notes_repo/agents/pi-extensions/pi-event-monitor.ts"

@@ -561,7 +561,6 @@ unlink_notes_symlinks() {
   remove_symlink_if_points_to "$HOME/.agents/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.claude/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.claude/CLAUDE.md" "$notes_repo"
-  remove_symlink_if_points_to "$HOME/.claude/agents/test-writer.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.codex/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.pi/AGENTS.md" "$notes_repo"
   remove_symlink_if_points_to "$HOME/.pi/agent/AGENTS.md" "$notes_repo"
@@ -1182,6 +1181,12 @@ sync_codex_agent_inbox() {
   rm -f "$tmp" "$snapshot"
 }
 
+# The test-writer subagent is retired. Drop the link earlier setups made on every role, also once its
+# notes target is gone. A real file, a link elsewhere and the folder itself stay.
+if [[ "${LLM_VERIFY_ONLY:-0}" != 1 ]]; then
+  remove_symlink_if_points_to "$HOME/.claude/agents/test-writer.md" "$notes_repo"
+fi
+
 if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
   status=$board_links_status
   if [[ "$has_notes_agents" -eq 1 ]]; then
@@ -1199,9 +1204,6 @@ if [[ "${LLM_VERIFY_ONLY:-0}" == 1 || "${LLM_LINK_ONLY:-0}" == 1 ]]; then
       install_symlink "$agents_template" "$HOME/.pi/agent/AGENTS.md"
       sync_codex_work_rules
       retire_codex_default_rules
-      if [[ -f "$notes_repo/agents/claude/test-writer.md" ]]; then
-        install_symlink "$notes_repo/agents/claude/test-writer.md" "$HOME/.claude/agents/test-writer.md"
-      fi
       link_notes_skill_set || status=$?
       link_pi_extensions
       link_development_guidance
@@ -1311,10 +1313,6 @@ if [[ $has_notes_agents -eq 1 ]]; then
   install_symlink "$agents_template" "$HOME/.claude/CLAUDE.md"
   install_symlink "$agents_template" "$HOME/.codex/AGENTS.md"
   install_symlink "$agents_template" "$HOME/.pi/agent/AGENTS.md"
-
-  if [[ -f "$notes_repo/agents/claude/test-writer.md" ]]; then
-    install_symlink "$notes_repo/agents/claude/test-writer.md" "$HOME/.claude/agents/test-writer.md"
-  fi
 
   link_notes_skill_set
   link_pi_extensions
