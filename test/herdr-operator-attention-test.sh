@@ -607,7 +607,7 @@ send(source.asks[0]);
 await settle();
 assert.ok(answer, "the click itself starts the send");
 assert.deepEqual(ran, [], "not before akagent accepted");
-answer({ code: 0, stdout: "{}" });
+answer({ code: 0, stdout: '{"id":"q"}' });
 await settle();
 assert.deepEqual(ran, ["layout.hide"], "hidden with the read still out");
 // What that older read saw does not bring the ask back. The read after it is akagent's truth.
@@ -709,7 +709,7 @@ const begin = async () => {
 const click = (card) => find(panel.askRow(card, cx), "Send").click({}, cx);
 const body = (choice) => JSON.stringify({ message: { text: `akagent.answer/v1 {"ask":"q","choice":"${choice}"}` } });
 const closed = () => ({ code: 1, stdout: "", stderr: 'message: "That ask is already answered or expired"' });
-const accepted = () => ({ code: 0, stdout: "{}" });
+const accepted = () => ({ code: 0, stdout: JSON.stringify({ id: ask.id }) });
 
 // Gone before the send: held at once, nothing run, the words kept, sent when it is back.
 let card = await begin();
@@ -1084,7 +1084,7 @@ let listening = false;
 const host = (globalThis.host = {
   exec: async (command, args) => {
     if (args.includes("answer")) sent.push([command, args]);
-    return { code: 0, stdout: "", stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ id: args[args.indexOf("operator") + 2] }), stderr: "" };
   },
   openOverlay: (spec) => (overlays.push(spec), "o1"),
   closeOverlay: (id) => closed.push(id),
@@ -1187,7 +1187,7 @@ const opens = (label, how, id = "q") => {
 for (const label of ["Ship it?", "The full detail", "Note (optional with a pick; sends alone without one)"]) assert.equal(opens(label), 1, label);
 assert.equal(opens("The full detail", { to: { x: 12, y: 11 } }), 1, "a shaky click is a click");
 assert.equal(opens("The full detail", { to: { x: 90, y: 10 } }), 0, "a text selection");
-for (const label of ["yYes", `box:${words}`, "Send", "Dismiss"]) assert.equal(opens(label), 0, label);
+for (const label of ["yYes", `box:${words}`, "Send", "Dismiss with note"]) assert.equal(opens(label), 0, label);
 assert.equal(opens("Send", {}, "c"), 0, "a disabled button");
 assert.equal(opens("Open"), 1, "Open opens once");
 assert.ok(!find(row(panel, "c"), "Read card"));
@@ -1551,7 +1551,7 @@ store.ui.busy = null;
     if (!args.includes("answer")) return execute(command, args);
     sent.push([command, args]);
     return failing ? { code: 1, stdout: '{"error":{"message":"Try again"}}', stderr: "" }
-      : acceptedResponse ?? { code: 0, stdout: "", stderr: "" };
+      : acceptedResponse ?? { code: 0, stdout: JSON.stringify({ id: args[args.indexOf("operator") + 2] }), stderr: "" };
   };
   const initialSends = sent.length;
   publishAsks(cardDrafts);
@@ -1574,7 +1574,7 @@ store.ui.busy = null;
   type(reader, "/c", "A general note");
 
   select(reader, passage, "é".repeat(513));
-  assert.match(find(reader.render(cx), "Comment on selection").hint, /1,024-byte/);
+  assert.match(find(reader.render(cx), "Comment on selection").hint, /takes 1024/);
   add();
   assert.equal(inputs().length, 0, "an overlong quote is rejected, not silently cut");
 
@@ -1639,13 +1639,13 @@ store.ui.busy = null;
   inputs()[1].set_value("");
   assert.match(sendOf(reader.render(cx)).hint, /Write or remove/);
   inputs()[1].set_value("é".repeat(520));
-  assert.match(sendOf(reader.render(cx)).hint, /limit is 1024/);
+  assert.match(sendOf(reader.render(cx)).hint, /takes 1024/);
   inputs()[1].set_value("Second comment");
   assert.match(sendOf(row(panel, "c")).hint, /Open this card/);
   click(row(panel, "c"), "Send");
   assert.equal(store.ui.jobs.length, 0);
   assert.equal(sent.length, initialSends);
-  assert.ok(find(reader.render(cx), "Dismiss").dashed, "dismissing cannot discard queued current comments");
+  assert.ok(find(reader.render(cx), "Dismiss with note"), "dismissing takes the queued comments along");
 
   click(reader.render(cx), "yYes");
   const changedDetail = { ...reviewed, detail: "New detail, same revision" };
@@ -1710,7 +1710,7 @@ store.ui.busy = null;
   assert.deepEqual(sent.at(-1)[1].slice(-10), ["answer", "c", "--choice", "y", "--note",
     "A general note\n\n> First bold passage\nComment: First edited comment\n\n> Another passage\n> <plain tag>\nComment: Second comment",
     "--expected-revision", "1", "--format", "json"]);
-  acknowledge({ code: 0, stdout: "", stderr: "" });
+  acknowledge({ code: 0, stdout: '{"id":"c"}', stderr: "" });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(hidden, [["layout.hide", { id: "attention" }]]);
   assert.deepEqual(closed.slice(closedBefore), ["quoted-card"]);
@@ -1794,6 +1794,205 @@ store.ui.busy = null;
 }
 JS
 PATH="$tmp/answer:$PATH" ANSWER_ARGS="$tmp/answer/args" node "$tmp/run/card.js"
+
+# A note and comments on every card: what is sent, to an akagent that takes comments and to an older
+# one, and what the large view draws and lets the operator pick.
+cp "$repo/herdr/mods/operator-attention/markdown.js" "$tmp/run/"
+cat > "$tmp/run/words.js" <<'JS'
+import assert from "node:assert/strict";
+import * as a from "./asks.js";
+import { blocks, plainWords, segments } from "./markdown.js";
+
+const now = 0;
+const parse = (rows, extra) => a.parseList({ code: 0, stdout: JSON.stringify({ asks: rows, ...extra }) }, now).asks;
+const ok = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
+const choices = [{ key: "y", label: "Yes" }];
+const rows = [{ id: "f", type: "ack", kind: "fyi", title: "Done", from: "a" }, { id: "t", type: "text", title: "Which?", from: "a" },
+  { id: "c", type: "confirm", title: "Ship?", choices, from: "a" }];
+const [fyi, typed, confirm] = parse(rows, { answer_comments: true });
+const [oldFyi, oldText] = parse(rows);
+const words = [{ quote: "first line\nsecond", text: " why? " }];
+const tail = (command, from) => command[1].slice(command[1].indexOf(from));
+
+assert.ok(a.commentable(fyi) && a.commentable(typed) && a.commentable(confirm));
+assert.deepEqual(tail(a.answerCommand(fyi, undefined, " seen ", words), "answer"), ["answer", "f", "--note", "seen",
+  "--comment", '{"quote":"first line\\nsecond","text":"why?"}', "--expected-revision", "0", "--format", "json"]);
+assert.deepEqual(tail(a.answerCommand(typed, "", "no idea"), "answer").slice(0, 4), ["answer", "t", "--note", "no idea"]);
+assert.deepEqual(tail(a.answerCommand(typed, "this", "", words), "answer").slice(0, 5), ["answer", "t", "--text", "this", "--comment"]);
+assert.ok(a.ready(fyi, undefined, "x") && a.ready(typed, "", "x") && !a.ready(oldText, "", "x") && !a.ready(oldFyi, undefined, "x"));
+assert.equal(a.dismissCommand(confirm).includes("--note"), false);
+const dismissed = a.dismissCommand(confirm, "not now", words);
+assert.ok(a.carriesWords(dismissed) && !a.carriesWords(a.dismissCommand(confirm)) && !a.carriesWords(a.readCommand(fyi)));
+assert.equal(a.storedAnswerCommand(confirm, dismissed)[1].includes("dis-c"), true);
+assert.equal(a.storedAnswerCommand(confirm)[1].includes("ans-c"), true);
+assert.equal(a.answerWords(confirm, dismissed), "Dismissed · Note: not now · Comment: why?");
+
+// What akagent stores for those words counts as the same answer; anything else does not.
+const rendered = "not now\n\n> first line\n> second\nComment: why?";
+const stored = (body) => ok({ message: { text: `akagent.answer/v1 ${JSON.stringify(body)}` } });
+const kept = { ask: "c", note: rendered, comments: [{ quote: "first line\nsecond", text: "why?" }], dismissed: true };
+assert.ok(a.sameAnswer(stored(kept), dismissed));
+assert.ok(!a.sameAnswer(stored({ ...kept, comments: [{ quote: "first line\nsecond", text: "other" }] }), dismissed));
+assert.ok(!a.sameAnswer(stored({ ...kept, dismissed: false }), dismissed));
+// A note that looks like a flag is still a note.
+assert.equal(a.answerWords(confirm, a.answerCommand(confirm, "y", "--text")), "Yes · Note: --text");
+
+// An older akagent: the comments ride in the note, and a notice takes neither.
+assert.deepEqual(tail(a.dismissCommand(oldText, "not now", words), "dismiss").slice(0, 4), ["dismiss", "t", "--note", rendered]);
+assert.match(a.noteBlock(oldFyi, "x", 0).text, /too old to take a note on a notice/);
+assert.equal(a.noteBlock(oldFyi, "", 0), null);
+
+// Every limit says its size; nothing is cut.
+const many = (n, quote, text) => Array.from({ length: n }, () => ({ quote, text }));
+assert.equal(a.noteBlock(fyi, "", 0, many(1, "q".repeat(2048), "t".repeat(1024))), null);
+assert.match(a.noteBlock(fyi, "n".repeat(1025), 0).text, /1025 bytes; the limit is 1024/);
+assert.match(a.noteBlock(fyi, "", 0, many(21, "q", "t")).text, /21 comments; the limit is 20/);
+assert.match(a.noteBlock(fyi, "", 0, many(1, "q".repeat(2049), "t")).text, /2049 bytes; the limit is 2048/);
+assert.match(a.noteBlock(fyi, "", 0, many(1, "q", "é".repeat(513))).text, /1026 bytes; the limit is 1024/);
+assert.match(a.noteBlock(fyi, "", 0, many(3, "q".repeat(2000), "t")).text, /6003 bytes; the limit is 5120/);
+
+// The blocks of a card, what can be picked in each and the words it shows.
+const body = "# Head **bold**\n\nA [link](http://x/y) and `a_b`,\nwrapped.\n\n- one\n- two\n  more\n\n  still two\n- three\n\n| A | B |\n|---|---|\n| 1 | *2* |\n| 3 | 4 |\n\n```\ncode **kept**\n```\n> quoted";
+assert.deepEqual(blocks(body).flatMap((b) => b.points.map((p) => p.quote)),
+  ["Head bold", "A link and a_b, wrapped.", "one", "two more  still two", "three", "1 | 2", "3 | 4", "code **kept**", "quoted"]);
+assert.equal(plainWords("1. keep \\*this\\* <b>tag</b>"), "1. keep *this* <b>tag</b>");
+// A comment in the middle of a list is drawn after the whole list, so the list is never cut.
+const list = "Intro\n\n1. a\n\n2. b\n\nAfter";
+const cut = segments(list, [{ at: list.indexOf("a") }], (e) => e.at);
+assert.deepEqual(cut.map((p) => [p.text, p.entries.length]), [["Intro\n\n1. a\n\n2. b", 1], ["After", 0]]);
+assert.equal(list.slice(cut[1].start), "After");
+assert.deepEqual(segments(list, [], () => 0), [{ start: 0, text: list, entries: [] }]);
+// Code is quoted as written, a fence in a list adds no items, and nothing empty can be picked.
+const quotes = (source) => blocks(source).flatMap((b) => b.points.map((p) => p.quote));
+assert.deepEqual(quotes("Run:\n\n    rm -rf *tmp* __pycache__"), ["Run:", "rm -rf *tmp* __pycache__"]);
+assert.deepEqual(quotes("1. Run:\n\n   ```yaml\n   - drop: all\n     - keep: *none*\n   ```\n2. Then"),
+  ["1. Run:\n- drop: all\n  - keep: *none*", "2. Then"]);
+// A quote is sent trimmed, as akagent stores it, so a delivered reply is recognized.
+const cell = a.answerCommand(fyi, undefined, "", [{ quote: " | yes ", text: "ok" }]);
+assert.ok(a.sameAnswer(stored({ ask: "f", note: "> | yes\nComment: ok", comments: [{ quote: "| yes", text: "ok" }] }), cell));
+JS
+node "$tmp/run/words.js"
+
+cat > "$tmp/run/every.js" <<'JS'
+import assert from "node:assert/strict";
+import * as a from "./asks.js";
+import Mod from "./main.js";
+
+const sent = [];
+let down = false;
+const host = (globalThis.host = {
+  exec: async (command, args) => {
+    if (args[0] !== "true" && (args.includes("operator") || args.includes("message"))) sent.push(args.slice(args.indexOf("akagent") + 1));
+    if (down) throw new Error("timed out");
+    return { code: 0, stdout: JSON.stringify({ id: args[args.indexOf("operator") + 2] }), stderr: "" };
+  },
+  readTextFile: async () => "First paragraph.\n\n- item one\n- item two\n\nLast.",
+  openOverlay: () => "o", closeOverlay: () => {},
+  // The panel's wait for a palette command never ends, so it is not one of the tasks to settle.
+  nextCommand: () => (listening = true, new Promise(() => {})),
+});
+let listening = false;
+let keys = null;
+const cx = { notify: () => {}, stop_propagation: () => {}, timer: { every: () => {} },
+  spawn: (work) => { listening = false; const task = work(cx); if (!listening) tasks.push(task); },
+  bind_keys: () => {},
+  focus_handle: () => { const handle = { focus: () => { keys = handle; }, is_focused: () => keys === handle, release: () => {} }; return handle; } };
+const tasks = [];
+const settle = async () => { bell.runJobs(cx); await new Promise((done) => setImmediate(done)); await Promise.all(tasks); };
+
+const store = globalThis[Symbol.for("dots.operator-attention")];
+const rows = [{ id: "f", type: "ack", kind: "fyi", title: "Finding", from: "w", artifact: "/c/card.md", revision: 1 },
+  { id: "p", type: "ack", kind: "fyi", title: "Plain", from: "w", detail: "Step one\nStep two" }];
+const asks = () => a.parseList({ code: 0, stdout: JSON.stringify({ asks: rows, answer_comments: true }) }, 0).asks;
+const source = { machine: null, asks: asks(), polled: true, answered: [] };
+store.sources.set("", source);
+const start = (props) => { host.props = props; const mod = new Mod(); mod.init({}, cx); return mod; };
+const bell = new Mod();
+const text = (node) => typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(text);
+const nodes = (node, test) => [...(node && typeof node === "object" && test(node) ? [node] : []), ...(node?.kids ?? []).flatMap((kid) => nodes(kid, test))];
+const find = (node, label) => nodes(node, (n) => "click" in n && text(n).join("") === label)[0];
+const click = (node, label) => { const hit = find(node, label); assert.ok(hit, `no ${label}`); hit.click({}, cx); };
+
+// A notice in the panel has a note box; plain reading stays silent, a note is sent.
+const panel = start({ part: "panel" });
+const notice = (id) => panel.answerParts(source.asks.find((x) => x.id === id), cx, "note");
+const drawn = (id) => ({ kids: [...notice(id).fields, ...notice(id).buttons] });
+assert.ok(text(drawn("f")).includes("box:"));
+click(drawn("f"), "Mark read");
+await settle();
+assert.deepEqual(sent.at(-1).slice(0, 2), ["operator", "ack-fyi"]);
+source.asks = asks();
+panel.notes["/f"].input.set_value("good to know");
+click(drawn("f"), "Send and mark read");
+await settle();
+assert.deepEqual(sent.at(-1).slice(0, 5), ["operator", "answer", "f", "--note", "good to know"]);
+
+// The large view: pick a list item by keyboard, comment on it, and send it alone.
+source.asks = asks();
+const reader = start({ part: "card", slot: "/f" });
+await Promise.all(tasks);
+click(reader.render(cx), "Comment on a block");
+const picks = () => nodes(reader.render(cx), (n) => "key" in n && "click" in n && "handle" in n);
+const points = () => reader.picking.points.map((p) => p.quote);
+assert.deepEqual(points(), ["First paragraph.", "item one", "item two", "Last."]);
+const press = (i, key) => picks().filter((n) => reader.picking.handles.includes(n.handle))[i].key({ key }, cx);
+press(0, "down");
+press(1, "down");
+assert.ok(reader.picking.handles[2].is_focused(), "arrows move the pick");
+press(2, "enter");
+assert.equal(reader.picking, null);
+const entry = store.ui.comments.get("/f")[0];
+assert.equal(entry.quote, "item two");
+reader.commentBoxes.get(entry).input.set_value("why two?");
+const markdown = () => nodes(reader.render(cx), (n) => "select" in n && typeof n.markdown === "string").map((n) => n.markdown);
+assert.deepEqual(markdown(), ["First paragraph.\n\n- item one\n- item two", "Last."], "the comment sits under its list");
+assert.ok(text(reader.render(cx)).includes("Comment 1"));
+// The machine does not answer: the words are kept, and a comment edited meanwhile stays after the send.
+down = true;
+click(reader.render(cx), "Send and mark read");
+await settle();
+assert.ok(store.ui.held.has("/f"));
+assert.deepEqual(sent.at(-1).slice(0, 5), ["operator", "answer", "f", "--comment", '{"quote":"item two","text":"why two?"}']);
+Object.assign(source, { asks: asks(), error: null });
+reader.commentBoxes.get(entry).input.set_value("why two, really?");
+down = false;
+store.ui.held.get("/f").next = 0;
+bell.retryHeld(cx);
+await new Promise((done) => setImmediate(done));
+await Promise.all(tasks);
+assert.equal(store.ui.held.size, 0);
+assert.deepEqual(store.ui.comments.get("/f").map((c) => c.text), ["why two, really?"]);
+store.ui.comments.clear();
+
+// A panel row sends nothing while a comment of any version waits, and what is typed after Send stays.
+const old = { key: "/p@0", path: null, body: null, id: 99, quote: "Step one", text: "about the old one", where: { part: "detail", at: 0 } };
+store.ui.comments.set("/p", [old]);
+Object.assign(source, { asks: asks(), error: null });
+const row = () => ({ kids: panel.answerParts(source.asks[1], cx, "note").buttons });
+assert.ok(find(row(), "Send and mark read").dashed);
+store.ui.comments.delete("/p");
+panel.syncBoxes(cx);
+panel.notes["/p"].input.set_value("sent words");
+click(row(), "Send and mark read");
+panel.notes["/p"].input.set_value("sent words, and more");
+store.ui.texts["note:/p"] = { value: "sent words, and more", revision: 0 };
+await settle();
+assert.equal(store.ui.texts["note:/p"].value, "sent words, and more");
+delete store.ui.texts["note:/p"];
+
+// Without a card the detail lines take comments, and a line comment sits under its line.
+Object.assign(source, { asks: asks(), error: null });
+const plain = start({ part: "card", slot: "/p" });
+click(plain.render(cx), "Comment on a block");
+assert.deepEqual(plain.picking.points.map((p) => p.quote), ["Step one", "Step two"]);
+plain.pick(plain.picking.points[0], cx);
+const detail = nodes(plain.render(cx), (n) => "select" in n && typeof n.markdown === "string").map((n) => n.markdown);
+assert.deepEqual(detail, [a.literal("Step one"), a.literal("Step two")]);
+assert.ok(find(plain.render(cx), "Send and mark read").dashed, "an empty comment holds the send");
+click(plain.render(cx), "Remove");
+assert.ok(find(plain.render(cx), "Mark read"));
+JS
+node "$tmp/run/every.js"
 
 # The mod is complete: every relative import is a file the installer copies.
 app=$tmp/app

@@ -16,10 +16,10 @@ import {
   pollCommand, pollResults, STALE_MS, statusCommand, inboxArgv, inspectArgv, stalledText, machineOf, answerCommand, dismissCommand, readCommand, isAction,
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, figureProblem, figureBox, FIGURE_BOX, dialogSize, showsDetail, isWide, TEXT_WIDTH, UNREADABLE, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
-  commentNote, commentable, stallNoticeCommand, stallKey, chooseTell,
-  isAnswer, storedAnswerCommand, sameAnswer, answerWords, heldText,
+  commentable, stallNoticeCommand, stallKey, chooseTell,
+  noteText, carriesWords, storedAnswerCommand, sameAnswer, answerWords, heldText,
 } from "./asks.js";
-import { markdownSlice } from "./markdown.js";
+import { markdownSlice, blocks, segments } from "./markdown.js";
 
 // Pictures the large view draws are copied here, since the app only draws from its own folder.
 const PICTURES = "data/operator-attention-pictures";
@@ -226,10 +226,14 @@ const isConnected = (machine) => machine === null || connected().has(machine);
 const visibleSources = () => [...store.sources.values()].filter((s) => isConnected(s.machine));
 const unreadable = (machine) => !isConnected(machine) || Boolean(store.sources.get(machine ?? "")?.error);
 
+/** What was written for an ask when a send of it was started. */
+const written = (ask) => ({ draft: textOf(draftId(ask)), note: textOf(noteId(ask)),
+  comments: new Map(commentsAt(ask).map((c) => [c, c.text])) });
+
 /** Keeps an answer to send later. `tried` says it was started, so it may have arrived. */
-function hold({ ask, command, snapshot }, tried) {
-  ui.held.set(slotKey(ask), { ask, command, snapshot, tried, refused: null, flying: 0, wait: RETRY_MS, next: Date.now() + RETRY_MS,
-    draft: textOf(draftId(ask)), note: textOf(noteId(ask)) });
+function hold({ ask, command, snapshot, sent }, tried) {
+  ui.held.set(slotKey(ask), { ask, command, snapshot, sent: sent ?? written(ask), tried, refused: null, flying: 0,
+    wait: RETRY_MS, next: Date.now() + RETRY_MS });
 }
 
 /** False when the files the quotes came from differ; null when the machine does not answer. */
@@ -250,27 +254,55 @@ const CHANGED = "This card changed or could not be checked. Nothing was sent. Cl
  * repeat is safe. `tried` says an earlier try may have stored this answer.
  */
 async function deliver({ ask, command, snapshot }, tried, stillDrawn = () => true) {
+  const arrived = async () => {
+    const stored = await call(storedAnswerCommand(ask, command), ask.machine, SEND_MS);
+    return stored.unreached ? null : stored.code === 0 && sameAnswer(stored, command);
+  };
   const matches = await fileMatches(ask, snapshot);
   if (matches === null) return { unreached: true, started: tried };
-  if (!matches || !stillDrawn()) return { refused: CHANGED };
-  const done = await call(command, ask.machine, isAnswer(command) ? SEND_MS : undefined);
-  if (done.code === 0) return { sent: true };
+  if (!matches || !stillDrawn()) {
+    // An earlier try may have stored it, and the card may have changed since because of that.
+    const found = tried && carriesWords(command) ? await arrived() : false;
+    if (found === null) return { unreached: true, started: tried };
+    return found ? { sent: true } : { refused: CHANGED };
+  }
+  const done = await call(command, ask.machine, carriesWords(command) ? SEND_MS : undefined);
+  if (done.code === 0) {
+    // Words are only thrown away once akagent names the ask it stored them for.
+    if (!carriesWords(command) || confirms(done.stdout, ask)) return { sent: true };
+    return { refused: "akagent did not confirm that it stored this" };
+  }
   if (done.unreached) return { unreached: true, started: true, refused: errorText(done) };
-  if (isAnswer(command) && (tried || /already answered/.test(errorText(done)))) {
-    const stored = await call(storedAnswerCommand(ask), ask.machine, SEND_MS);
-    if (stored.unreached) return { unreached: true, started: tried };
-    if (stored.code === 0 && sameAnswer(stored, command)) return { sent: true };
+  if (carriesWords(command) && (tried || /already answered/.test(errorText(done)))) {
+    const found = await arrived();
+    if (found === null) return { unreached: true, started: tried };
+    if (found) return { sent: true };
   }
   return { refused: errorText(done) };
 }
 
-/** What an accepted answer leaves behind. Words typed since it was held stay. */
-function accept(ask, held) {
-  const slot = slotKey(ask);
-  for (const [id, sent] of [[draftId(ask), held?.draft], [noteId(ask), held?.note]]) {
-    if (!held || textOf(id) === sent) delete ui.texts[id];
+/** Whether akagent's answer to a send names this ask. */
+function confirms(stdout, ask) {
+  try {
+    return JSON.parse(stdout).id === ask.id;
+  } catch {
+    return false;
   }
-  comments.delete(slot);
+}
+
+/** What an accepted send leaves behind: words written or edited since it was started stay, and are said. */
+function accept(ask, sent) {
+  const slot = slotKey(ask);
+  const later = [];
+  for (const [id, was] of [[draftId(ask), sent.draft], [noteId(ask), sent.note]]) {
+    if (textOf(id) === was) delete ui.texts[id];
+    else if (textOf(id).trim()) later.push(textOf(id));
+  }
+  const left = commentsAt(ask).filter((c) => sent.comments.get(c) !== c.text);
+  later.push(...left.map((c) => c.text).filter((words) => words.trim()));
+  if (left.length) comments.set(slot, left);
+  else comments.delete(slot);
+  if (later.length) notify({ title: ask.title, body: `Not sent, because you wrote it after Send: ${later.join(" · ")}`, level: "warning" });
   delete ui.picks[askKey(ask)];
   ui.held.delete(slot);
   delete ui.failures[slot];
@@ -332,6 +364,8 @@ export default class OperatorAttention extends View {
     this.drafts = {};
     this.notes = {};
     this.commentBoxes = new Map();
+    // The list of blocks to pick a comment's passage from, while it is shown.
+    this.picking = null;
     this.closing = null;
     this.autoCloses = true;
     this.cards = {};
@@ -370,6 +404,9 @@ export default class OperatorAttention extends View {
     this.overlay = props()?.overlay;
     if (this.part === "card") {
       this.addCommentFocus = cx.focus_handle();
+      this.pickFocus = cx.focus_handle();
+      this.sendFocus = cx.focus_handle();
+      this.cardScroll = ScrollHandle.new();
       this.clearQuoteFocus = cx.focus_handle();
     }
     // Text boxes cannot be made while drawing, so they are made here and on a short timer.
@@ -460,7 +497,8 @@ export default class OperatorAttention extends View {
   syncBoxes(cx) {
     const card = this.part === "card";
     const only = card ? waitingAsk(this.slot) : null;
-    const asks = card ? (only ? [only] : []) : view().decisions;
+    const waiting = card ? null : view();
+    const asks = card ? (only ? [only] : []) : [...waiting.decisions, ...waiting.notes];
     let changed = false;
     const wanted = { drafts: new Set(), notes: new Set() };
     const give = (boxes, key, id, ask, placeholder, rows) => {
@@ -469,17 +507,13 @@ export default class OperatorAttention extends View {
       changed = true;
     };
     for (const ask of asks) {
-      const kind = answerKind(ask);
-      if (kind === "one" || kind === "many") {
-        wanted.notes.add(slotKey(ask));
-        give(this.notes, slotKey(ask), noteId(ask), ask, "Note for the agent", 2);
-      } else if (kind === "text") {
+      if (answerKind(ask) === "text") {
         wanted.drafts.add(slotKey(ask));
         if (card || textOf(draftId(ask))) give(this.drafts, slotKey(ask), draftId(ask), ask, "Your answer", 4);
-        if (commentable(ask) && (card || textOf(noteId(ask)))) {
-          wanted.notes.add(slotKey(ask));
-          give(this.notes, slotKey(ask), noteId(ask), ask, "Note for the agent", 2);
-        }
+      }
+      if (commentable(ask)) {
+        wanted.notes.add(slotKey(ask));
+        give(this.notes, slotKey(ask), noteId(ask), ask, "Note for the agent (optional)", isNotice(ask) ? 1 : 2);
       }
     }
     for (const [name, boxes] of [["drafts", this.drafts], ["notes", this.notes]]) {
@@ -494,6 +528,10 @@ export default class OperatorAttention extends View {
     }
     if (card && this.pendingQuote && !this.quotedThisCard(only, this.pendingQuote)) {
       this.pendingQuote = null;
+      changed = true;
+    }
+    if (card && this.picking && (!only || askKey(only) !== this.picking.key)) {
+      this.stopPicking();
       changed = true;
     }
     if (card && this.syncCommentBoxes(only, cx)) changed = true;
@@ -843,7 +881,7 @@ export default class OperatorAttention extends View {
     ui.held.delete(slot);
     const current = waitingAsk(slot);
     // A machine that cannot be read lists nothing, which says nothing about the ask.
-    if (!current && isAnswer(command) && unreadable(ask.machine)) {
+    if (!current && carriesWords(command) && unreadable(ask.machine)) {
       hold({ ask, command, snapshot }, false);
       this.confirming = null;
       delete ui.failures[slot];
@@ -861,7 +899,7 @@ export default class OperatorAttention extends View {
     delete ui.failures[slot];
     // The dialog closes once akagent accepted what was sent from it.
     const done = this.part === "card" ? () => this.gone || closeOverlay(this.overlay) : null;
-    ui.jobs.push({ ask, command, mine, done, snapshot });
+    ui.jobs.push({ ask, command, mine, done, snapshot, sent: written(ask) });
     publish();
     store.wake?.();
     cx.notify();
@@ -869,11 +907,11 @@ export default class OperatorAttention extends View {
 
   runJobs(cx) {
     while (ui.jobs.length) {
-      const { ask, command, mine, done: accepted, snapshot } = ui.jobs[0];
+      const { ask, command, mine, done: accepted, snapshot, sent } = ui.jobs[0];
       const slot = slotKey(ask);
       cx.spawn(async () => {
         try {
-          const job = { ask, command, snapshot };
+          const job = { ask, command, snapshot, sent };
           // The card as drawn is compared before a first try; akagent checks the revision itself.
           const result = await deliver(job, false, () => {
             if (!snapshot) return true;
@@ -883,11 +921,11 @@ export default class OperatorAttention extends View {
               (snapshot.detail === undefined || current.detail === snapshot.detail);
           });
           if (result.sent) {
-            accept(ask);
+            accept(ask, sent);
             delete ui.picks[mine.key];
             if (ui.busy === mine) ui.busy = null;
             accepted?.();
-          } else if (result.unreached && isAnswer(command)) {
+          } else if (result.unreached && carriesWords(command)) {
             hold(job, result.started);
           } else {
             // A refused answer keeps its pick and text for another try.
@@ -923,7 +961,7 @@ export default class OperatorAttention extends View {
             return;
           }
           if (result.sent) {
-            accept(held.ask, held);
+            accept(held.ask, held.sent);
             notify({ title: held.ask.title, body: `Your held answer was sent${held.ask.machine ? ` to ${held.ask.machine}` : ""}`, level: "info" });
             publish();
             await poll(held.ask.machine, { changed: true, force: true });
@@ -1075,23 +1113,57 @@ export default class OperatorAttention extends View {
     return TextView.markdown(id, literal(text)).selectable(true);
   }
 
-  /** The card body with its pictures where the Markdown names them. */
-  cardView(ask, card, color) {
+  /** The card body with its pictures where the Markdown names them, and each comment under its block. */
+  cardView(ask, card, color, placed = []) {
     const t = theme();
     const key = askKey(ask);
     const pictures = this.pictures[key] ?? {};
     const owner = this.quoteSource(ask) && this.readCards.has(key) ? ask : null;
     return v_flex().gap(8).children(cardParts(card).map((part, i) => {
+      const own = placed.filter((entry) => entry.where?.part === i);
       if (part.text !== undefined) {
-        const text = this.cardText(part.text, `card-body-${key}-${i}`, owner).text_color(color);
-        return isWide(part.text) ? text : text.max_w(TEXT_WIDTH);
+        const pieces = segments(part.text, own, (entry) => entry.where.at ?? part.text.length);
+        return v_flex().gap(8).children(pieces.flatMap((piece) => {
+          const id = `card-body-${key}-${i}${piece.start ? `-${piece.start}` : ""}`;
+          const text = this.cardText(piece.text, id, owner, false, { part: i, start: piece.start }).text_color(color);
+          return [isWide(piece.text) ? text : text.max_w(TEXT_WIDTH), ...piece.entries.map((entry) => this.commentBox(ask, entry))];
+        }));
       }
-      const path = pictures[part.name];
-      const why = part.why ?? (path === "" ? this.pictureProblems[key]?.[part.name] : null);
-      return v_flex().gap(4)
-        .when(Boolean(path), (el) => el.child(this.picture(path, this.pictureBoxes[key]?.[part.name])))
-        .child(div().text_color(t.dim).child(this.words(`card-picture-${i}`,
-          why ? `Picture not shown: ${part.name} (${why}). ${part.alt}` : path ? part.alt : `Loading ${part.name}…`)));
+      return v_flex().gap(4).child(this.figure(ask, part, pictures, `card-picture-${i}`, t))
+        .children(own.map((entry) => this.commentBox(ask, entry)));
+    }));
+  }
+
+  /** One picture and its caption, or why it is not shown. */
+  figure(ask, part, pictures, id, t) {
+    const key = askKey(ask);
+    const path = pictures[part.name];
+    const why = part.why ?? (path === "" ? this.pictureProblems[key]?.[part.name] : null);
+    return v_flex().gap(4)
+      .when(Boolean(path), (el) => el.child(this.picture(path, this.pictureBoxes[key]?.[part.name])))
+      .child(div().text_color(t.dim).child(this.words(id,
+        why ? `Picture not shown: ${part.name} (${why}). ${part.alt}` : path ? part.alt : `Loading ${part.name}…`)));
+  }
+
+  /** The detail, cut under each line that has a comment. */
+  detailView(ask, quotable, placed) {
+    const key = askKey(ask);
+    const own = placed.filter((entry) => entry.where?.part === "detail");
+    if (!quotable) return this.words("card-detail", ask.detail);
+    const lines = ask.detail.split(/\r\n?|\n/);
+    const line = (entry) => Math.min(entry.where.at ?? lines.length - 1, lines.length - 1);
+    const cuts = [...new Set([...own.map(line), lines.length - 1])].sort((a, b) => a - b);
+    let from = 0;
+    return v_flex().gap(4).children(cuts.flatMap((cut) => {
+      const chunk = lines.slice(from, cut + 1);
+      // `literal` drops leading blank lines, so the first line drawn is counted past them.
+      const start = from + Math.max(0, chunk.findIndex((text) => text.trim()));
+      from = cut + 1;
+      const id = `card-detail-${key}${start ? `-${start}` : ""}`;
+      return [
+        ...(chunk.some((text) => text.trim()) ? [this.cardText(literal(chunk.join("\n")), id, ask, true, { part: "detail", start })] : []),
+        ...own.filter((entry) => line(entry) === cut).map((entry) => this.commentBox(ask, entry)),
+      ];
     }));
   }
 
@@ -1102,7 +1174,7 @@ export default class OperatorAttention extends View {
   }
 
   /** Keep native selection and Markdown copy; comments quote the words actually displayed. */
-  cardText(card, id, ask, plain = false) {
+  cardText(card, id, ask, plain = false, where = { part: 0, start: 0 }) {
     const source = this.quoteSource(ask);
     const body = TextView.markdown(id, card).selectable(true).on_selection_change((selection, cx) => {
       // Native selection governs copy. A press or focus move can clear it before Comment's click.
@@ -1110,7 +1182,10 @@ export default class OperatorAttention extends View {
       if (selection) {
         this.selected = { ...selection, card, id };
         const quote = selection.text.trim();
-        this.pendingQuote = source && quote ? { ...source, id, range: selection.range, quote,
+        // The last selected character says which block, or which line of the detail, it is about.
+        const end = Number.isInteger(selection.range?.end) ? Math.max(0, selection.range.end - 1) : null;
+        const at = end === null ? null : where.start + (plain ? (card.slice(0, end).match(/\\\n/g)?.length ?? 0) : end);
+        this.pendingQuote = source && quote ? { ...source, id, range: selection.range, quote, where: { part: where.part, at },
           ...(plain ? { detail: ask.detail } : {}) } : null;
       } else if (this.selected?.id === id) this.selected = null;
       if (selection && !copyBound) {
@@ -1207,24 +1282,27 @@ export default class OperatorAttention extends View {
   commentGate(ask, pending) {
     if (sending()) return "Wait for the answer to finish sending";
     if (!this.quotedThisCard(ask, pending)) return "Select text in the card body or detail";
-    // A new quote needs room for at least one byte of comment text and its separator.
+    // A new comment needs room for at least one byte of text.
     const current = currentComments(ask).filter((entry) => this.quotedThisCard(ask, entry));
-    const note = commentNote(textOf(noteId(ask)), [...current, { quote: pending.quote, text: "x" }]);
-    if (noteBlock(ask, note, ask.revision)) return "That quote does not fit in the 1,024-byte note. Select less text or shorten the draft.";
-    return null;
+    const blocked = noteBlock(ask, textOf(noteId(ask)), ask.revision,
+      [...current, { quote: pending.quote, text: "" }].map((entry) => ({ ...entry, text: entry.text || "x" })));
+    return blocked ? `No room for this comment. ${blocked.text}` : null;
+  }
+
+  addComment(ask, { key, path, body, detail, quote, where }, cx) {
+    const entry = { key, path, body, detail, quote: quote.trim(), where, id: (ui.commentSequence = (ui.commentSequence ?? 0) + 1), text: "" };
+    comments.set(this.slot, [...commentsAt(ask), entry]);
+    this.pendingQuote = null;
+    this.syncCommentBoxes(ask, cx);
+    this.commentBoxes.get(entry).input.focus();
+    publish();
+    cx.notify();
   }
 
   queueComment(ask, pending, cx) {
     const current = waitingAsk(this.slot);
     if (!current || askKey(ask) !== askKey(current) || pending !== this.pendingQuote || this.commentGate(current, pending)) return;
-    const { key, path, body, detail, quote } = pending;
-    const entry = { key, path, body, detail, id: (ui.commentSequence = (ui.commentSequence ?? 0) + 1), quote, text: "" };
-    comments.set(this.slot, [...commentsAt(current), entry]);
-    this.pendingQuote = null;
-    this.syncCommentBoxes(current, cx);
-    this.commentBoxes.get(entry).input.focus();
-    publish();
-    cx.notify();
+    this.addComment(current, pending, cx);
   }
 
   removeComment(entry, cx) {
@@ -1238,6 +1316,107 @@ export default class OperatorAttention extends View {
     cx.notify();
   }
 
+  /** What can be picked for a comment: lines of the detail, blocks of the card, pictures, else the title. */
+  pointsOf(ask, card) {
+    const points = [];
+    if (showsDetail(ask, card)) {
+      ask.detail.split(/\r\n?|\n/).forEach((line, at) => {
+        if (line.trim()) points.push({ where: { part: "detail", at }, quote: line.trim(), markdown: literal(line), detail: ask.detail });
+      });
+    }
+    if (this.readCards.has(askKey(ask)) && card !== undefined) {
+      cardParts(card).forEach((part, i) => {
+        if (part.text === undefined) points.push({ where: { part: i }, quote: `Picture: ${part.alt || part.name}`, picture: part });
+        else {
+          for (const block of blocks(part.text)) {
+            for (const point of block.points) points.push({ where: { part: i, at: block.start }, quote: point.quote, markdown: point.source });
+          }
+        }
+      });
+    }
+    const quotable = points.filter((point) => point.quote.trim());
+    return quotable.length ? quotable : [{ where: { part: "title" }, quote: ask.title, markdown: literal(ask.title) }];
+  }
+
+  startPicking(ask, card, cx) {
+    const points = this.pointsOf(ask, card);
+    this.picking = { key: askKey(ask), points, handles: points.map(() => cx.focus_handle()), refused: null };
+    this.pendingQuote = null;
+    this.focusPoint(0);
+    cx.notify();
+  }
+
+  focusPoint(i) {
+    this.picking.handles[i].focus();
+    // The first child of the list is its instruction.
+    this.cardScroll.scroll_to_item(i + 1);
+  }
+
+  stopPicking() {
+    for (const handle of this.picking?.handles ?? []) handle.release();
+    this.picking = null;
+    this.pickFocus.focus();
+  }
+
+  pick(point, cx) {
+    const ask = waitingAsk(this.slot);
+    if (!ask || !this.picking || askKey(ask) !== this.picking.key) return;
+    const source = this.quoteSource(ask);
+    if (!source) return;
+    const pending = { ...source, quote: point.quote, where: point.where, ...(point.detail === undefined ? {} : { detail: point.detail }) };
+    const refused = this.commentGate(ask, pending);
+    if (refused) {
+      this.picking.refused = refused;
+      cx.notify();
+      return;
+    }
+    this.stopPicking();
+    this.addComment(ask, pending, cx);
+  }
+
+  /** The list to pick a comment's passage from, by click or by arrows and Enter. */
+  pickList(ask) {
+    const t = theme();
+    const { points, handles, refused } = this.picking;
+    const pictures = this.pictures[askKey(ask)] ?? {};
+    const move = (i) => this.focusPoint((i + points.length) % points.length);
+    return v_flex().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.cardScroll).p(12).gap(4).text_size(13)
+      .child(div().text_color(refused ? t.blocked : t.dim).child(refused ?? "Pick what to comment on: click it, or use the arrows and Enter."))
+      .children(points.map((point, i) => div().id(`pick-${i}`).p(4).rounded(5).border(1).border_color(t.border).max_w(TEXT_WIDTH)
+        .text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+        .track_focus(handles[i]).tab_stop(true).focus((s) => s.border_color(t.accent).bg(t.selected))
+        .on_click((_e, cx) => this.pick(point, cx))
+        .on_key_down((e, cx) => {
+          if (e.key === "enter" || e.key === "space") this.pick(point, cx);
+          else if (e.key === "down") move(i + 1);
+          else if (e.key === "up") move(i - 1);
+          else if (e.key === "tab") move(i + (e.modifiers?.shift ? -1 : 1));
+          else return;
+          cx.stop_propagation();
+          cx.notify();
+        })
+        .child(point.picture ? this.figure(ask, point.picture, pictures, `pick-picture-${i}`, t)
+          : TextView.markdown(`pick-${this.picking.key}-${i}`, point.markdown).on_link_click((_url, cx) => this.pick(point, cx)))));
+  }
+
+  /** One comment: its passage and the words, which can be edited and removed. */
+  commentBox(ask, entry) {
+    const t = theme(), busy = Boolean(sending());
+    const id = `card-comment-${entry.id}`, box = this.commentBoxes.get(entry), current = this.quotedThisCard(ask, entry);
+    const number = (comments.get(this.slot) ?? []).indexOf(entry) + 1;
+    const unchecked = ask && entry.key === askKey(ask) && !this.quoteSource(ask);
+    return v_flex().gap(4).p(6).rounded(5).border(1).border_color(current ? t.accent : t.border).max_w(TEXT_WIDTH).text_color(t.foreground)
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().text_color(current ? t.dim : t.blocked)
+          .child(`Comment ${number}` + (current ? "" : unchecked ? " · card not checked, not sent" : " · earlier card, not sent")))
+        .child(this.commentButton(`${id}-remove`, "Remove", (cx) => this.removeComment(entry, cx), box?.remove,
+          busy ? "Sending…" : null, `Remove comment ${number}`)))
+      .child(div().pl(6).border_l(2).border_color(t.border).child(this.words(`${id}-quote`, entry.quote)))
+      .child(current && box?.input && !busy
+        ? div().w_full().p(4).rounded(5).border(1).border_color(t.input).child(Textarea.new(box.input).accessibility_label(`Your comment ${number}`))
+        : this.words(`${id}-text`, entry.text));
+  }
+
   commentButton(id, label, act, handle, hint, description = label) {
     return this.button(id, label, act, { handle, disabled: Boolean(hint), tooltip: hint })
       .role("button").accessibility_label(description)
@@ -1248,24 +1427,16 @@ export default class OperatorAttention extends View {
       });
   }
 
+  /** Comments that are not drawn by their passage, and how many are. */
   commentFields(ask) {
     const entries = comments.get(this.slot) ?? [];
-    if (!entries.length) return [];
-    const t = theme(), busy = Boolean(sending());
-    return [div().font_semibold().child("Quoted comments"), ...entries.map((entry, i) => {
-      const id = `card-comment-${entry.id}`, box = this.commentBoxes.get(entry), current = this.quotedThisCard(ask, entry);
-      const unchecked = ask && entry.key === askKey(ask) && !this.quoteSource(ask);
-      return v_flex().gap(4).p(6).rounded(5).border(1).border_color(t.border)
-        .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().text_color(current ? t.dim : t.blocked)
-            .child(`Comment ${i + 1}` + (current ? "" : unchecked ? " · card not checked, not sent" : " · earlier card, not sent")))
-          .child(this.commentButton(`${id}-remove`, "Remove", (cx) => this.removeComment(entry, cx), box?.remove,
-            busy ? "Sending…" : null, `Remove comment ${i + 1}`)))
-        .child(div().pl(6).border_l(2).border_color(t.border).child(this.words(`${id}-quote`, entry.quote)))
-        .child(current && box?.input && !busy
-          ? Textarea.new(box.input).accessibility_label(`Your comment ${i + 1}`)
-          : this.words(`${id}-text`, entry.text));
-    })];
+    const apart = entries.filter((entry) => !ask || !this.quotedThisCard(ask, entry));
+    const placed = entries.length - apart.length;
+    const t = theme();
+    return [
+      ...(placed ? [div().text_color(t.dim).child(`${placed} comment${placed === 1 ? "" : "s"} on the card above, sent with what you send`)] : []),
+      ...(apart.length ? [div().font_semibold().child("Quoted comments"), ...apart.map((entry) => this.commentBox(ask, entry))] : []),
+    ];
   }
 
   /** What answering an ask takes: its choices, text boxes and buttons. `prefix` keeps ids apart. */
@@ -1284,31 +1455,46 @@ export default class OperatorAttention extends View {
     const note = this.notes[slotKey(ask)];
     if (note) note.drawn = ask.revision;
     if (draft) draft.drawn = ask.revision;
-    const allowedNote = kind === "one" || kind === "many" || (kind === "text" && commentable(ask));
+    const notice = isNotice(ask);
+    const allowedNote = commentable(ask);
     // The panel has not drawn the file, so it sends no comments. It still
     // knows to hold Send until the operator opens any draft for this revision.
     const queued = () => currentComments(ask).filter((entry) => prefix !== "card" || this.quotedThisCard(ask, entry));
     const unchecked = () => prefix === "card" && !this.quoteSource(ask) && currentComments(ask).length;
-    const words = (kept = queued()) => allowedNote ? commentNote(textOf(noteId(ask)), kept) : "";
+    const typed = () => (allowedNote ? textOf(noteId(ask)) : "");
     const check = () => {
       const answer = textOf(draftId(ask));
       if (kind === "text" && answer.trim() && ui.texts[draftId(ask)].revision !== ask.revision) {
         return { kind: "stale", id: draftId(ask), text: "You typed this answer for an earlier version of this ask. Read it again, then edit or keep it." };
       }
+      return checkWords();
+    };
+    const checkWords = () => {
       if (!allowedNote) return null;
       const kept = queued();
-      if (kept.length && prefix !== "card") return { text: "Open this card to review and send its quoted comments." };
+      if (unshown()) return { text: "Open this card to review and send its quoted comments." };
       if (unchecked()) return { text: "Read the card to check the queued quotes. If it cannot be read, remove the quotes to send without them." };
-      const held = noteBlock(ask, textOf(noteId(ask)), ui.texts[noteId(ask)]?.revision ?? ask.revision);
-      if (held) return { ...held, id: noteId(ask) };
-      if (kept.some((entry) => !entry.text.trim())) return { text: "Write or remove each quoted comment before sending." };
-      return noteBlock(ask, words(), ask.revision);
+      const problem = noteBlock(ask, typed(), ui.texts[noteId(ask)]?.revision ?? ask.revision, kept);
+      return problem && { ...problem, id: noteId(ask) };
     };
+    // Comments of any version of the card, which a panel row does not draw.
+    const unshown = () => prefix !== "card" && commentsAt(ask).length > 0;
     const blocked = check();
     const held = ui.held.get(slotKey(ask));
     const waits = Boolean(held && !held.refused);
-    const hint = waits ? "Held: it is sent when the machine is back" : sendHint(ask, value, { sending: Boolean(busy), blocked, note: words() });
-    const dismissHint = queued().length || unchecked() ? "Remove the queued comments before dismissing, or send them with your answer." : null;
+    const worded = () => noteText(typed()) !== "" || queued().length > 0 || unshown();
+    const heldHint = "Held: it is sent when the machine is back";
+    // A notice with nothing written is only marked read, which is always possible.
+    const hint = waits ? heldHint
+      : notice ? (busy ? "Sending…" : worded() || unchecked() ? blocked?.text : undefined)
+        : sendHint(ask, value, { sending: Boolean(busy), blocked, note: typed(), comments: queued() });
+    // Dismissing takes what was written along, so the same things can hold it back.
+    const dismissHint = (worded() || unchecked() ? checkWords()?.text : null) ?? null;
+    /** What a send with comments was drawn from, to check again before it goes. */
+    const drawn = (kept) => {
+      const detail = kept.find((entry) => entry.detail !== undefined)?.detail;
+      return kept.length ? { ...this.quoteSource(ask), detail } : null;
+    };
     const box = (name, state) => div().id(`${id}-${name}`).w_full().p(4).rounded(5).border(1).border_color(t.input)
       .text_color(t.foreground).on_click((_e, cx) => cx.stop_propagation()).child(Textarea.new(state.input));
     const fields = [
@@ -1329,7 +1515,7 @@ export default class OperatorAttention extends View {
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(c.label))
           .when(ask.recommended.includes(c.key), (row) => row.child(div().flex_none().text_color(t.accent).child("recommended"))))),
       draft && box("draft", draft),
-      note && div().text_color(t.dim).child(kind === "text" ? "Note (optional)" : "Note (optional with a pick; sends alone without one)"),
+      note && !notice && div().text_color(t.dim).child(kind === "text" ? "Note (optional; can be sent without an answer)" : "Note (optional with a pick; sends alone without one)"),
       note && box("note", note),
       ...(prefix === "card" ? this.commentFields(ask) : []),
       blocked && div().text_color(t.blocked).child(blocked.text),
@@ -1341,25 +1527,29 @@ export default class OperatorAttention extends View {
       held && this.button(`${id}-stop`, waits ? "Stop sending" : "Close notice", (cx) => this.stopHeld(held, cx),
         { tooltip: waits ? "An answer that already arrived is not taken back" : undefined }),
       kind === "text" && !draft && this.button(`${id}-write`, "Write answer", (cx) => this.write(ask, cx), { primary: true }),
-      (kind === "one" || kind === "many" || draft) && this.button(`${id}-send`, busy === key ? "Sending…" : "Send",
+      notice && this.button(`${id}-read`, busy === key ? "Sending…" : worded() ? "Send and mark read" : "Mark read",
+        (cx) => {
+          if (note) commit(note);
+          if (!worded() && !unchecked()) return this.act(ask, readCommand(ask), cx);
+          if (check()) return cx.notify();
+          const kept = queued();
+          this.act(ask, answerCommand(ask, undefined, typed(), kept), cx, drawn(kept));
+        },
+        { disabled: Boolean(hint), tooltip: hint, handle: prefix === "card" ? this.sendFocus : undefined }),
+      !notice && (kind === "one" || kind === "many" || note) && this.button(`${id}-send`, busy === key ? "Sending…" : "Send",
         // Read the boxes at the click: they may have changed since this was drawn.
         (cx) => {
           if (draft) commit(draft);
           if (note) commit(note);
           const answer = kind === "text" ? textOf(draftId(ask)) : ui.picks[key] ?? (kind === "many" ? [] : undefined);
           const kept = queued();
-          const combined = words(kept);
           if (check()) return cx.notify();
-          if (ready(ask, answer, combined)) {
-            const detail = kept.find((entry) => entry.detail !== undefined)?.detail;
-            const snapshot = kept.length ? { ...this.quoteSource(ask), detail } : null;
-            this.act(ask, answerCommand(ask, answer, combined), cx, snapshot);
-          }
+          if (ready(ask, answer, typed(), kept)) this.act(ask, answerCommand(ask, answer, typed(), kept), cx, drawn(kept));
         },
-        { primary: true, disabled: Boolean(hint), tooltip: hint }),
+        { primary: true, disabled: Boolean(hint), tooltip: hint, handle: prefix === "card" ? this.sendFocus : undefined }),
       blocked?.kind === "stale" && this.button(`${id}-keep`, blocked.id === draftId(ask) ? "Keep answer" : "Keep note",
         (cx) => { ui.texts[blocked.id].revision = ask.revision; publish(); cx.notify(); }),
-      kind === null && this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true }),
+      kind === null && !notice && this.button(`${id}-inbox`, "Open inbox", (cx) => this.openInbox(ask.machine, cx), { primary: true }),
       ask.terminal && this.button(`${id}-go`, "Go to agent", () => {
         if (prefix === "card") {
           // The keyboard goes to the agent, not back to an Open.
@@ -1368,13 +1558,18 @@ export default class OperatorAttention extends View {
         }
         run("agent.focus", { terminal: ask.terminal });
       }),
-      this.button(`${id}-dismiss`, this.confirming === key ? "Confirm dismiss" : "Dismiss", (cx) => {
-        if (queued().length || unchecked()) return cx.notify();
-        if (this.confirming !== key) {
-          this.confirming = key;
-          cx.notify();
-        } else this.act(ask, dismissCommand(ask), cx);
-      }, { disabled: Boolean(busy || waits || dismissHint), tooltip: dismissHint }),
+      !notice && this.button(`${id}-dismiss`,
+        `${this.confirming === key ? "Confirm dismiss" : "Dismiss"}${worded() ? " with note" : ""}`, (cx) => {
+          if (note) commit(note);
+          if ((worded() || unchecked()) && checkWords()) return cx.notify();
+          if (this.confirming !== key) {
+            this.confirming = key;
+            cx.notify();
+          } else {
+            const kept = queued();
+            this.act(ask, dismissCommand(ask, typed(), kept), cx, drawn(kept));
+          }
+        }, { disabled: Boolean(busy || waits || dismissHint), tooltip: dismissHint ?? undefined }),
     ].filter(Boolean);
     return { fields, buttons };
   }
@@ -1413,7 +1608,10 @@ export default class OperatorAttention extends View {
     // The app binds Esc to this action for the whole dialog, text boxes included.
     const page = v_flex().size_full().bg(t.surface)
       .on_action("overlay.close", (_e, cx) => {
-        if (this.leaveBox()) cx.notify();
+        if (this.picking) {
+          this.stopPicking();
+          cx.notify();
+        } else if (this.leaveBox()) cx.notify();
         else close();
       })
       .child(h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
@@ -1438,34 +1636,36 @@ export default class OperatorAttention extends View {
     }
     const card = cardPath(ask) === null ? undefined : this.cards[askKey(ask)] ?? "Loading…";
     const fallback = defaultText(ask);
-    const notice = isNotice(ask);
-    const failure = ui.failures[slotKey(ask)];
-    const { fields, buttons } = notice ? {
-      fields: [...this.commentFields(ask), ...(failure ? [div().text_color(t.blocked).child(failure)] : [])],
-      buttons: [this.button("card-read", "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(sending()) })],
-    } : this.answerParts(ask, cx, "card");
-    const canQuote = this.quoteSource(ask) && (Boolean(ask.detail) || this.readCards.has(askKey(ask)));
+    const { fields, buttons } = this.answerParts(ask, cx, "card");
+    const canQuote = Boolean(this.quoteSource(ask));
+    const placed = (comments.get(this.slot) ?? []).filter((entry) => this.quotedThisCard(ask, entry));
+    const picking = canQuote && this.picking?.key === askKey(ask);
     const pending = this.quotedThisCard(ask, this.pendingQuote) ? this.pendingQuote : null;
     const quoteHint = canQuote ? this.commentGate(ask, pending) : null;
     const quoteKeys = pending && this.selected?.id !== pending.id ? "Focus Comment and press Enter" : "Ctrl/Cmd+Alt+M · sent with your answer";
     return page
-      .child(div().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(12).gap(8).text_size(13)
+      .child(picking ? this.pickList(ask) : div().id("card-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(v_flex().p(12).gap(8).text_size(13)
         .when(isAction(ask), (el) => el.child(div().font_semibold().text_color(t.accent).child("Action for you")))
         .child(div().max_w(TEXT_WIDTH).text_color(t.dim).child(this.words("card-about", this.about(ask))))
-        .when(showsDetail(ask, card), (el) => el.child(div().max_w(TEXT_WIDTH).text_color(t.muted).child(canQuote
-          ? this.cardText(literal(ask.detail), `card-detail-${askKey(ask)}`, ask, true) : this.words("card-detail", ask.detail))))
-        .when(card !== undefined, (el) => el.child(this.cardView(ask, card, t.foreground)))))
+        .children(placed.filter((entry) => entry.where?.part === "title").map((entry) => this.commentBox(ask, entry)))
+        .when(showsDetail(ask, card), (el) => el.child(div().max_w(TEXT_WIDTH).text_color(t.muted).child(this.detailView(ask, canQuote, placed))))
+        .when(card !== undefined, (el) => el.child(this.cardView(ask, card, t.foreground, placed)))))
       .when(canQuote, (el) => el.child(v_flex().flex_none().px(12).py(4).gap(4).border_t(1).border_color(t.border)
-        .child(h_flex().gap(8).items_center()
-          .child(this.commentButton("card-add-comment", "Comment on selection", (cx) => this.queueComment(ask, pending, cx), this.addCommentFocus, quoteHint))
-          .when(Boolean(pending), (el) => el.child(this.commentButton("card-clear-quote", "Clear", (cx) => {
+        .child(h_flex().gap(8).items_center().flex_wrap()
+          .child(this.commentButton("card-pick", picking ? "Back to the card" : "Comment on a block", (cx) => {
+            if (this.picking) this.stopPicking();
+            else this.startPicking(ask, card, cx);
+            cx.notify();
+          }, this.pickFocus, sending() ? "Sending…" : null))
+          .when(!picking, (el) => el.child(this.commentButton("card-add-comment", "Comment on selection", (cx) => this.queueComment(ask, pending, cx), this.addCommentFocus, quoteHint)))
+          .when(!picking && Boolean(pending), (el) => el.child(this.commentButton("card-clear-quote", "Clear", (cx) => {
             if (this.pendingQuote !== pending) return;
             this.pendingQuote = null;
             this.addCommentFocus.focus();
             cx.notify();
           }, this.clearQuoteFocus, null, "Clear selected quote")))
-          .child(div().text_size(12).text_color(t.dim).child(quoteHint ?? quoteKeys)))
-        .when(Boolean(pending), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim)
+          .when(!picking && Boolean(pending), (el) => el.child(div().text_size(12).text_color(t.dim).child(quoteHint ?? quoteKeys))))
+        .when(!picking && Boolean(pending), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim)
           .tooltip(pending.quote).child(`Selected quote: ${pending.quote.replace(/\s+/g, " ")}`)))))
       .child(v_flex().id("card-answer").flex_none().max_h(420).overflow_y_scroll().p(12).gap(5).border_t(1).border_color(t.border).text_size(13)
         .when(Boolean(fallback), (el) => el.child(div().text_color(t.dim).child(this.words("card-default", fallback))))
@@ -1543,14 +1743,14 @@ export default class OperatorAttention extends View {
       v.notes.forEach(place);
       body.children(v.notes.map((ask) => {
         const key = askKey(ask);
-        const failure = ui.failures[slotKey(ask)];
+        const { fields, buttons } = this.answerParts(ask, cx, "note");
         return this.clickable(v_flex(), ask).mx(8).my(2).px(8).py(5).gap(3).rounded(7).border(1).border_color(t.border).text_size(12)
           .child(div().text_color(t.foreground).child(ask.title))
           .child(div().text_color(t.dim).child([ask.fromName, ask.machine ?? "this computer"].join(" · ")))
           .when(Boolean(ask.detail), (el) => el.child(div().text_color(t.muted).child(ask.detail)))
-          .when(Boolean(failure), (el) => el.child(div().text_color(t.blocked).child(failure)))
-          .child(h_flex().gap(6)
-            .child(this.button(`read-${key}`, "Mark read", (cx) => this.act(ask, readCommand(ask), cx), { disabled: Boolean(sending()) }))
+          .children(fields)
+          .child(h_flex().gap(6).flex_wrap()
+            .children(buttons)
             .child(this.openButton(`open-${key}`, ask)));
       }));
       body.children(sources.filter((s) => s.unread).map((s) =>

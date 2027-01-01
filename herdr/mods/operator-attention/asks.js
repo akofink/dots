@@ -76,16 +76,22 @@ export function toggle(ask, picked, key) {
   return (ask.choices ?? []).map((c) => c.key).filter((k) => (k === key ? !has : picked.includes(k)));
 }
 
-/** Whether nothing is picked on a choice ask and a note is typed: the note is then the answer. */
-export function noteOnly(ask, value, note) {
+/**
+ * Whether nothing is picked or typed as the answer and there is a note or a comment: those words are
+ * then sent alone. An older akagent takes that only on a choice ask.
+ */
+export function noteOnly(ask, value, note, comments = []) {
   const kind = answerKind(ask);
-  return (kind === "one" || kind === "many") && !value?.length && noteText(note) !== "";
+  const choice = kind === "one" || kind === "many";
+  const empty = kind === "text" ? !String(value ?? "").trim() : !value?.length;
+  if (!empty || (noteText(note) === "" && !comments.length)) return false;
+  return choice || (Boolean(ask.takesComments) && (kind === "text" || isNotice(ask)));
 }
 
 /** `value` is a key for "one", a list of keys for "many", a string for "text". */
-export function ready(ask, value, note) {
+export function ready(ask, value, note, comments = []) {
   const kind = answerKind(ask);
-  if (noteOnly(ask, value, note)) return true;
+  if (noteOnly(ask, value, note, comments)) return true;
   if (kind === "one") return Boolean(value);
   if (kind === "many") {
     const { min, max } = bounds(ask);
@@ -95,15 +101,15 @@ export function ready(ask, value, note) {
 }
 
 /** Why Send is off, for its tooltip, or undefined when it can send. */
-export function sendHint(ask, value, { sending, blocked, note }) {
+export function sendHint(ask, value, { sending, blocked, note, comments = [] }) {
   if (sending) return "Sending…";
-  if (!ready(ask, value, note)) {
+  if (blocked) return blocked.text;
+  if (!ready(ask, value, note, comments)) {
     if (answerKind(ask) === "text") return "Type an answer first";
     // Some picks, but too few: a note does not go alone beside them.
     if (value?.length && answerKind(ask) === "many") return `Pick at least ${bounds(ask).min}, or clear the picks to send a note alone`;
     return "Pick an answer or type a note first";
   }
-  return blocked?.text;
 }
 
 /** `text` as Markdown that shows it unchanged: punctuation escaped, line breaks and indents kept. */
@@ -115,21 +121,29 @@ export const literal = (text) => String(text).replace(/^(\s*\n)+/, "").trimEnd()
 
 const FLAG = { one: "--choice", many: "--choices", text: "--text" };
 
-/** akagent's limit on `--note`, in UTF-8 bytes. */
+/** akagent's limits, in UTF-8 bytes: the note, and what one answer's comments may hold. */
 export const NOTE_MAX_BYTES = 1024;
+export const COMMENTS_MAX = 20;
+export const QUOTE_MAX_BYTES = 2048;
+export const COMMENT_MAX_BYTES = 1024;
+export const COMMENTS_MAX_BYTES = 5120;
 
 /** The note as it is sent; "" sends none. */
 export const noteText = (note) => String(note ?? "").trim();
 
+/** The quote as it is sent: akagent trims it and reads every line break as one newline. */
+const quoteText = (quote) => String(quote).replace(/\r\n?/g, "\n").trim();
+
 /** Serialize displayed quotes, not the Markdown source or its hidden link destinations. */
 export function commentNote(note, comments) {
   return [noteText(note), ...comments.map(({ quote, text }) => {
-    const lines = quote.replace(/\r\n?/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
+    const lines = quoteText(quote).split("\n").map((line) => `> ${line}`).join("\n");
     return `${lines}\nComment: ${noteText(text)}`;
   })].filter(Boolean).join("\n\n");
 }
 
-export const commentable = (ask) => !ask.malformed && !ask.secret && answerKind(ask) !== null;
+/** Whether the panel takes a note and comments for this ask: every ask it can answer or close. */
+export const commentable = (ask) => !ask.secret && (answerKind(ask) !== null || isNotice(ask));
 
 function utf8Bytes(text) {
   let bytes = 0;
@@ -141,40 +155,99 @@ function utf8Bytes(text) {
 }
 
 /**
- * Why a typed note cannot be sent with this ask yet, or null. `written` is the ask revision the note
- * was typed or confirmed for. An empty note never holds anything up.
+ * Why a typed note and comments cannot be sent with this ask yet, or null. `written` is the ask
+ * revision the note was typed or confirmed for. Nothing typed never holds anything up. Nothing is
+ * ever cut to fit.
  */
-export function noteBlock(ask, note, written) {
+export function noteBlock(ask, note, written, comments = []) {
   const text = noteText(note);
-  if (!text) return null;
-  const bytes = utf8Bytes(text);
-  if (bytes > NOTE_MAX_BYTES) {
-    return { kind: "long", text: `The note is ${bytes} bytes; the limit is ${NOTE_MAX_BYTES}. Shorten it to send.` };
+  if (!text && !comments.length) return null;
+  const long = (what) => ({ kind: "long", text: what });
+  if (comments.some((comment) => !noteText(comment.text))) return { kind: "empty", text: "Write or remove each quoted comment before sending." };
+  if (!ask.takesComments) {
+    // An older akagent: the comments ride in the note.
+    const machine = ask.machine ?? "this computer";
+    if (isNotice(ask)) {
+      return { kind: "old", text: `akagent on ${machine} is too old to take a note on a notice. Update it, or clear what you wrote to mark it read.` };
+    }
+    const bytes = utf8Bytes(commentNote(note, comments));
+    if (bytes > NOTE_MAX_BYTES) {
+      return long(comments.length
+        ? `The note and comments are ${bytes} bytes; akagent on ${machine} takes ${NOTE_MAX_BYTES}. Shorten them to send.`
+        : `The note is ${bytes} bytes; the limit is ${NOTE_MAX_BYTES}. Shorten it to send.`);
+    }
+  } else {
+    const bytes = utf8Bytes(text);
+    if (bytes > NOTE_MAX_BYTES) return long(`The note is ${bytes} bytes; the limit is ${NOTE_MAX_BYTES}. Shorten it to send.`);
+    if (comments.length > COMMENTS_MAX) return long(`There are ${comments.length} comments; the limit is ${COMMENTS_MAX}. Remove some to send.`);
+    let total = 0;
+    for (const [i, comment] of comments.entries()) {
+      const words = utf8Bytes(noteText(comment.text));
+      const quote = utf8Bytes(comment.quote);
+      if (words > COMMENT_MAX_BYTES) return long(`Comment ${i + 1} is ${words} bytes; the limit is ${COMMENT_MAX_BYTES}. Shorten it to send.`);
+      if (quote > QUOTE_MAX_BYTES) return long(`The passage of comment ${i + 1} is ${quote} bytes; the limit is ${QUOTE_MAX_BYTES}. Remove it and select less.`);
+      total += words + quote;
+    }
+    if (total > COMMENTS_MAX_BYTES) {
+      return long(`The comments and their passages are ${total} bytes; the limit is ${COMMENTS_MAX_BYTES}. Shorten or remove some to send.`);
+    }
   }
-  if (written !== ask.revision) {
+  if (text && written !== ask.revision) {
     return { kind: "stale", text: "You typed this note for an earlier version of this ask. Read it again, then edit, keep or clear the note." };
   }
   return null;
 }
 
-/** A note rides on a pick; with nothing picked on a choice ask it is the whole answer. */
-export function answerCommand(ask, value, note) {
-  const kind = answerKind(ask);
+/** A note and comments as akagent takes them; an older one gets the comments inside the note. */
+function wordArgs(ask, note, comments) {
+  if (!ask.takesComments) {
+    const all = commentNote(note, comments);
+    return all ? ["--note", all] : [];
+  }
   const text = noteText(note);
-  const picked = noteOnly(ask, value, note) ? [] : [FLAG[kind], kind === "many" ? value.join(",") : value];
-  return askCommand("operator", "answer", ask.id, ...picked,
-    ...(text ? ["--note", text] : []), "--expected-revision", revision(ask), "--format", "json");
+  return [...(text ? ["--note", text] : []),
+    ...comments.flatMap((c) => ["--comment", JSON.stringify({ quote: quoteText(c.quote), text: noteText(c.text) })])];
 }
 
-export const isAnswer = ([, args]) => args[args.indexOf("operator") + 1] === "answer";
-/** Reads the answer akagent stored for this ask, from the asker's inbox. Acknowledges nothing. */
-export const storedAnswerCommand = (ask) =>
-  askCommand("message", "read", `ans-${ask.id}`, "--inbox", ask.from, "--format", "json");
+/** A note or comments ride on a pick; with nothing picked or typed they are the whole answer. */
+export function answerCommand(ask, value, note, comments = []) {
+  const kind = answerKind(ask);
+  const picked = noteOnly(ask, value, note, comments) ? [] : [FLAG[kind], kind === "many" ? value.join(",") : value];
+  return askCommand("operator", "answer", ask.id, ...picked,
+    ...wordArgs(ask, note, comments), "--expected-revision", revision(ask), "--format", "json");
+}
 
-/** What an `answerCommand` sends, in the shape of akagent's answer body. */
-function sentBody([, args]) {
-  const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : "");
-  return { choice: flag("--choice"), choices: flag("--choices").split(",").filter(Boolean), text: flag("--text"), note: flag("--note") };
+/** What follows `operator` in a command: the subcommand, then its flags and values. */
+const operatorArgs = ([, args]) => args.slice(args.indexOf("operator") + 1);
+
+/**
+ * Whether a command takes the operator's words to the asker: an answer, or a dismissal with a note
+ * or a comment. Such a command is held and sent again when its machine does not answer.
+ */
+export function carriesWords(command) {
+  const [sub, , ...rest] = operatorArgs(command);
+  return sub === "answer" || (sub === "dismiss" && rest.some((arg, i) => i % 2 === 0 && (arg === "--note" || arg === "--comment")));
+}
+
+/** Reads the reply akagent stored for this ask, from the asker's inbox. Acknowledges nothing. */
+export function storedAnswerCommand(ask, command) {
+  const prefix = command && operatorArgs(command)[0] === "dismiss" ? "dis" : "ans";
+  return askCommand("message", "read", `${prefix}-${ask.id}`, "--inbox", ask.from, "--format", "json");
+}
+
+/** What a command sends, in the shape of akagent's answer body. */
+function sentBody(command) {
+  const [sub, , ...rest] = operatorArgs(command);
+  const body = { choice: "", choices: [], text: "", note: "", comments: [], dismissed: sub === "dismiss" };
+  for (let i = 0; i < rest.length; i += 2) {
+    const value = rest[i + 1];
+    if (rest[i] === "--choice") body.choice = value;
+    else if (rest[i] === "--choices") body.choices = value.split(",").filter(Boolean);
+    else if (rest[i] === "--text") body.text = value;
+    else if (rest[i] === "--note") body.note = value;
+    else if (rest[i] === "--comment") body.comments.push(JSON.parse(value));
+  }
+  return body;
 }
 
 /** Whether `storedAnswerCommand` found exactly what `command` sends. */
@@ -182,8 +255,11 @@ export function sameAnswer(result, command) {
   try {
     const text = JSON.parse(result.stdout).message.text;
     const stored = JSON.parse(text.slice(text.indexOf(" ") + 1));
-    const words = (b) => JSON.stringify([b.choice ?? "", [...(b.choices ?? [])].sort(), b.text ?? "", b.note ?? ""]);
-    return words(stored) === words(sentBody(command));
+    const words = (b, note) => JSON.stringify([b.choice ?? "", [...(b.choices ?? [])].sort(), b.text ?? "", note,
+      (b.comments ?? []).map((c) => [c.quote, c.text]), Boolean(b.dismissed)]);
+    const sent = sentBody(command);
+    // akagent also writes the comments into the note, for a reader of the note alone.
+    return words(stored, stored.note ?? "") === words(sent, sent.comments.length ? commentNote(sent.note, sent.comments) : sent.note);
   } catch {
     return false;
   }
@@ -191,9 +267,10 @@ export function sameAnswer(result, command) {
 
 /** A held answer in the operator's words. */
 export function answerWords(ask, command) {
-  const { choice, choices, text, note } = sentBody(command);
+  const { choice, choices, text, note, comments, dismissed } = sentBody(command);
   const label = (key) => ask.choices?.find((c) => c.key === key)?.label ?? key;
-  return [[choice, ...choices].filter(Boolean).map(label).join(", "), text, note && `Note: ${note}`].filter(Boolean).join(" · ");
+  return [dismissed && "Dismissed", [choice, ...choices].filter(Boolean).map(label).join(", "), text, note && `Note: ${note}`,
+    ...comments.map((c) => `Comment: ${c.text}`)].filter(Boolean).join(" · ");
 }
 
 /** Why an answer is still here, and what became of it. */
@@ -213,8 +290,8 @@ export function defaultText(ask) {
   const when = Number.isNaN(at) ? "" : new Date(at).toLocaleString();
   return [value && `Default: ${value}`, when && `expires ${when}`].filter(Boolean).join(" · ");
 }
-export const dismissCommand = (ask) =>
-  askCommand("operator", "dismiss", ask.id, "--expected-revision", revision(ask), "--format", "json");
+export const dismissCommand = (ask, note = "", comments = []) =>
+  askCommand("operator", "dismiss", ask.id, ...wordArgs(ask, note, comments), "--expected-revision", revision(ask), "--format", "json");
 export const readCommand = (ask) =>
   askCommand("operator", "ack-fyi", "--expected-revision", `${ask.id}=${revision(ask)}`, "--format", "json");
 
@@ -279,6 +356,8 @@ export function parseList(result, now) {
     expires: row.expires ?? "",
     min: row.min ?? 0,
     max: row.max ?? 0,
+    // An older akagent takes no comments, nor a note on a notice.
+    takesComments: body.answer_comments === true,
   }));
   return { asks, disabled: false, error: null };
 }

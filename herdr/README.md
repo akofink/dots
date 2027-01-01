@@ -316,11 +316,13 @@ Every ask type is answered in its row: confirm and poll (pick, then Send), multi
 ask's limits), text and provide ("Write answer", type, Send) and a malformed ask (text). The row
 marks a recommendation and shows the default and expiry. An ask whose options are exactly `done`,
 `later` and `skip` is a step only you can take, and its row is labelled "Action for you". Every
-choice ask shows a note box under its choices; the note goes with your answer (`--note`, at most
-1024 bytes) and never sends by itself, and one typed for an earlier revision is held until you edit,
-keep or clear it. Send does not need the card opened; a row whose card you have not opened says
+row, notices included, shows an optional note box (at most 1024 bytes). The note goes with your
+answer or your dismissal, or alone when you pick and type nothing; a notice's "Mark read" reads
+"Send and mark read" once you write something, and stays silent while you write nothing. A note typed
+for an earlier revision is held until you edit, keep or clear it. Send does not need the card opened; a row whose card you have not opened says
 "Card not opened yet". An ask revised since it was drawn is refused.
-An answer whose machine does not answer within 8 seconds is held, said so on the card, and sent
+An answer, or a dismissal with words, whose machine does not answer within 8 seconds is held, said so
+on the card, and sent
 again by itself once the machine is back, until "Stop sending". akagent stores one answer per ask,
 so a repeat cannot store it twice, and refuses a card revised, withdrawn or answered meanwhile,
 which the card then says. Held answers are kept only while the app runs. A Send that is off is dashed
@@ -328,7 +330,16 @@ and faded, and says why on hover. An akagent whose `operator list --format json`
 `choices` gets "Open inbox" for choice asks.
 
 A click anywhere on an ask, or "Open", shows it in a large dialog: its card, or its detail when it
-has none, above the same choices, note box and buttons. A click on a choice, a text box or a button
+has none, above the same choices, note box and buttons. The large dialog also takes comments on any
+card. "Comment on a block" lists its detail lines, paragraphs, list items, table rows and pictures:
+click one, or move with the arrows or Tab and press Enter. Or select a passage and use "Comment on
+selection" (Ctrl/Cmd+Alt+M). A comment shows under the block it is about, with its passage, and can
+be edited or removed; it goes with whatever you send, or alone. Limits: 20 comments, 1024 bytes
+each, 2048 bytes a passage, 5120 in all; over one, the send is off and says by how much. A panel row
+with comments waiting sends nothing until you open the card. The asker gets each comment with its
+passage, in the reply's `comments` and also written into its `note`. Sending comments without closing
+the card is not offered. A machine whose akagent is older than this takes comments only inside a
+choice or text answer's 1024-byte note, and no note on a notice; the panel says so. A click on a choice, a text box or a button
 does only that, and a drag opens nothing. The card is read only there, with each figure on a line of its own (PNG, JPEG,
 WebP, GIF or SVG, checked by content) drawn in place, no larger than its own size or 720 by 360 (a PNG
 marked 144 dpi or more counts as half its pixels). The app's Markdown draws none, so the mod keeps a copy
