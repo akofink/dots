@@ -376,7 +376,8 @@ machine coordinator) gets one inbox message naming the task, the reason and its 
 wakes it. The mod runs `bin/stall-notice` on the row's machine for this. A stall that clears and
 returns after more recorded activity is told again; a new wording of the same one is not. The
 primary's own task is left out. With no usable primary, or no dots or notes checkout there,
-nothing is sent and the next reading of stalled tasks (every five minutes) tries again. Turn it
+nothing is sent and the next reading of stalled tasks (every five minutes) tries again.
+`~/.local/state/dots-herdr/stall-notice.log` on the row's machine says what became of each row. Turn it
 off under Settings > Look, "Tell the primary about stalled tasks" (layout option
 `attention_stall_notice`).
 

@@ -4,7 +4,8 @@
 <rows> is a JSON array of `akagent task stalled` rows. The operator-attention Herdr mod runs this
 on the machine the rows belong to, once for each row that newly appears. The message ID comes from
 the machine, task, reason, attempt and last activity, so akagent stores one message per stall
-however many windows report it. Exit 0: every row is handled. Exit 3: something was not sent (no
+however many windows report it. Each run and what became of each row is logged in
+$XDG_STATE_HOME/dots-herdr/stall-notice.log (~/.local/state by default). Exit 0: every row is handled. Exit 3: something was not sent (no
 primary now, or akagent failed), and the caller may try again.
 """
 import hashlib
@@ -14,6 +15,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import time
 
 WORDS = {
     "agent_not_running": "its terminal no longer runs the agent",
@@ -30,8 +32,26 @@ WORDS = {
 SUBJECT_KINDS = {"agent_not_running", "execution_gone", "session_ended", "watcher_dead"}
 
 
+LOG_LINES = 400
+
+
 def run(*command):
-    return subprocess.run(command, capture_output=True, text=True, timeout=10)
+    # Generous: a loaded machine has been seen at load 12, and nothing waits on this.
+    return subprocess.run(command, capture_output=True, text=True, timeout=30)
+
+
+def log(line):
+    """Append to the small log that explains a missing notice. Failing to log changes nothing."""
+    try:
+        path = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "dots-herdr/stall-notice.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as file:
+            file.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {' '.join(line.split())[:500]}\n")
+        lines = path.read_text().splitlines(keepends=True)
+        if len(lines) > LOG_LINES:
+            path.write_text("".join(lines[-LOG_LINES // 2:]))
+    except (OSError, ValueError):
+        pass
 
 
 def primary():
@@ -40,10 +60,14 @@ def primary():
     tool = notes / "agents/skills/agent-orchestrator/scripts/agent-workflow"
     try:
         done = run(sys.executable, str(tool), "--format", "json", "machine-coordinator", "read")
-        route = json.loads(done.stdout)["route"] if done.returncode == 0 else None
-        return route if route and route["address"] and route["domain"] else None
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        return None
+        answer = json.loads(done.stdout) if done.returncode == 0 else {}
+        route = answer.get("route")
+        if route and route["address"] and route["domain"]:
+            return route
+        log(f"no usable primary: {answer.get('reason') or done.stderr or done.returncode}")
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        log(f"no usable primary: {error}")
+    return None
 
 
 def task_record(task):
@@ -53,17 +77,6 @@ def task_record(task):
         return record if isinstance(record, dict) else {}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
-
-
-def is_primarys_own(route, task, record):
-    if route["domain"] == task:
-        return True
-    if not route["domain"].startswith("interactive:"):
-        return False
-    session = route["domain"].removeprefix("interactive:")
-    return any(reference.get("session_id") == session
-               for execution in record.get("executions") or []
-               for reference in execution.get("session_references") or [])
 
 
 def parent_of(record):
@@ -86,7 +99,10 @@ def notice(route, host, row):
     words = str(row.get("detail") or "").split()
     subject = words[0] if kind in SUBJECT_KINDS and words else ""
     record = task_record(task)
-    if is_primarys_own(route, task, record):
+    # Only a primary that runs as a task has a task of its own. An interactive session is recorded on
+    # every task it begins, also those it gives to a built-in subagent, and must hear about those.
+    if route["domain"] == task:
+        log(f"{task} {kind}: not sent, it is the primary's own task")
         return True
     identity = json.dumps([host, task, kind, subject, row.get("last_activity") or ""])
     ident = "stall-" + hashlib.sha256(identity.encode()).hexdigest()[:40]
@@ -102,10 +118,18 @@ def notice(route, host, row):
     try:
         done = run("akagent", "message", "send", "--to", route["address"], "--from", f"stall-notice:{host}",
                    "--id", ident, "--text", text, "--format", "json")
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as error:
+        log(f"{task} {kind}: send failed, {error}")
         return False
+    if done.returncode == 0:
+        log(f"{task} {kind}: sent {ident}")
+        return True
     # A used ID is this stall, already told: to an earlier primary, or before its title changed.
-    return done.returncode == 0 or "conflict" in done.stdout
+    if "conflict" in done.stdout:
+        log(f"{task} {kind}: {ident} was already used")
+        return True
+    log(f"{task} {kind}: send failed, exit {done.returncode}: {done.stdout} {done.stderr}")
+    return False
 
 
 def main(argv):
@@ -113,6 +137,8 @@ def main(argv):
         print("usage: stall-notice <JSON array of stalled rows>", file=sys.stderr)
         return 2
     rows = json.loads(argv[0])
+    # Written first, so that a run cut short shows as a start with nothing after it.
+    log(f"run: {len(rows)} stalled row(s): {' '.join(row['task_id'] for row in rows)}")
     route = primary()
     if route is None:
         return 3

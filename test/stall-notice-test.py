@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory() as temporary:
     (root / "bin/akagent").write_text(FAKE_AKAGENT)
     (root / "bin/akagent").chmod(0o755)
     env = {**os.environ, "FAKE": temporary, "NOTES_REPO": str(root / "notes"),
+           "XDG_STATE_HOME": str(root / "state"),
            "PATH": f"{root / 'bin'}:{os.environ['PATH']}"}
 
     def route(domain):
@@ -73,11 +74,16 @@ with tempfile.TemporaryDirectory() as temporary:
     assert tell({**row, "detail": "child-01 hc_terminal_ended"}) == 0 and len(messages()) == 1, "reworded stall"
     assert tell({**row, "last_activity": "t2"}) == 0 and len(messages()) == 2, "a stall that came back"
 
-    assert tell({"task_id": "mine", "kind": "idle", "detail": "", "last_activity": "t1"}) == 0
+    # A task the interactive primary began itself, for a built-in subagent, is still told.
+    assert tell({"task_id": "mine", "kind": "no_open_execution", "detail": "", "last_activity": "t1"}) == 0
+    assert len(messages()) == 3, "a task the primary began was left out"
     route("lead")
     assert tell({"task_id": "lead", "kind": "idle", "detail": "", "last_activity": "t1"}) == 0
-    assert len(messages()) == 2, "told the primary about itself"
+    assert len(messages()) == 3, "told the primary about itself"
 
     (root / "send-fails").touch()
     assert tell({**row, "last_activity": "t3"}) == 3, "a failed send must be tried again"
+    logged = (root / "state/dots-herdr/stall-notice.log").read_text()
+    for part in ("no usable primary", "sent stall-", "own task", "child execution_gone: send failed, exit 1"):
+        assert part in logged, part
 print("ok")

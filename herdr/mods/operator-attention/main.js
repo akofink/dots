@@ -153,8 +153,10 @@ async function tellPrimary(s, machine) {
   const { fresh, told } = chooseTell(s.told, s.stalled);
   s.told = told;
   if (!fresh.length) return;
-  const result = await call(stallNoticeCommand(fresh), machine);
+  const result = await call(stallNoticeCommand(fresh), machine, 120_000);
   if (result.code === 0) s.told.push(...fresh.map(stallKey));
+  // The command logs its own reasons; this is for a run that never got that far.
+  else console.log(`stall-notice on ${machine ?? "here"}: exit ${result.code}: ${result.stderr}`);
 }
 
 /**
