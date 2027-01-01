@@ -380,7 +380,8 @@ akagent task inspect my-task
 `setup/agent-cap.sh` installs the systemd user slice `agents.slice` on every Linux host with a systemd
 user session: everything in it together gets at most 80% of the online cores (`CPUQuota=960%` on 12)
 and yields to other programs when the CPU is contended (`CPUWeight=50`). `claude` and `codex` typed in
-an interactive zsh start inside it; whatever else launches agents has to put them there. Programs
+an interactive zsh prompt start inside it (not in `zsh -c` or `-ic` commands); whatever else launches
+agents has to put them there. Programs
 already running stay where they are. macOS has no such cap (measured 2027-01-01). Install it without
 the package step with `REPOS_SETUP_COMPLETE=1 ./setup.sh --only agent-cap`, and run that again after
 the core count changes.

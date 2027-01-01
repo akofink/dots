@@ -2,6 +2,7 @@
 """setup/agent-cap.sh and the agent wrapper in templates/.zshrc, with a throwaway HOME and stand-ins."""
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -120,9 +121,10 @@ exec "$@"
 ''')
 
     def launch(self, command="claude", flags="-dfi", **env):
-        return subprocess.run([ZSH, flags, "-c", f'source "$1"; {command}', "test", str(self.block)],
+        """`command` typed at a prompt: zsh reads it from stdin."""
+        return subprocess.run([ZSH, flags], input=f"source {shlex.quote(str(self.block))}\n{command}\n",
                               env={**self.env, **env}, capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=60, start_new_session=True)
+                              timeout=60, start_new_session=True)
 
     def scopes(self):
         return [line for line in self.called() if line.startswith("systemd-run")]
@@ -175,10 +177,36 @@ exec "$@"
         self.assertEqual(result.stdout, "loaded\ncodex [a]\ncodex [b]\n", result.stderr)
         self.assertEqual(self.scopes()[-1].split()[-1], str(later / "codex"))
 
+    def test_a_command_string_exec_replaces_the_shell_with_the_program(self):
+        """A dispatched launch is `zsh -lic 'exec claude'`: the program must keep the terminal's process."""
+        for name in ("claude", "codex"):
+            executable(self.bin / name, '#!/bin/sh\necho $$\n')
+            for unit in (True, False):
+                with self.subTest(name, unit=unit):
+                    if not unit:
+                        self.unit.unlink(missing_ok=True)
+                    else:
+                        self.unit.write_text("[Slice]\n")
+                    shell = subprocess.Popen(
+                        [ZSH, "-dfic", f'source "$1"; exec {name}', "test", str(self.block)], env=self.env,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, start_new_session=True)
+                    output, _ = shell.communicate(timeout=60)
+                    self.assertEqual(output, f"{shell.pid}\n")
+                    self.assertEqual(self.scopes(), [])
+
+    def test_wsl_still_loads_node_for_codex_in_a_command_string(self):
+        load = 'load_nvm() { NVM_LAZY_LOADED=1; print loaded }'
+        result = subprocess.run(
+            [ZSH, "-dfic", f'{load}; source "$1"; codex a; codex b', "test", str(self.block)],
+            env={**self.env, "WSL_DISTRO_NAME": "test"}, capture_output=True, text=True,
+            stdin=subprocess.DEVNULL, timeout=60, start_new_session=True)
+        self.assertEqual(result.stdout, "loaded\ncodex [a]\ncodex [b]\n", result.stderr)
+        self.assertEqual(self.scopes(), [])
+
     def test_an_alias_of_the_same_name_does_not_break_the_rest_of_the_file(self):
-        result = subprocess.run([ZSH, "-dfic", 'alias claude=other codex=other; source "$1" && print ok',
-                                 "test", str(self.block)], env=self.env, capture_output=True, text=True,
-                                stdin=subprocess.DEVNULL, timeout=60, start_new_session=True)
+        result = subprocess.run(
+            [ZSH, "-dfi"], input=f"alias claude=other codex=other\nsource {shlex.quote(str(self.block))} && print ok\n",
+            env=self.env, capture_output=True, text=True, timeout=60, start_new_session=True)
         self.assertEqual(result.stdout, "ok\n", result.stderr)
 
 

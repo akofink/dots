@@ -128,41 +128,46 @@ if [ -d ~/.nvm ]; then
 fi
 
 # Agents typed by hand run in agents.slice, whose CPU setup/agent-cap.sh caps. In any other shell, or
-# when something is missing or fails, the program starts unchanged. No leading underscore: Claude
-# Code's shell snapshot drops such functions and would keep the callers without this one.
-dots_agent_launch() {
-  emulate -L zsh
-  local program=$1 real cgroup unit
-  local -a options
-  shift
-  if [[ -o interactive && -f ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agents.slice ]]; then
-    { cgroup=$(<${DOTS_PROC_CGROUP:-/proc/self/cgroup}) } 2>/dev/null
-    real=$(whence -p $program)
-    if [[ -n $real && $cgroup != */agents.slice/* && $cgroup != */agents.slice ]]; then
-      options=(--user --scope --quiet --collect --slice=agents.slice)
-      # systemd 254 and later: leave `$` in arguments alone, and do not stop the whole scope, agent
-      # included, at one out-of-memory kill. Older ones do neither and reject at least the first.
-      [[ $(command systemd-run --help 2>/dev/null) == *--expand-environment* ]] &&
-        options+=(--expand-environment=no -p OOMPolicy=continue)
-      # hc's host shutdown marker must stop before the programs in its terminals do.
-      for unit in ${(f)"$(command timeout 5 systemctl --user list-units 'hc-shutdown-*' --plain --no-legend 2>/dev/null)"}; do
-        options+=(-p Before=${${=unit}[1]})
-      done
-      # Try the scope first: this also fails when the user manager does not answer.
-      if command timeout 10 systemd-run $options -- true </dev/null >/dev/null 2>&1; then
-        command systemd-run $options -- $real "$@"
-        return
+# when something is missing or fails, the program starts unchanged. Nothing is defined for `zsh -c`
+# and `-ic`: there `exec claude` (a dispatched launch) must replace the shell with the program, and a
+# function would start it as a child.
+if [[ -z ${ZSH_EXECUTION_STRING-} ]]; then
+  dots_agent_launch() {
+    emulate -L zsh
+    local program=$1 real cgroup unit
+    local -a options
+    shift
+    if [[ -o interactive && -f ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agents.slice ]]; then
+      { cgroup=$(<${DOTS_PROC_CGROUP:-/proc/self/cgroup}) } 2>/dev/null
+      real=$(whence -p $program)
+      if [[ -n $real && $cgroup != */agents.slice/* && $cgroup != */agents.slice ]]; then
+        options=(--user --scope --quiet --collect --slice=agents.slice)
+        # systemd 254 and later: leave `$` in arguments alone, and do not stop the whole scope, agent
+        # included, at one out-of-memory kill. Older ones do neither and reject at least the first.
+        [[ $(command systemd-run --help 2>/dev/null) == *--expand-environment* ]] &&
+          options+=(--expand-environment=no -p OOMPolicy=continue)
+        # hc's host shutdown marker must stop before the programs in its terminals do.
+        for unit in ${(f)"$(command timeout 5 systemctl --user list-units 'hc-shutdown-*' --plain --no-legend 2>/dev/null)"}; do
+          options+=(-p Before=${${=unit}[1]})
+        done
+        # Try the scope first: this also fails when the user manager does not answer.
+        if command timeout 10 systemd-run $options -- true </dev/null >/dev/null 2>&1; then
+          command systemd-run $options -- $real "$@"
+          return
+        fi
       fi
     fi
-  fi
-  command $program "$@"
-}
-function claude { dots_agent_launch claude "$@"; }
-function codex {
-  # Under WSL, codex comes with the default Node, which nvm puts on PATH when first asked.
-  [[ -n $WSL_DISTRO_NAME && -z ${NVM_LAZY_LOADED-} ]] && (( $+functions[load_nvm] )) && load_nvm
-  dots_agent_launch codex "$@"
-}
+    command $program "$@"
+  }
+  function claude { dots_agent_launch claude "$@"; }
+  function codex {
+    # Under WSL, codex comes with the default Node, which nvm puts on PATH when first asked.
+    [[ -n $WSL_DISTRO_NAME && -z ${NVM_LAZY_LOADED-} ]] && (( $+functions[load_nvm] )) && load_nvm
+    dots_agent_launch codex "$@"
+  }
+elif [[ -n $WSL_DISTRO_NAME ]] && (( $+functions[load_nvm] )); then
+  function codex { [[ -z ${NVM_LAZY_LOADED-} ]] && load_nvm; command codex "$@"; }
+fi
 
 # rbenv
 if [ -d ~/.rbenv ]; then
