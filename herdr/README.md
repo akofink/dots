@@ -131,7 +131,8 @@ detached ones included, show none. Setup installs `mods/agent-host` and gives it
 layout's Agents block:
 
 - Top and helper rows keep the title first and show a small monitor for this computer or a server
-  for a remote machine. A long hostname does not take space from the title.
+  for a remote machine. A Raspberry Pi, here or remote, shows a raspberry instead; it is told by
+  its name (`akpi<number>`, in `hosts.js`). A long hostname does not take space from the title.
 - Hover the row for the full title and machine name: this computer's `hostname`, or the full
   configured remote name as in `hc machine ls`. Priority and pinned rows give the space name
   room before the secondary detail.

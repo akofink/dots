@@ -240,6 +240,25 @@ pin.set.on_click({}, eventContext);
 priority.set.on_hover(false, eventContext);
 assert.equal(list.hovered, null);
 
+// A Raspberry Pi has its own mark in the same slot, remote or this computer; other names do not.
+const markOf = (row) => row.kids[1].kids[0].set.asset;
+for (const pi of ["akpi4", "akpi5"]) {
+  list.changed[`${pi}/t1`] = { at: 0 };
+  const row = top({ ...agent, address: `${pi}/t1` }, names, true);
+  assert.equal(markOf(row), "mods/agent-host/raspberry.svg", pi);
+  assert.equal(row.kids[1].set.size, 14);
+  assert.equal(row.kids[1].set.text_color, theme.dim);
+  assert.equal(row.kids[1].set.accessibility_label, `Remote machine: ${pi}`);
+  assert.equal(assetOf(sub({ address: `${pi}/t5` }).kids.at(-1)), "mods/agent-host/raspberry.svg");
+}
+list.host = "akpi5.home.synthetic.example";
+assert.equal(markOf(top(agent, names, true)), "mods/agent-host/raspberry.svg", "Herdr running on a Pi");
+for (const other of ["akpihole", "api5", "akmac"]) {
+  list.changed[`${other}/t1`] = { at: 0 };
+  assert.match(markOf(top({ ...agent, address: `${other}/t1` }, names, true)), /server\.svg$/, other);
+}
+list.host = host;
+
 storage.setItem("helpers.folded", '{"t9":true}');
 list.changed = { t1: { s: "working", at: 9 }, t2: { s: "idle", at: 9 } };
 list.idleOpen = false;
@@ -463,7 +482,7 @@ add() { PATH="$tmp/fake:$PATH" HERDR_APP_HOME="$app" XDG_STATE_HOME="$tmp/state"
   "$repo/herdr/install-mod.sh" agent-host add 2>&1; }
 
 out=$(add) || assertion_failed "add failed: $out"
-for file in mod.json main.js hosts.js peek.js states.js folds.js; do
+for file in mod.json main.js hosts.js peek.js states.js folds.js raspberry.svg; do
   cmp -s "$repo/herdr/mods/agent-host/$file" "$app/mods/agent-host/$file" || assertion_failed "$file not installed"
 done
 cmp -s "$app/mods/sheet-side/main.js" "$app/mods/agent-host/shipped.js" &&
