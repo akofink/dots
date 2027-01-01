@@ -390,7 +390,7 @@ export const props = () => globalThis.host?.props, theme = none, checking = () =
 export const exec = (...args) => globalThis.host.exec(...args), machines = () => globalThis.host?.machines ?? [];
 export const agents = host("agents", () => []), terminals = host("terminals", () => []), hc = host("hc", none),
   watchFolder = none, run = host("run", none), shared = none, setShared = host("setShared", none), layout = host("layout", none), layoutOptions = none,
-  window = none, settings = host("settings", none), notify = none, playSound = none, setBadge = none;
+  window = none, settings = host("settings", none), notify = host("notify", none), playSound = none, setBadge = none;
 export const focused = host("focused", () => null), nextCommand = host("nextCommand", () => new Promise(() => {}));
 export const readTextFile = host("readTextFile", async () => null), openOverlay = host("openOverlay", none),
   closeOverlay = host("closeOverlay", none), appHome = host("appHome", () => "");
@@ -650,6 +650,154 @@ assert.equal(source.unread, 2);
 assert.deepEqual(ran, []);
 JS
 node "$tmp/run/accept.js"
+
+# A machine that does not answer: the answer is held, sent again once it is back, and never twice.
+cat > "$tmp/run/held.js" <<'JS'
+import assert from "node:assert/strict";
+import Mod from "./main.js";
+
+let now = 1_000_000;
+Date.now = () => now;
+const ask = { id: "q", type: "confirm", kind: "decision", title: "Merge?", from: "inbox:pr", revision: 2, choices: [{ key: "y", label: "Merge it" }] };
+let connected = true, open = true, answer, stored = null;
+const sent = [], notes = [];
+const reply = (script) => ({ code: 0, stderr: "", stdout: [JSON.stringify({ asks: open ? [ask] : [] }), '{"unread":0}', '{"rows":[]}',
+  ...(script.includes("task stalled") ? ['{"stalled":[]}'] : [])].map((out) => `${out}\x1e0\x1e`).join("") });
+const gone = () => Promise.reject(new Error("pc is unreachable"));
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+globalThis.host = {
+  props: { part: "chip" },
+  layout: () => ({ id: "attention" }),
+  notify: (toast) => notes.push(toast.body),
+  hc: async () => ({ code: 0, stdout: JSON.stringify({ machines: [{ name: "pc", state: connected ? "connected" : "unreachable" }] }) }),
+  exec: async (_command, args, { on }) => {
+    if (args.includes("answer")) { sent.push(args); return answer(); }
+    if (args.includes("read")) {
+      assert.deepEqual(args.slice(args.indexOf("message")), ["message", "read", "ans-q", "--inbox", "inbox:pr", "--format", "json"]);
+      return connected ? { code: stored ? 0 : 1, stdout: stored ?? "" } : gone();
+    }
+    const script = args.at(-1);
+    if (!script.includes("operator list")) return { code: 1, stdout: "" };
+    return on && !connected ? gone() : on ? reply(script) : { code: 1, stdout: "" };
+  },
+};
+const timers = {};
+const cx = { notify() {}, stop_propagation() {}, sleep: async () => {}, spawn: (task) => task(cx), timer: { every: (ms, task) => (timers[ms] ??= []).push(task) } };
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((done) => setImmediate(done)); };
+const text = (node) => typeof node === "string" ? [node] : (node?.kids ?? []).flatMap(text);
+// The deepest element showing `label`: a wrapper of one button shows the same words.
+const find = (node, label) => (node?.kids ?? []).map((kid) => typeof kid === "string" ? null : find(kid, label)).find(Boolean)
+  ?? (node?.kids?.length && text(node).join("") === label ? node : undefined);
+
+const bell = new Mod(); bell.init({}, cx);
+await settle();
+const panel = new Mod();
+Object.assign(panel, { part: "panel", drafts: {}, notes: {}, opens: {} });
+const store = globalThis[Symbol.for("dots.operator-attention")];
+const row = () => ({ ...store.sources.get("pc").asks[0], machine: "pc" });
+const shown = () => text(panel.render(cx)).join(" | ");
+const wait = async (ms) => { now += ms; timers[300].forEach((work) => work(cx)); await settle(); };
+const reconnect = async (up) => { connected = up; timers[20_000].at(-1)(cx); await settle(); };
+const begin = async () => {
+  open = true; stored = null; sent.length = 0; notes.length = 0;
+  store.ui.held.clear();
+  now += 300_000;
+  await reconnect(true);
+  store.ui.picks["pc/q@2"] = "y";
+  return row();
+};
+const click = (card) => find(panel.askRow(card, cx), "Send").click({}, cx);
+const body = (choice) => JSON.stringify({ message: { text: `akagent.answer/v1 {"ask":"q","choice":"${choice}"}` } });
+const closed = () => ({ code: 1, stdout: "", stderr: 'message: "That ask is already answered or expired"' });
+const accepted = () => ({ code: 0, stdout: "{}" });
+
+// Gone before the send: held at once, nothing run, the words kept, sent when it is back.
+let card = await begin();
+store.ui.texts["note:pc/q"] = { value: "after CI", revision: 2 };
+await reconnect(false);
+click(card);
+await settle();
+assert.equal(sent.length, 0);
+assert.match(shown(), /pc cannot be reached; your answer is kept/);
+assert.match(shown(), /Your answer: Merge it/);
+assert.equal(store.ui.texts["note:pc/q"].value, "after CI");
+await wait(60_000);
+assert.equal(sent.length, 0, "not tried while disconnected");
+answer = accepted;
+await reconnect(true);
+await wait(60_000);
+assert.equal(sent.length, 1);
+assert.equal(store.ui.held.size, 0);
+assert.equal(store.ui.texts["note:pc/q"], undefined);
+assert.match(notes.at(-1), /held answer was sent to pc/);
+
+// Gone in the middle, stored without a reply: the retry finds this very answer and does not send another.
+card = await begin();
+answer = gone;
+click(card);
+await settle();
+assert.equal(sent.length, 1);
+assert.match(shown(), /It may already have arrived/);
+const again = find(panel.askRow(card, cx), "Send");
+assert.equal(again.dashed, true, "Send is off while held");
+again.click({}, cx);
+assert.equal(find(panel.askRow(card, cx), "Dismiss").dashed, true);
+assert.equal(sent.length, 1);
+open = false; stored = body("y"); answer = closed;
+await wait(3000);
+assert.deepEqual(sent[1], sent[0], "the same answer to the same revision");
+assert.equal(store.ui.held.size, 0);
+await wait(60_000);
+assert.equal(sent.length, 2);
+
+// Back again without having stored it: a second failure waits longer.
+card = await begin();
+answer = gone;
+click(card);
+await settle();
+await wait(3000);
+assert.equal(sent.length, 2);
+await wait(3000);
+assert.equal(sent.length, 2, "the wait doubles");
+answer = accepted;
+await wait(3000);
+assert.equal(sent.length, 3);
+assert.equal(store.ui.held.size, 0);
+
+// Answered, revised or withdrawn meanwhile: say so, keep the words, send no more.
+for (const [refusal, other] of [[closed, body("n")], [() => ({ code: 1, stdout: '{"error":{"message":"The ask changed since it was displayed"}}' }), null],
+  [() => ({ code: 1, stdout: '{"error":{"message":"The agent withdrew that ask"}}' }), null]]) {
+  card = await begin();
+  answer = gone;
+  click(card);
+  await settle();
+  open = false; stored = other; answer = refusal;
+  await wait(3000);
+  await reconnect(true);
+  await wait(3000);
+  assert.equal(sent.length, 2);
+  assert.match(shown(), /Your answer was not sent: /);
+  assert.match(shown(), /Your answer: Merge it/);
+  assert.equal(store.ui.picks["pc/q@2"], "y");
+  await wait(60_000);
+  assert.equal(sent.length, 2);
+  find(panel.render(cx), "Close notice").click({}, cx);
+  assert.equal(store.ui.held.size, 0);
+}
+
+// Stop sending takes it out, and the pick stays.
+card = await begin();
+answer = gone;
+click(card);
+await settle();
+find(panel.askRow(card, cx), "Stop sending").click({}, cx);
+answer = accepted;
+await wait(60_000);
+assert.equal(sent.length, 1);
+assert.equal(store.ui.picks["pc/q@2"], "y");
+assert.notEqual(find(panel.askRow(card, cx), "Send").dashed, true);
+JS
+node "$tmp/run/held.js"
 
 # A card's figure is read beside it on its machine, copied where the app draws from, and removed on close.
 cat > "$tmp/run/picture.js" <<'JS'
@@ -1550,7 +1698,7 @@ store.ui.busy = null;
   let acknowledge;
   acceptedResponse = new Promise((resolve) => (acknowledge = resolve));
   failing = false;
-  click(reader.render(cx), "yYes");
+  assert.notEqual(sendOf(reader.render(cx)).dashed, true, "a refused answer keeps its pick");
   const acceptOnce = sendOf(reader.render(cx));
   acceptOnce.click({}, cx);
   acceptOnce.click({}, cx);

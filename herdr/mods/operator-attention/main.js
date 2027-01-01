@@ -17,6 +17,7 @@ import {
   parseList, parseJson, errorText, answerKind, bounds, toggle, ready, defaultText, cardPath, askKey,
   buildView, chooseAlerts, chooseOpen, ageText, listed, autoClose, cardBody, cardParts, figureProblem, figureBox, FIGURE_BOX, dialogSize, showsDetail, isWide, TEXT_WIDTH, UNREADABLE, noteBlock, slotKey, stepIndex, isNotice, literal, sendHint,
   commentNote, commentable, stallNoticeCommand, stallKey, chooseTell,
+  isAnswer, storedAnswerCommand, sameAnswer, answerWords, heldText,
 } from "./asks.js";
 import { markdownSlice } from "./markdown.js";
 
@@ -34,6 +35,11 @@ const REMOTE_MS = 20_000;
 // The folder watch never fires for a WSL folder watched from the Windows app, so this is all it has.
 const LOCAL_MS = 10_000;
 const STALLED_MS = 300_000;
+// An answer not accepted by now is held and tried again: long enough for a busy machine, short
+// enough to say so while the operator is still looking.
+const SEND_MS = 8000;
+const RETRY_MS = 3000;
+const MAX_RETRY_MS = 30_000;
 // Copy over the card body, taken from the app's own TextView binding so it gives the Markdown source.
 // A binding at the same depth that is added later wins.
 const COPY_ACTION = "operator-attention.copy-markdown";
@@ -69,6 +75,8 @@ const ui = (store.ui ??= { picks: {}, texts: {}, cards: {}, opened: new Set(), f
 
 // A reload keeps the store an older copy made.
 ui.cards ??= {};
+// Answers whose machine did not answer, by ask. Each is sent again until akagent accepts or refuses it.
+ui.held ??= new Map();
 
 const noteId = (ask) => `note:${slotKey(ask)}`;
 const draftId = (ask) => `draft:${slotKey(ask)}`;
@@ -120,11 +128,12 @@ function publish() {
   store.check?.();
 }
 
-async function call([command, args], on) {
+async function call([command, args], on, timeout = 20_000) {
   try {
-    return await exec(command, args, { on, timeout: 20_000 });
+    return await exec(command, args, { on, timeout });
   } catch (error) {
-    return { code: -1, stdout: "", stderr: String(error?.message ?? error) };
+    // The program never answered: it may or may not have run.
+    return { code: -1, stdout: "", stderr: String(error?.message ?? error), unreached: true };
   }
 }
 
@@ -215,6 +224,61 @@ async function poll(machine, { changed = false, force = false } = {}) {
 const connected = () => (store.connected ??= new Set());
 const isConnected = (machine) => machine === null || connected().has(machine);
 const visibleSources = () => [...store.sources.values()].filter((s) => isConnected(s.machine));
+const unreadable = (machine) => !isConnected(machine) || Boolean(store.sources.get(machine ?? "")?.error);
+
+/** Keeps an answer to send later. `tried` says it was started, so it may have arrived. */
+function hold({ ask, command, snapshot }, tried) {
+  ui.held.set(slotKey(ask), { ask, command, snapshot, tried, refused: null, flying: 0, wait: RETRY_MS, next: Date.now() + RETRY_MS,
+    draft: textOf(draftId(ask)), note: textOf(noteId(ask)) });
+}
+
+/** False when the files the quotes came from differ; null when the machine does not answer. */
+async function fileMatches(ask, snapshot) {
+  // Older asks can name files without recording a digest, so the file is read again.
+  if (!snapshot?.path) return true;
+  try {
+    const fresh = await readTextFile(snapshot.path, { on: ask.machine });
+    if (typeof fresh === "string") return cardBody(fresh) === snapshot.body;
+  } catch {}
+  return (await call(["true", []], ask.machine, SEND_MS)).unreached ? null : false;
+}
+
+const CHANGED = "This card changed or could not be checked. Nothing was sent. Close and reopen it to read it again.";
+
+/**
+ * One try. akagent stores one answer per ask and refuses a revised, withdrawn or closed one, so a
+ * repeat is safe. `tried` says an earlier try may have stored this answer.
+ */
+async function deliver({ ask, command, snapshot }, tried, stillDrawn = () => true) {
+  const matches = await fileMatches(ask, snapshot);
+  if (matches === null) return { unreached: true, started: tried };
+  if (!matches || !stillDrawn()) return { refused: CHANGED };
+  const done = await call(command, ask.machine, isAnswer(command) ? SEND_MS : undefined);
+  if (done.code === 0) return { sent: true };
+  if (done.unreached) return { unreached: true, started: true, refused: errorText(done) };
+  if (isAnswer(command) && (tried || /already answered/.test(errorText(done)))) {
+    const stored = await call(storedAnswerCommand(ask), ask.machine, SEND_MS);
+    if (stored.unreached) return { unreached: true, started: tried };
+    if (stored.code === 0 && sameAnswer(stored, command)) return { sent: true };
+  }
+  return { refused: errorText(done) };
+}
+
+/** What an accepted answer leaves behind. Words typed since it was held stay. */
+function accept(ask, held) {
+  const slot = slotKey(ask);
+  for (const [id, sent] of [[draftId(ask), held?.draft], [noteId(ask), held?.note]]) {
+    if (!held || textOf(id) === sent) delete ui.texts[id];
+  }
+  comments.delete(slot);
+  delete ui.picks[askKey(ask)];
+  ui.held.delete(slot);
+  delete ui.failures[slot];
+  // Accepted is closed: the ask leaves the list now, not after the next read.
+  const s = source(ask.machine);
+  s.answered.push({ id: ask.id, revision: ask.revision, at: Date.now() });
+  s.asks = s.asks.filter((a) => a.id !== ask.id || a.revision !== ask.revision);
+}
 
 /** A cached layout and its terminals can outlive the core connection. Ask the core instead. */
 async function refreshConnections() {
@@ -349,7 +413,10 @@ export default class OperatorAttention extends View {
         await new Promise((resolve) => (store.wake = resolve));
       }
     });
-    cx.timer.every(SYNC_MS, (cx) => this.runJobs(cx));
+    cx.timer.every(SYNC_MS, (cx) => {
+      this.runJobs(cx);
+      this.retryHeld(cx);
+    });
     // The watch starts after the first read, so this computer never has two starts at once.
     cx.spawn(async (cx) => {
       await read([null]);
@@ -370,7 +437,7 @@ export default class OperatorAttention extends View {
     // The native layout can report a loss before the next core snapshot.
     const away = open ? [...(store.away ?? []), ...machines()
       .filter((m) => m.name !== null && m.layout !== "ready").map((m) => m.name)] : [];
-    const next = autoClose(this.closing, { open, count, errors, away, holding: Boolean(sending()) });
+    const next = autoClose(this.closing, { open, count, errors, away, holding: Boolean(sending()) || ui.held.size > 0 });
     store.away = [];
     this.closing = next.state;
     if (next.close) run("layout.hide", { id: PANEL });
@@ -772,8 +839,18 @@ export default class OperatorAttention extends View {
     const key = askKey(ask);
     // Kept by ask, not revision: the refusal of a revised ask must show on its new row.
     const slot = slotKey(ask);
-    if (sending()) return;
+    if (sending() || (ui.held.has(slot) && !ui.held.get(slot).refused)) return;
+    ui.held.delete(slot);
     const current = waitingAsk(slot);
+    // A machine that cannot be read lists nothing, which says nothing about the ask.
+    if (!current && isAnswer(command) && unreadable(ask.machine)) {
+      hold({ ask, command, snapshot }, false);
+      this.confirming = null;
+      delete ui.failures[slot];
+      publish();
+      cx.notify();
+      return;
+    }
     if (!current || askKey(current) !== key) {
       ui.failures[slot] = "This ask closed or changed; nothing was sent.";
       cx.notify();
@@ -796,41 +873,31 @@ export default class OperatorAttention extends View {
       const slot = slotKey(ask);
       cx.spawn(async () => {
         try {
-          if (snapshot) {
-            // Older asks can name files without recording a digest. Re-read the file,
-            // then check the current detail too if any comment quotes it.
-            let fileMatches = !snapshot.path;
-            if (snapshot.path) {
-              try {
-                const fresh = await readTextFile(snapshot.path, { on: ask.machine });
-                fileMatches = typeof fresh === "string" && cardBody(fresh) === snapshot.body;
-              } catch {}
-            }
+          const job = { ask, command, snapshot };
+          // The card as drawn is compared before a first try; akagent checks the revision itself.
+          const result = await deliver(job, false, () => {
+            if (!snapshot) return true;
             const current = waitingAsk(slot);
-            if (!fileMatches || !current || askKey(current) !== mine.key || cardPath(current) !== snapshot.path ||
-                (snapshot.detail !== undefined && current.detail !== snapshot.detail)) {
-              ui.failures[slot] = "This card changed or could not be checked. Nothing was sent. Close and reopen it to read it again.";
-              return;
-            }
-          }
-          const done = await call(command, ask.machine);
-          if (done.code !== 0) ui.failures[slot] = errorText(done);
-          // A refused answer keeps its text for another try.
-          else {
-            delete ui.texts[draftId(ask)];
-            delete ui.texts[noteId(ask)];
-            comments.delete(slot);
-            // Accepted is closed: the ask leaves the list now, not after the next read.
-            const s = source(ask.machine);
-            s.answered.push({ id: ask.id, revision: ask.revision, at: Date.now() });
-            s.asks = s.asks.filter((a) => a.id !== ask.id || a.revision !== ask.revision);
+            if (!current) return unreadable(ask.machine);
+            return askKey(current) === mine.key && cardPath(current) === snapshot.path &&
+              (snapshot.detail === undefined || current.detail === snapshot.detail);
+          });
+          if (result.sent) {
+            accept(ask);
+            delete ui.picks[mine.key];
             if (ui.busy === mine) ui.busy = null;
             accepted?.();
-            publish();
+          } else if (result.unreached && isAnswer(command)) {
+            hold(job, result.started);
+          } else {
+            // A refused answer keeps its pick and text for another try.
+            ui.failures[slot] = result.refused ?? errorText({ code: -1, stderr: "The machine did not answer" });
           }
-          delete ui.picks[mine.key];
+          // The buttons come back now: a slow read must not look like a send.
+          if (ui.busy === mine) ui.busy = null;
+          publish();
           // An answer that went through shows that a start works, so do not wait to re-read.
-          await poll(ask.machine, { changed: true, force: done.code === 0 });
+          await poll(ask.machine, { changed: true, force: Boolean(result.sent) });
         } finally {
           // Whatever went wrong, the buttons must come back.
           if (ui.busy === mine) ui.busy = null;
@@ -840,6 +907,57 @@ export default class OperatorAttention extends View {
       // Taken off only once started: a closed copy's `spawn` throws, and another copy runs the job.
       ui.jobs.shift();
     }
+  }
+
+  /** Sends what is held once its machine is connected, waiting longer after each try. */
+  retryHeld(cx) {
+    for (const [slot, held] of ui.held) {
+      if (held.refused || Date.now() < held.next || Date.now() - held.flying < BUSY_MS || !isConnected(held.ask.machine)) continue;
+      cx.spawn(async () => {
+        held.flying = Date.now();
+        try {
+          const result = await deliver(held, held.tried);
+          // Stopped or replaced while it ran.
+          if (ui.held.get(slot) !== held) {
+            if (result.sent) notify({ title: held.ask.title, body: "Your answer had already arrived", level: "warning" });
+            return;
+          }
+          if (result.sent) {
+            accept(held.ask, held);
+            notify({ title: held.ask.title, body: `Your held answer was sent${held.ask.machine ? ` to ${held.ask.machine}` : ""}`, level: "info" });
+            publish();
+            await poll(held.ask.machine, { changed: true, force: true });
+          } else if (result.unreached) {
+            held.tried ||= result.started;
+            held.wait = Math.min(held.wait * 2, MAX_RETRY_MS);
+            held.next = Date.now() + held.wait;
+          } else {
+            held.refused = result.refused;
+            notify({ title: held.ask.title, body: heldText(held), level: "warning" });
+            publish();
+          }
+        } finally {
+          held.flying = 0;
+        }
+      });
+    }
+  }
+
+  stopHeld(held, cx) {
+    if (ui.held.get(slotKey(held.ask)) !== held) return;
+    ui.held.delete(slotKey(held.ask));
+    publish();
+    cx.notify();
+  }
+
+  /** What is held for one ask, for where its row or card is gone. */
+  heldBlock(held, id) {
+    const t = theme();
+    return v_flex().mx(8).my(4).p(8).gap(5).rounded(7).border(1).border_color(t.blocked).text_size(12)
+      .child(div().font_semibold().text_color(t.foreground).child(held.ask.title))
+      .child(div().text_color(t.blocked).child(heldText(held)))
+      .child(div().text_color(t.dim).child(`Your answer: ${answerWords(held.ask, held.command)}`))
+      .child(h_flex().gap(6).child(this.button(id, held.refused ? "Close notice" : "Stop sending", (cx) => this.stopHeld(held, cx))));
   }
 
   loadCard(ask, cx) {
@@ -1187,7 +1305,9 @@ export default class OperatorAttention extends View {
       return noteBlock(ask, words(), ask.revision);
     };
     const blocked = check();
-    const hint = sendHint(ask, value, { sending: Boolean(busy), blocked, note: words() });
+    const held = ui.held.get(slotKey(ask));
+    const waits = Boolean(held && !held.refused);
+    const hint = waits ? "Held: it is sent when the machine is back" : sendHint(ask, value, { sending: Boolean(busy), blocked, note: words() });
     const dismissHint = queued().length || unchecked() ? "Remove the queued comments before dismissing, or send them with your answer." : null;
     const box = (name, state) => div().id(`${id}-${name}`).w_full().p(4).rounded(5).border(1).border_color(t.input)
       .text_color(t.foreground).on_click((_e, cx) => cx.stop_propagation()).child(Textarea.new(state.input));
@@ -1214,8 +1334,12 @@ export default class OperatorAttention extends View {
       ...(prefix === "card" ? this.commentFields(ask) : []),
       blocked && div().text_color(t.blocked).child(blocked.text),
       failure && div().text_color(t.blocked).child(failure),
+      held && div().text_color(t.blocked).child(heldText(held)),
+      held && div().text_color(t.dim).child(`Your answer: ${answerWords(held.ask, held.command)}`),
     ].filter(Boolean);
     const buttons = [
+      held && this.button(`${id}-stop`, waits ? "Stop sending" : "Close notice", (cx) => this.stopHeld(held, cx),
+        { tooltip: waits ? "An answer that already arrived is not taken back" : undefined }),
       kind === "text" && !draft && this.button(`${id}-write`, "Write answer", (cx) => this.write(ask, cx), { primary: true }),
       (kind === "one" || kind === "many" || draft) && this.button(`${id}-send`, busy === key ? "Sending…" : "Send",
         // Read the boxes at the click: they may have changed since this was drawn.
@@ -1250,7 +1374,7 @@ export default class OperatorAttention extends View {
           this.confirming = key;
           cx.notify();
         } else this.act(ask, dismissCommand(ask), cx);
-      }, { disabled: Boolean(busy || dismissHint), tooltip: dismissHint }),
+      }, { disabled: Boolean(busy || waits || dismissHint), tooltip: dismissHint }),
     ].filter(Boolean);
     return { fields, buttons };
   }
@@ -1307,6 +1431,7 @@ export default class OperatorAttention extends View {
       const unsent = [["note", textOf(`note:${this.slot}`)], ["answer", textOf(`draft:${this.slot}`)]];
       return page.child(v_flex().p(12).gap(8).text_size(13).text_color(t.muted)
         .child(div().child(why))
+        .children(ui.held.has(this.slot) ? [this.heldBlock(ui.held.get(this.slot), "card-held")] : [])
         .children(unsent.filter(([, words]) => words).map(([kind, words]) =>
           div().text_color(t.dim).child(this.words(`card-unsent-${kind}`, `Your unsent ${kind}: ${words}`))))
         .children(this.commentFields(null)));
@@ -1390,6 +1515,10 @@ export default class OperatorAttention extends View {
     body.children(v.problems.map((p) =>
       div().mx(8).mt(8).p(8).rounded(7).border(1).border_color(t.border).text_size(12).text_color(p.off ? t.muted : t.blocked)
         .child(`${p.machine ?? "This computer"}: ${p.off || p.stale ? p.text : `not reachable: ${p.text}`}`)));
+    const listedAsks = new Set([...v.decisions, ...v.notes].map(slotKey));
+    const apart = [...ui.held].filter(([slot]) => !listedAsks.has(slot));
+    item += apart.length;
+    body.children(apart.map(([slot, held]) => this.heldBlock(held, `held-${slot}`)));
     if (decisions) {
       body.child(this.heading("Decisions", decisions));
       item++;

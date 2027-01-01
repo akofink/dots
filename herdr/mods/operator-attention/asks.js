@@ -166,6 +166,45 @@ export function answerCommand(ask, value, note) {
     ...(text ? ["--note", text] : []), "--expected-revision", revision(ask), "--format", "json");
 }
 
+export const isAnswer = ([, args]) => args[args.indexOf("operator") + 1] === "answer";
+/** Reads the answer akagent stored for this ask, from the asker's inbox. Acknowledges nothing. */
+export const storedAnswerCommand = (ask) =>
+  askCommand("message", "read", `ans-${ask.id}`, "--inbox", ask.from, "--format", "json");
+
+/** What an `answerCommand` sends, in the shape of akagent's answer body. */
+function sentBody([, args]) {
+  const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : "");
+  return { choice: flag("--choice"), choices: flag("--choices").split(",").filter(Boolean), text: flag("--text"), note: flag("--note") };
+}
+
+/** Whether `storedAnswerCommand` found exactly what `command` sends. */
+export function sameAnswer(result, command) {
+  try {
+    const text = JSON.parse(result.stdout).message.text;
+    const stored = JSON.parse(text.slice(text.indexOf(" ") + 1));
+    const words = (b) => JSON.stringify([b.choice ?? "", [...(b.choices ?? [])].sort(), b.text ?? "", b.note ?? ""]);
+    return words(stored) === words(sentBody(command));
+  } catch {
+    return false;
+  }
+}
+
+/** A held answer in the operator's words. */
+export function answerWords(ask, command) {
+  const { choice, choices, text, note } = sentBody(command);
+  const label = (key) => ask.choices?.find((c) => c.key === key)?.label ?? key;
+  return [[choice, ...choices].filter(Boolean).map(label).join(", "), text, note && `Note: ${note}`].filter(Boolean).join(" · ");
+}
+
+/** Why an answer is still here, and what became of it. */
+export function heldText(held) {
+  const name = held.ask.machine ?? "This computer";
+  if (held.refused) return `Your answer was not sent: ${held.refused}`;
+  const lost = held.ask.machine ? `${name} cannot be reached` : `${name} did not answer`;
+  return `${lost}; your answer is kept and is sent when it is back.` +
+    (held.tried ? " It may already have arrived; it cannot be stored twice." : "");
+}
+
 /** What happens if the person does nothing, or "" when the ask has no default or expiry. */
 export function defaultText(ask) {
   const label = (key) => ask.choices?.find((c) => c.key === key)?.label ?? key;

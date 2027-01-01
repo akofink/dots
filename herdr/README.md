@@ -314,7 +314,11 @@ marks a recommendation and shows the default and expiry. An ask whose options ar
 choice ask shows a note box under its choices; the note goes with your answer (`--note`, at most
 1024 bytes) and never sends by itself, and one typed for an earlier revision is held until you edit,
 keep or clear it. Send does not need the card opened; a row whose card you have not opened says
-"Card not opened yet". An ask revised since it was drawn is refused. A Send that is off is dashed
+"Card not opened yet". An ask revised since it was drawn is refused.
+An answer whose machine does not answer within 8 seconds is held, said so on the card, and sent
+again by itself once the machine is back, until "Stop sending". akagent stores one answer per ask,
+so a repeat cannot store it twice, and refuses a card revised, withdrawn or answered meanwhile,
+which the card then says. Held answers are kept only while the app runs. A Send that is off is dashed
 and faded, and says why on hover. An akagent whose `operator list --format json` rows lack
 `choices` gets "Open inbox" for choice asks.
 
