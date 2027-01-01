@@ -33,6 +33,23 @@ touch untracked
 commit good || { cat "$tmp/out" >&2; fail 'unstaged or untracked files failed a clean commit'; }
 grep -qx 'x= echo hi' a.sh || fail 'the hook changed an unstaged edit'
 
+# macOS: the user's tools go ahead of the system ones, whatever the caller's PATH. Elsewhere it is left alone.
+mkdir -p "$tmp/home/.local/bin" "$tmp/home/.rbenv/shims"
+# shellcheck disable=SC2016 # expanded by make and its shell
+printf 'verify:\n\t@printf "%%s\\n" "$$PATH" > "$$PATH_SEEN"\n' > Makefile
+git add Makefile
+caller="$(dirname "$(command -v shellcheck)"):/usr/bin:/bin"
+seen() {
+  env HOME="$tmp/home" XDG_CACHE_HOME="$tmp/cache" PATH="$caller" PATH_SEEN="$tmp/path" OSTYPE="$1" \
+    bash bin/verify-staged.sh
+  cat "$tmp/path"
+}
+mine="$tmp/home/.rbenv/shims:$tmp/home/.local/bin:"
+got=$(seen darwin25)
+[[ "$got" == "$mine"*"$caller" ]] || fail "on macOS the tests got PATH=$got"
+got=$(seen linux-gnu)
+[[ "$got" == "$caller" ]] || fail "off macOS the hook changed PATH to $got"
+
 # One command everywhere: no pre-push check, and each caller runs the same target.
 [[ ! -e "$repo_root/.githooks/pre-push" ]] || fail 'the repository gained a pre-push hook'
 grep -qx 'verify: check test notes-consumers' "$repo_root/Makefile"

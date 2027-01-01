@@ -6,6 +6,16 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
+# A shell that a program started on macOS can have /usr/bin ahead of Homebrew, rbenv and ~/.local/bin,
+# and Apple's Ruby and Python, or another tmux, fail tests or leave them out. Whichever of these
+# exist go ahead of the caller's PATH; the rbenv shim picks the version.
+if [[ "$OSTYPE" == darwin* ]]; then
+  for dir in /opt/homebrew/bin "$HOME/.local/bin" "$HOME/.rbenv/shims"; do
+    [[ ! -d "$dir" ]] || PATH="$dir:$PATH"
+  done
+  export PATH
+fi
+
 # Outside the system temp directory, where Codex refuses helper binaries.
 parent="${XDG_CACHE_HOME:-$HOME/.cache}"
 if ! mkdir -p "$parent" 2>/dev/null || [[ ! -w "$parent" ]]; then
