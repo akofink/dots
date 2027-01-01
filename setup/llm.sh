@@ -615,23 +615,17 @@ unlink_notes_symlinks() {
   done
 }
 
-common_skills=(agent-feedback-guidance akagent operator-cards agent-orchestrator coding-workflow delegating-work durable-work-notes pr-and-issue-rules pr-review quota-axi skills-via-dots-notes task-self-cleanup tmux)
-work_skills=(atlas-updates bbc-conversion-cohort-ops confluence-work-blog creating-switcheroo-gates elbow-pits-oncall email-pr-review-triage frontend-engineer-roster jira-ticket-authoring preprod-asap-testing querying-bbc-core-reporting-db reading-non-hello-jira sfx-token-refresh slack-mcp work-agent-orchestrator work-coding-workflow work-identity work-investigation-tools work-pr-review)
-# Older notes checkouts have no manifests; retain the historical lists until notes is updated.
+# Each skill's runbook.json in notes selects it: "on" is linked, "off" is not.
+common_skills=()
+work_skills=()
 runbook_selection=$(python3 "$DOTS_REPO/bin/runbook-skills.py" "$notes_repo/agents/skills" \
   "${MACHINE_CLASS:-personal}" "$HOME/.config/dots/runbooks.env") || fatal "Failed to select runbook skills"
-manifest_mode=0
-if [[ "$runbook_selection" == manifest$'\n'* || "$runbook_selection" == manifest ]]; then
-  manifest_mode=1
-  common_skills=()
-  work_skills=()
-  while IFS=' ' read -r state name; do
-    case "$state" in
-      on) common_skills+=("$name") ;;
-      off) work_skills+=("$name") ;;
-    esac
-  done <<< "$runbook_selection"
-fi
+while IFS=' ' read -r state name; do
+  case "$state" in
+    on) common_skills+=("$name") ;;
+    off) work_skills+=("$name") ;;
+  esac
+done <<< "$runbook_selection"
 
 notes_skill_dests=(
   "$HOME/.agents/skills"
@@ -728,14 +722,9 @@ link_notes_skill_set() {
   remove_obsolete_agent_skills
   unlink_retired_agent_skills
   for destination_root in "${notes_skill_dests[@]}"; do
-    if [[ "$manifest_mode" == 1 ]]; then
-      remove_unselected_notes_skills "$destination_root"
-    fi
+    remove_unselected_notes_skills "$destination_root"
     remove_symlink_if_points_to "$destination_root/working-state-cleanup" "$notes_repo/agents/skills/working-state-cleanup"
     link_skill_set "$destination_root" "${common_skills[@]}" || failed=1
-    if [[ "$manifest_mode" == 0 && "${MACHINE_CLASS:-personal}" == "work" ]]; then
-      link_skill_set "$destination_root" "${work_skills[@]}" || failed=1
-    fi
   done
   local helper_src
   for helper_src in \
@@ -775,11 +764,7 @@ verify_notes_skill_set() {
   local destination_root
   for destination_root in "${notes_skill_dests[@]}"; do
     verify_skill_set "$destination_root" "${common_skills[@]}" || failed=1
-    if [[ "$manifest_mode" == 0 && "${MACHINE_CLASS:-personal}" == "work" ]]; then
-      verify_skill_set "$destination_root" "${work_skills[@]}" || failed=1
-    elif [[ "$manifest_mode" == 1 ]]; then
-      verify_no_unselected_notes_skills "$destination_root" || failed=1
-    fi
+    verify_no_unselected_notes_skills "$destination_root" || failed=1
   done
   return "$failed"
 }

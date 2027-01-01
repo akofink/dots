@@ -737,10 +737,10 @@ pre-commit run --all-files
 
 ### Runbook skill links
 
-When notes skills have `runbook.json` manifests, setup links each skill only on
+Setup links each notes skill that has a `runbook.json` manifest only on
 its listed machine classes. `starts_off: true` disables a skill by default.
 To override a default on one machine, add `skill-id=on` or `skill-id=off` to
 `~/.config/dots/runbooks.env`, one entry per line. Overrides do not bypass the
 manifest's machine list. Remove an entry to restore its manifest default. Run
 setup again to apply a change, then run `bin/verify-llm-skills.sh` to check the
-links. Older notes checkouts with no manifests keep the historical skill lists.
+links. A notes checkout with no manifests adds no skill links and removes none.

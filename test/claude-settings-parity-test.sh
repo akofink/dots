@@ -12,10 +12,6 @@ for file in global-personal.md global-work.md guidance/dev-root-personal.md guid
   printf 'guidance\n' > "$tmp/notes/agents/$file"
 done
 printf '# Standing directions\n' > "$tmp/notes/agents/directions.md"
-for skill in $(sed -nE 's/^(common|work)_skills=\((.*)\)$/\2/p' "$repo/setup/llm.sh"); do
-  mkdir -p "$tmp/notes/agents/skills/$skill"
-  printf '%s\n' "$skill" > "$tmp/notes/agents/skills/$skill/SKILL.md"
-done
 soft='["$defaults","Bash(akagent self-update:*)","Bash(syncdots --force:*)"]'
 
 run_links() { # <home> <class>

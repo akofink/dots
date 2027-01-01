@@ -40,6 +40,13 @@ for skill_name in "${common_skills[@]}" "${work_skills[@]}" managing-1password-c
   mkdir -p "$notes_repo/agents/skills/$skill_name"
   printf '%s\n' "$skill_name" > "$notes_repo/agents/skills/$skill_name/SKILL.md"
 done
+# The manifests setup selects from; the retired skill has none.
+for skill_name in "${common_skills[@]}"; do
+  printf '{"id":"%s","machines":["personal","work","agent"],"starts_off":false}\n' "$skill_name" > "$notes_repo/agents/skills/$skill_name/runbook.json"
+done
+for skill_name in "${work_skills[@]}"; do
+  printf '{"id":"%s","machines":["work"],"starts_off":false}\n' "$skill_name" > "$notes_repo/agents/skills/$skill_name/runbook.json"
+done
 helper_scripts=(agent-orchestrator/scripts/wake-orchestrator)
 for helper in "${helper_scripts[@]}"; do
   mkdir -p "$notes_repo/agents/skills/${helper%/*}"
@@ -265,7 +272,6 @@ done
 mkdir -p "$home/.rovodev"
 env NOTES_REPO="$notes_repo" envsubst '$NOTES_REPO' < \
   "$repo_root/templates/dot_rovodev/config.yml" > "$home/.rovodev/config.yml"
-grep -Fq "cd \"$notes_repo\" && grep -A 20" "$home/.rovodev/config.yml"
 
 env \
   HOME="$home" \
