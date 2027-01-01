@@ -171,7 +171,7 @@ says it in words.
 | Mark | State | How it is known |
 | --- | --- | --- |
 | spinner | working: the model, a tool or a subagent is running | the shipped mark |
-| box with a number | only shells, monitors or other background tasks run | Claude Code reports "1 shell still running"; after you have seen it finish, the `agent.bg` label |
+| box with a number | only shells, monitors or other background tasks run | Claude Code reports "1 shell still running" (Pi: "1 monitor still running"); after you have seen it finish, the `agent.bg` label |
 | ring with a dot | idle, and a message or a scheduled prompt will wake it | `agent.wake=on:<expiry>`, or a `cron` in `agent.bg` |
 | square | stopped: nothing will wake it | `agent.wake=off` and `agent.bg=none` |
 | plain ring | idle, not known which of the two | anything missing or stale |
@@ -186,9 +186,13 @@ The two labels come from the agent's inbox hook (`agent-inbox-mcp`, in the agent
 machine where the agent runs, with no polling: a Stop writes them, a new turn or the session's end
 removes them, and a waiting inbox hook renews `agent.wake` every four minutes for ten, so one that
 died reads as unknown within ten minutes. A background task killed without a new turn can leave its
-count on a seen row until the next turn. Codex, Pi, other programs, work machines (no inbox hook)
+count on a seen row until the next turn. Codex, other programs, work machines (no inbox hook)
 and a session that has not ended a turn since this arrived keep the shipped marks, except the
-box, which needs only Claude Code's own message.
+box, which needs only the agent's own message (Claude Code or Pi).
+
+Pi agents share the box: a Pi that only waits on its own monitors reports `working` with "1 monitor
+still running" instead of `done` (`pi-event-monitor.ts`), so Herdr also lists it under Working and
+`hc wait` waits for it. A running Pi picks that up after a restart.
 
 ## nav-history: back and forward
 

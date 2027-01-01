@@ -1,14 +1,17 @@
-// Tells apart the Claude Code rows the shipped list draws alike: a turn still running (the shipped
+// Tells apart the agent rows the shipped list draws alike: a turn still running (the shipped
 // spinner), background work left running (a box with its count), idle and going to wake by itself (a
 // ring with a dot), and stopped (a square). Anything not known keeps the shipped look, as do
-// "Needs you" and a done nobody has seen. See herdr/README.md.
+// "Needs you" and a done nobody has seen. Pi is drawn only as waiting. See herdr/README.md.
 //
 // Three sources, none of them polled:
-// - the message Claude Code itself reports while only background work runs: "1 shell still running";
+// - the message reported while only background work runs: "1 shell still running" from Claude Code
+//   itself, "1 monitor still running" from Pi's monitor extension (pi-event-monitor.ts);
 // - the terminal's `agent.bg` and `agent.wake` labels, which the agent's inbox hook writes.
 import { div } from "gpui-kit";
 import { terminals } from "herdr";
 
+// Programs whose "still running" message means the turn is over.
+const APPS = new Set(["claude-code", "pi"]);
 const STILL = /^(\d+ [^,]+(?:, \d+ [^,]+)*) still running$/;
 // A model may be generating in these, so a row that has one is left as the shipped list draws it.
 const INFERRING = /agent|teammate|workflow/;
@@ -24,14 +27,15 @@ const waiting = (count, what) => ({ kind: "waiting", count, text: `Waiting on ba
 /** The look of a terminal whose row the list would draw as `status`, or null for the shipped one.
  *  `now` is in seconds. */
 export function lookOf(status, terminal, now) {
-  if (terminal?.report?.app !== "claude-code") return null;
+  if (!APPS.has(terminal?.report?.app)) return null;
   if (status === "working") {
     // Mid-turn the message is absent or names the tool running; so is it while a subagent runs.
     const [, list] = STILL.exec(terminal.report.msg ?? "") ?? [];
     if (!list || INFERRING.test(list)) return null;
     return waiting(list.split(", ").reduce((sum, part) => sum + parseInt(part, 10), 0), list);
   }
-  if (status !== "idle") return null;
+  // Only Claude Code's hook writes the labels.
+  if (status !== "idle" || terminal.report.app !== "claude-code") return null;
   const { "agent.bg": bg, "agent.wake": wake } = terminal.labels ?? {};
   if (!bg) return null;
   const left = bg === "none" ? [] : bg.split(",").map((part) => part.split(":"))

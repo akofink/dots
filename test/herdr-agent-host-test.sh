@@ -269,7 +269,7 @@ assert.deepEqual(JSON.parse(kept.get("helpers.folded")), { t1: false, t9: true }
 assert.equal(list.idleOpen, true);
 assert.equal(kept.get("idle.open"), "true");
 
-// How each Claude Code agent is waiting.
+// How each agent is waiting.
 const claude = (labels, msg) => ({ address: "t1", report: { app: "claude-code", msg }, labels });
 const look = (status, terminal) => lookOf(status, terminal, 1000)?.kind ?? null;
 const text = (status, terminal) => lookOf(status, terminal, 1000)?.text;
@@ -302,6 +302,15 @@ assert.equal(look("idle", undefined), null);
 for (const status of ["blocked", "done", "error"]) {
   assert.equal(look(status, claude({ "agent.bg": "shell:1", "agent.wake": "off" }, "1 shell still running")), null, status);
 }
+
+// Pi reports a running monitor as working, and its usual finish once it ends or is stopped.
+const pi = (msg) => ({ address: "t1", report: { app: "pi", msg }, labels: {} });
+assert.deepEqual(lookOf("working", pi("1 monitor still running"), 1000),
+  { kind: "waiting", count: 1, text: "Waiting on background work: 1 monitor" });
+assert.equal(lookOf("working", pi("2 monitors still running"), 1000).count, 2);
+assert.equal(look("working", pi("session name")), null, "a running turn keeps the spinner");
+for (const status of ["done", "idle"]) assert.equal(look(status, pi("session name")), null, status);
+assert.equal(look("idle", { ...pi(), labels: { "agent.bg": "none", "agent.wake": "off" } }), null);
 
 // The wrapped rows: the shipped slot is emptied and the glyph goes over it, with its words.
 class Drawn {
