@@ -289,8 +289,10 @@ const RASTERS = {
   gif: /^GIF8[79]a/,
 };
 const SVG_SIDE_MAX = 4096;
+const SVG_NUMBER = /^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
+// No markers or clip paths: the renderer copies one per use, so a short chain of them grows without bound.
 const SVG_ELEMENTS = new Set(("svg g defs title desc style path rect circle ellipse line polyline polygon "
-  + "text tspan marker linearGradient radialGradient stop clipPath").split(" "));
+  + "text tspan linearGradient radialGradient stop").split(" "));
 const NAME = "[A-Za-z_][A-Za-z0-9_.:-]*";
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
 
@@ -318,7 +320,7 @@ function svgText(raw) {
 
 function svgSizeProblem(attrs) {
   const fits = (n) => n > 0 && n <= SVG_SIDE_MAX;
-  const box = attrs.viewBox?.trim().split(/[\s,]+/).map(Number);
+  const box = attrs.viewBox?.trim().split(/[\s,]+/).map((part) => (SVG_NUMBER.test(part) ? Number(part) : NaN));
   if (box && !(box.length === 4 && box.every(Number.isFinite) && fits(box[2]) && fits(box[3]))) return "its viewBox is too large or invalid";
   const sides = [attrs.width, attrs.height].filter((v) => v !== undefined && v !== "100%");
   if (!sides.every((v) => /^\d+(\.\d+)?(px)?$/.test(v) && fits(parseFloat(v)))) return `its width and height must be at most ${SVG_SIDE_MAX} pixels`;
@@ -410,7 +412,7 @@ function figureSize(name, bytes) {
   const be = (at, n) => Array.from({ length: n }, (_, i) => byte(at + i) * 256 ** (n - 1 - i)).reduce((sum, v) => sum + v, 0);
   const kind = name.slice(name.lastIndexOf(".") + 1);
   if (kind === "svg") {
-    const root = /<svg\s[^>]*>/.exec(bytes.replace(/<!--[\s\S]*?-->/g, ""))?.[0] ?? "";
+    const root = /<svg(?=\s)(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(bytes.replace(/<!--[\s\S]*?-->/g, ""))?.[0] ?? "";
     const attr = (key) => new RegExp(`\\s${key}\\s*=\\s*["']([^"']*)["']`).exec(root)?.[1];
     const sides = [attr("width"), attr("height")].map((v) => (/^\d+(\.\d+)?(px)?$/.test(v) ? parseFloat(v) : 0));
     if (sides.every(Boolean)) return sides;

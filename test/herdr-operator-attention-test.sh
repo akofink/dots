@@ -667,6 +667,9 @@ for (const [name, bytes, box] of [
   ["a.jpg", jpg(200, 100), [200, 100]],
   ["a.jpeg", jpg(200, 100), [200, 100]],
   ["a.webp", webp, [100, 50]],
+  ["a.webp", raw("RIFF", u32(0), "WEBPVP8 ", u32(0), [0, 0, 0, 0x9d, 1, 0x2a, 100, 0, 50, 0]), [100, 50]],
+  ["a.webp", raw("RIFF", u32(0), "WEBPVP8L", u32(0), [0x2f, 99, 0x40, 12, 0]), [100, 50]],
+  ["a.svg", svgOf("", 'aria-label="a > b" viewBox="0 0 700 320"'), [700, 320]],
   ["a.svg", svgOf(""), [720, 134]],
   ["a.svg", svgOf("", 'width="200px" height="100" viewBox="0 0 20 10"'), [200, 100]],
 ]) {
@@ -687,10 +690,10 @@ for (const bad of [
     '<linearGradient xlink:href="&#47;etc"/>', '<rect fill="url(https://example.com/x)"/>',
     '<rect fill="URL(&#34;file:///x&#34;)"/>', '<style>@import "x.css";</style>',
     "<style>rect { fill: u\\72l(x) }</style>", "<style>a { fill: url(<!---->x) }</style>",
-    "<![CDATA[x]]>", '<?xml-stylesheet href="x"?>', "<text>&nope;</text>", "<g>", "<rect a=1/>"].map((inner) => svgOf(inner)),
+    '<marker id="m"/>', '<clipPath id="c"/>', "<![CDATA[x]]>", '<?xml-stylesheet href="x"?>', "<text>&nope;</text>", "<g>", "<rect a=1/>"].map((inner) => svgOf(inner)),
   `<!DOCTYPE svg [<!ENTITY a "aaaa">]>${svgOf("<text>&a;</text>")}`,
   svgOf("", 'viewBox="0 0 100000 10"'), svgOf("", 'width="100cm" height="10"'), svgOf("", ""),
-  "<html></html>", svgOf("") + svgOf(""), "\x1f\x8b",
+  '<svg viewBox="nan 0 10 10"/>', '<svg viewBox="0 inf 10 10"/>', '<svg viewBox="0 0 1_0 10"/>', "<html></html>", svgOf("") + svgOf(""), "\x1f\x8b",
 ]) assert.equal(typeof a.svgProblem(bad), "string", bad);
 
 const bytes = Buffer.from(png(1520, 660), "latin1");
