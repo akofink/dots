@@ -756,7 +756,7 @@ const full = { width: 0.85, height: 0.85 };
 assert.deepEqual(a.dialogSize(ask, "Body", null), full, "no window size");
 assert.deepEqual(a.dialogSize(ask, undefined, screen), full, "a card not read yet");
 const short = a.dialogSize(ask, "One line.", screen);
-assert.deepEqual(short, { width: 600 / 1600, height: 0.35 });
+assert.deepEqual(short, { width: 600 / 1600, height: 0.5 });
 const longer = a.dialogSize(ask, "word ".repeat(300), screen);
 assert.ok(longer.height > short.height && longer.height < 0.85, `${longer.height}`);
 assert.equal(a.dialogSize(ask, "line\n".repeat(200), screen).height, 0.85);
@@ -781,7 +781,7 @@ host.agents = () => [];
 view.readAhead(cx);
 await Promise.all(tasks);
 view.openLarge(row);
-assert.deepEqual([opened[0].width, opened[0].height], [600 / 1600, 0.35]);
+assert.deepEqual([opened[0].width, opened[0].height], [600 / 1600, 0.5]);
 JS
 node "$tmp/run/fit.js"
 
@@ -1046,6 +1046,12 @@ for (const part of ["Ship it?", "The full detail", `box:${words}`]) assert.ok(te
 const carded = start({ part: "card", slot: "/c" });
 await settle();
 assert.ok(text(carded.render(cx)).includes("The whole card of /c/card.md"));
+// Behind a readable card the detail is left out; an approval keeps it.
+for (const [kind, shown] of [["decision", false], ["approval", true]]) {
+  publishAsks([raw[0], { ...raw[1], kind, detail: "Short version" }]);
+  assert.equal(text(carded.render(cx)).includes("Short version"), shown, kind);
+}
+publishAsks(raw);
 
 // The note survives the dialog opening and closing, typed on either side of it.
 type(modal, "/q", `${words} from the dialog`);

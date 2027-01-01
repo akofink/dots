@@ -837,7 +837,7 @@ export default class OperatorAttention extends View {
       }
       if (text === null) this.cards[key] = UNREADABLE;
       else {
-        this.cards[key] = cardBody(text);
+        this.cards[key] = ui.cards[key] = cardBody(text);
         this.readCards.add(key);
         ui.opened.add(key);
         cx.spawn(async (cx) => this.loadPictures(ask, cardBody(text), cx));

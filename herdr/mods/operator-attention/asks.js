@@ -483,7 +483,7 @@ export function dialogSize(ask, card, screen) {
   const width = pictures || parts.some((part) => part.text && isWide(part.text)) ? VIEW_WIDTH.wide : VIEW_WIDTH.text;
   return {
     width: Math.min(VIEW_SHARE, width / screen.width),
-    height: Math.min(VIEW_SHARE, Math.max(0.35, height / screen.height)),
+    height: Math.min(VIEW_SHARE, Math.max(0.5, height / screen.height)),
   };
 }
 
