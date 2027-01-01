@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import select
 import shlex
 import shutil
 import signal
@@ -1046,16 +1047,15 @@ sys.exit(1 if held else 0)
         home.mkdir()
         env = {**self.env, "DOTS_REPO": str(TOOL.parents[1]), "HOME": str(home), "MACHINE_CLASS": "work",
                "DOTS_SYNC_NOTES_ONLY": "1", "DOTS_SYNC_GUIDANCE_MARKER": "1", "NOTES_TASK_ENABLE_PRUNE": "1"}
-        sync = subprocess.Popen([str(TOOL.parent / "dots-sync.sh"), "--quiet"], env=env, start_new_session=True,
+        # The sync leaves an expiry running, in a process group of its own, that writes below self.root: let it end
+        # before the cleanup. What the sync starts inherits this pipe, which ends when the last of them has exited.
+        ended, running = os.pipe()
+        self.addCleanup(os.close, ended)
+        sync = subprocess.Popen([str(TOOL.parent / "dots-sync.sh"), "--quiet"], env=env, pass_fds=(running,),
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        os.close(running)
         stdout, stderr = sync.communicate(timeout=60)
-        # The sync leaves an expiry running that writes below self.root: let it end before the cleanup.
-        for _ in range(600):
-            try:
-                os.killpg(sync.pid, 0)
-            except OSError:
-                break
-            time.sleep(0.1)
+        self.assertTrue(select.select([ended], [], [], 60)[0], "the sync's expiry is still running")
         self.assertEqual(sync.returncode, 0, stdout + stderr)
         self.assertNotIn("prune incomplete", stderr)
         self.assertTrue(held.is_dir())
