@@ -690,6 +690,23 @@ link_hc_machines_back() {
   fi
 }
 
+# Installs or updates the job that starts this machine's primary on mail; personal and work machines (primary-watch
+# decides, and says nothing when there is nothing to do). Never fails the sync.
+install_primary_watch() {
+  local watch="$notes_repo/agents/skills/agent-orchestrator/scripts/primary-watch"
+  [[ "$notes_only" != 1 && "$home_allowed" == 1 && -x "$watch" ]] || return 0
+  (( notes_status == 0 )) && command -v python3 >/dev/null && command -v akagent >/dev/null && command -v hc >/dev/null || return 0
+  phase_begin primary-watch
+  if env DOTS_REPO="$dots_repo" DOTS_SETUP_ENV_ONLY=1 bash -c '
+    [[ -f "$DOTS_REPO/setup/util.sh" ]] && source "$DOTS_REPO/setup/util.sh" >/dev/null
+    export MACHINE_CLASS
+    exec "$1" install --auto' bash "$watch" >&2; then
+    phase_end ok
+  else
+    phase_end incomplete
+  fi
+}
+
 # Deterministic notes task cleanup; never fails the sync itself. Quiet mode still
 # reports retained leftovers and errors on stderr so they are not silently left behind.
 notes_task="$dots_repo/bin/notes-task.py"
@@ -725,6 +742,7 @@ if (( notes_status == 0 )) && [[ -d "$notes_repo/.git" && -f "$notes_task" ]]; t
 fi
 sweep_session_scratch
 link_hc_machines_back
+install_primary_watch
 sync_llm_skill_links || sync_status=$?
 refresh_herdr_mods
 
